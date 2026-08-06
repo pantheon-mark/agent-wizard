@@ -1034,11 +1034,14 @@ class CompleteMigrationTests(unittest.TestCase):
         a marker-clear actually re-authorizes the write path, and a marker-present state actually
         denies it."""
         descriptor_set = _read_json(Path(root) / lifecycle_state.DESCRIPTOR_SET_REL)
-        op = Operation(surface=cap_id, op_kind="delete_record", batch_id="b1",
+        # The surface is deliberately NOT the capability id: the gate selects the
+        # descriptor by the identity passed below, so an op whose surface happened to
+        # equal the id could not tell an identity join from a surface join.
+        op = Operation(surface=f"{cap_id}-surface", op_kind="delete_record", batch_id="b1",
                        object_id="row-1", field="__record__", new_value=None)
         decision = write_gate.evaluate_write_gate(
             op, target="live", descriptor_set=descriptor_set,
-            cap_ledger=write_gate.InvocationLedger(),
+            cap_ledger=write_gate.InvocationLedger(), capability_id=cap_id,
             paused_root=str(Path(root) / lifecycle_state.PAUSED_MECHANISMS_DIR_REL))
         return decision.permitted
 

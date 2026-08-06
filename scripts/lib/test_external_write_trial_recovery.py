@@ -1176,7 +1176,7 @@ class ColdRegistryRecoveryTests(_Base):
                 op, _receipt(op), capability_id=CAPABILITY_ID,
                 capability_module_paths=("agents/capabilities/x_capability.py",),
                 client=self.service, read_only_client=self.gmail_read_only,
-                descriptor_set=[_entry(id="gmail")], cap_ledger=self.ledger,
+                descriptor_set=[_entry(id=CAPABILITY_ID)], cap_ledger=self.ledger,
                 paused_root=self.paused_root, journal_dir=self.journal_dir,
                 proof_dir=self.proof_dir, lib_dir=str(_EXTERNAL_WRITE_DIR))
 
@@ -1517,7 +1517,7 @@ receipt = {
     "expires_at": (datetime.now(timezone.utc)
                    + timedelta(seconds=900)).strftime("%Y-%m-%dT%H:%M:%SZ"),
 }
-entry = {"id": "fixture_surface", "name": "fixture_surface",
+entry = {"id": "fixture_capability", "name": "fixture_capability",
          "action_class": "modify", "risk_class": "sensitive_data",
          "recovery_profile_ref": None, "declared_test_target": "native_undo",
          "blast_radius_cap": 25, "accepted": False}
@@ -1722,7 +1722,7 @@ class ShippedAdapterEndToEndTests(_Base):
                 op, _receipt(op), capability_id=CAPABILITY_ID,
                 capability_module_paths=("agents/capabilities/x_capability.py",),
                 client=self.service, read_only_client=self.gmail_read_only,
-                descriptor_set=[_entry(id="gmail")], cap_ledger=self.ledger,
+                descriptor_set=[_entry(id=CAPABILITY_ID)], cap_ledger=self.ledger,
                 paused_root=self.paused_root, journal_dir=self.journal_dir,
                 proof_dir=self.proof_dir, lib_dir=str(_EXTERNAL_WRITE_DIR))
 

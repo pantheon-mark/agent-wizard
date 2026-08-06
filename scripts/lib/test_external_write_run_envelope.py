@@ -28,6 +28,7 @@ import hashlib
 import json
 import os
 import sys
+import dataclasses
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -696,6 +697,120 @@ class _FieldAdapter:
 
     def verify_apply_landed(self, evidence):
         return evidence.poststate.get("value") == evidence.poststate.get("intended_value")
+
+
+class TestTheEnvelopeSuppliesTheIdentityTheGateSelectsOn(unittest.TestCase):
+    """The sanctioned run path authorizes a GATED live write against the descriptor of
+    the capability the RUN ENVELOPE names — not against the operation's surface.
+
+    `run_enveloped_operation` is the trusted producer: it reloads the envelope from disk
+    before anything else runs, so the identity the gate joins on is the ceremony-minted
+    one on disk rather than anything the caller holds in memory or anything derivable
+    from the operation. Every fixture here keeps the entry's `id` DIFFERENT from
+    `op.surface`, so a join that regressed to the surface would fail every one of them.
+    """
+
+    OP_KIND = "_env_identity_probe"
+    SURFACE = "a_shared_place"
+    CAP_ID = "envelope_capability"
+
+    def setUp(self):
+        contracts_mod.OPERATION_CONTRACTS[self.OP_KIND] = OperationContract(
+            op_kind=self.OP_KIND, writes=("Status",), produces=(), dependency_set=(),
+            verifier_set=(), introduces_persistent_binding=False,
+            risk_class="irreversible_external", requires_accepted_phase=True,
+            blast_radius_cap=25, read_only_scope="fixture.readonly")
+        register_read_facade(self.OP_KIND, _FieldReadFacade)
+        register_adapter(self.OP_KIND, _FieldAdapter())
+
+    def tearDown(self):
+        contracts_mod.OPERATION_CONTRACTS.pop(self.OP_KIND, None)
+        unregister_adapter(self.OP_KIND)
+        unregister_read_facade(self.OP_KIND)
+
+    def _op(self):
+        return Operation(surface=self.SURFACE, op_kind=self.OP_KIND, batch_id="ident-1",
+                         params={"rows": [{"row_id": "row1",
+                                           "intended_value": "Complete"}]})
+
+    def _entry(self, entry_id):
+        return {"id": entry_id, "name": entry_id, "action_class": "delete",
+                "risk_class": "irreversible_external", "recovery_profile_ref": None,
+                "declared_test_target": "copy", "blast_radius_cap": 5,
+                "accepted": True}
+
+    def _mint(self, d, capability_id):
+        return mint_run_envelope(
+            run_id="run-ident", capability_id=capability_id, op_kind=self.OP_KIND,
+            contract_hash="ch", implementation_hash="ih",
+            reviewed_set=[{"unit_id": "row1", "prestate_digest": "d",
+                           "intended_mutation": {"value": "Complete"},
+                           "category": "status", "protected_status": False}],
+            population_count=50, stratification_summary={},
+            operator_approval_verbatim="yes", consent_sentence_shown="Apply 1 change.",
+            approved_at="2026-07-19T22:45:48Z", envelope_dir=d).envelope
+
+    def _run(self, d, env, descriptor_set):
+        store = {"row1": {"value": "Open"}}
+        return run_enveloped_operation(
+            env, self._op(), _receipt(self._op()), _FieldWriteClient(store),
+            read_only_client=_FieldReadOnlyClient(store),
+            descriptor_set=descriptor_set, envelope_dir=d, ledger_dir=d)
+
+    def test_the_envelopes_capability_is_what_the_accepted_entry_must_cover(self):
+        with tempfile.TemporaryDirectory() as d:
+            env = self._mint(d, self.CAP_ID)
+            _updated, result = self._run(d, env, [self._entry(self.CAP_ID)])
+            self.assertEqual(result.status, "written", result.detail)
+
+    def test_another_capabilitys_acceptance_does_not_cover_this_run(self):
+        # Same operation, same surface, same accepted entry shape — only the identity
+        # the entry belongs to differs, and that alone must refuse.
+        with tempfile.TemporaryDirectory() as d:
+            env = self._mint(d, self.CAP_ID)
+            _updated, result = self._run(d, env, [self._entry("some_other_capability")])
+            self.assertEqual(result.status, "refused")
+            self.assertIn("no covering ACCEPTED descriptor phase",
+                          result.detail["reason"])
+
+    def test_the_identity_comes_from_the_DISK_envelope_not_the_passed_one(self):
+        # The caller's in-memory envelope names a capability with no descriptor at all.
+        # The disk one — which C1 reloads and substitutes before any lookup — names the
+        # covered capability. The write must be authorized on the DISK identity.
+        with tempfile.TemporaryDirectory() as d:
+            env = self._mint(d, self.CAP_ID)
+            tampered = dataclasses.replace(env, capability_id="not_this_one")
+            self.assertNotEqual(tampered.capability_id, self.CAP_ID)
+            _updated, result = self._run(d, tampered, [self._entry(self.CAP_ID)])
+            self.assertEqual(result.status, "written", result.detail)
+
+    def test_the_descriptors_tighter_cap_reaches_the_adapter_through_this_path(self):
+        # The entry declares 5 against a contract default of 25. A four-row plan is
+        # under both; a six-row plan is over only the descriptor's — so a refusal here
+        # can only come from the per-capability override having been selected.
+        with tempfile.TemporaryDirectory() as d:
+            env = mint_run_envelope(
+                run_id="run-ident-cap", capability_id=self.CAP_ID, op_kind=self.OP_KIND,
+                contract_hash="ch", implementation_hash="ih",
+                reviewed_set=[{"unit_id": f"row{i}", "prestate_digest": "d",
+                               "intended_mutation": {"value": "Complete"},
+                               "category": "status", "protected_status": False}
+                              for i in range(6)],
+                population_count=50, stratification_summary={},
+                operator_approval_verbatim="yes",
+                consent_sentence_shown="Apply 6 changes.",
+                approved_at="2026-07-19T22:45:48Z", envelope_dir=d).envelope
+            op = Operation(surface=self.SURFACE, op_kind=self.OP_KIND, batch_id="ident-6",
+                           params={"rows": [{"row_id": f"row{i}",
+                                             "intended_value": "Complete"}
+                                            for i in range(6)]})
+            store = {f"row{i}": {"value": "Open"} for i in range(6)}
+            _updated, result = run_enveloped_operation(
+                env, op, _receipt(op), _FieldWriteClient(store),
+                read_only_client=_FieldReadOnlyClient(store),
+                descriptor_set=[self._entry(self.CAP_ID)], envelope_dir=d, ledger_dir=d)
+            self.assertEqual(result.status, "refused")
+            self.assertIn("5", result.detail["reason"])
 
 
 class TestEnvelopedRunPathRecordsTranches(unittest.TestCase):

@@ -501,7 +501,8 @@ class _Project:
         self.write(f"agents/capabilities/{TRIAL_CAPABILITY_ID}_capability.py",
                    _TRIAL_CAPABILITY_SRC % proposals)
         self.write(DESCRIPTOR_SET_REL, json.dumps([{
-            "id": TRIAL_SURFACE, "name": TRIAL_SURFACE, "action_class": "modify",
+            "id": TRIAL_CAPABILITY_ID, "name": TRIAL_CAPABILITY_ID,
+            "action_class": "modify",
             "risk_class": "sensitive_data", "recovery_profile_ref": None,
             "declared_test_target": "native_undo", "blast_radius_cap": cap,
             "accepted": False}], indent=2))

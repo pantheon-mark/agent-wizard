@@ -38,12 +38,14 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 # Single-home: import from wizard/agents/lib/external_write (the canonical location).
 _AGENTS_LIB = Path(__file__).resolve().parents[3] / "wizard" / "agents" / "lib"
 sys.path.insert(0, str(_AGENTS_LIB))
 
-from external_write.operations import Operation, SCHEMA_V2_ACTION  # noqa: E402
+from external_write.operations import Operation, Result, SCHEMA_V2_ACTION  # noqa: E402
+from external_write import standing_automation  # noqa: E402
 from external_write.standing_automation import (  # noqa: E402
     EXIT_ACCEPTANCE_STALE,
     EXIT_BAD_ARGS,
@@ -443,15 +445,29 @@ class TestAcceptanceStaleBlocksAutonomousLiveWrite(unittest.TestCase):
         descriptor_set = json.loads(
             (self.root / "security" / "capability_descriptors.json").read_text(
                 encoding="utf-8"))
-        op = _Op(surface=self.CANONICAL_ID, object_id="obj:1", field="__record__",
-                 new_value=None, op_kind=self.OP_KIND, batch_id="b1")
+        # The surface is deliberately NOT the canonical id, and the identity IS supplied:
+        # the gate must deny because acceptance was revoked, not because it was handed no
+        # identity to select a descriptor with. Without the identity below this assertion
+        # would hold for a reason that has nothing to do with the revocation.
+        op = _Op(surface=f"{self.CANONICAL_ID}-surface", object_id="obj:1",
+                 field="__record__", new_value=None, op_kind=self.OP_KIND, batch_id="b1")
         decision = evaluate_write_gate(
             op, target=LIVE_TARGET, descriptor_set=descriptor_set,
-            cap_ledger=InvocationLedger(),
+            cap_ledger=InvocationLedger(), capability_id=self.CANONICAL_ID,
             paused_root=str(self.root / ".wizard" / "paused-mechanisms"))
         self.assertFalse(
             decision.permitted,
             "write_gate must independently deny once accepted:false has been enforced")
+        self.assertIn("no covering ACCEPTED descriptor phase",
+                      decision.refusal.detail["reason"])
+
+        # The control: the SAME call against the pre-revocation (accepted) set permits, so
+        # the denial above is the revocation and not something structural about this op.
+        self.assertTrue(evaluate_write_gate(
+            op, target=LIVE_TARGET,
+            descriptor_set=[dict(descriptor_set[0], accepted=True)],
+            cap_ledger=InvocationLedger(), capability_id=self.CANONICAL_ID,
+            paused_root=str(self.root / ".wizard" / "paused-mechanisms")).permitted)
 
     def test_omitting_project_identity_skips_the_check_unchanged_prior_behavior(self):
         # Backward-compatible: no project_root/canonical_id supplied -- exactly the prior
@@ -482,6 +498,54 @@ class TestAcceptanceStaleBlocksAutonomousLiveWrite(unittest.TestCase):
             client=_RaisingClient(), project_root=str(self.root),
             canonical_id=self.CANONICAL_ID)
         self.assertEqual(outcome.mode, MODE_ACCEPTANCE_STALE)
+
+
+class TestTheCanonicalIdIsForwardedAsTheRunningCapabilitysIdentity(unittest.TestCase):
+    """`canonical_id` is this module's own name for the running capability, and it is
+    already trusted enough here to revoke a stale acceptance. It is forwarded to
+    `run_operation` as the identity a descriptor would be selected with.
+
+    The check path's target is `dry_run`, which decides before any descriptor is
+    consulted, so no permit/refuse outcome can distinguish the forward. That is why
+    these tests observe the call itself, through a channel they control (patching this
+    module's own reference to `run_operation`) rather than through an outcome that
+    would report the same thing either way — and why the parameter is NOT made
+    mandatory: its documented backward-compatible contract is pinned below."""
+
+    def _capture(self, **kwargs):
+        seen = {}
+
+        def _fake_run_operation(op, receipt, client, *a, **kw):
+            seen.update(kw)
+            return Result(status="written", detail={"dry_run": True})
+
+        with mock.patch.object(standing_automation, "run_operation",
+                               _fake_run_operation):
+            outcome = run_standing_automation(
+                ["--check"], build_operation=lambda: _sheet_status_op(),
+                run_live=_never_call, client=_RaisingClient(), **kwargs)
+        return outcome, seen
+
+    def test_the_canonical_id_reaches_run_operation(self):
+        outcome, seen = self._capture(canonical_id="estate_upkeep")
+        self.assertEqual(outcome.mode, MODE_CHECK)
+        self.assertEqual(seen.get("capability_id"), "estate_upkeep")
+
+    def test_it_is_not_derived_from_the_operations_surface(self):
+        # The operation's surface is "google_sheets"; the identity forwarded is the
+        # canonical id and nothing else.
+        outcome, seen = self._capture(canonical_id="estate_upkeep")
+        self.assertEqual(outcome.mode, MODE_CHECK)
+        self.assertNotEqual(seen.get("capability_id"), _sheet_status_op().surface)
+
+    def test_omitting_it_still_runs_the_check_unchanged(self):
+        # The documented backward-compatible contract: omitting the parameter is not
+        # an error and is not refused. The check path selects no descriptor, so there
+        # is nothing for an absent identity to fail to select.
+        outcome, seen = self._capture()
+        self.assertEqual(outcome.mode, MODE_CHECK)
+        self.assertEqual(outcome.exit_code, EXIT_OK)
+        self.assertIsNone(seen.get("capability_id"))
 
 
 class TestLiveModeAuthFailureHandling(unittest.TestCase):

@@ -340,9 +340,17 @@ def run_standing_automation(
     if mode == MODE_CHECK:
         op = build_operation()
         receipt = _mint_check_receipt(op, clock=clock)
+        # `canonical_id` forwarded as the running capability's identity — the same
+        # value this module already trusts to revoke a stale acceptance above. This
+        # path's target is "dry_run", which the gate permits before any descriptor is
+        # consulted and which `run_operation` short-circuits before the adapter's cap
+        # resolution, so an absent `canonical_id` selects nothing here and blocks
+        # nothing; the parameter stays optional (its documented backward-compatible
+        # contract is unchanged) and the identity is forwarded when it is present.
         result = run_operation(
             op, receipt, client, target="dry_run",
-            descriptor_set=descriptor_set, cap_ledger=cap_ledger, clock=clock)
+            descriptor_set=descriptor_set, cap_ledger=cap_ledger, clock=clock,
+            capability_id=canonical_id)
         return StandingAutomationOutcome(
             mode=MODE_CHECK, exit_code=EXIT_OK, message=_check_message(result), result=result)
 

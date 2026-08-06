@@ -93,38 +93,43 @@ class TestF39FreshLedgerPerChunkCannotReset(unittest.TestCase):
     chunks, so the accumulated cap is enforced."""
 
     def _run_chunk(self, op_kind, surface, n_units, ledger_dir, window_id,
-                   descriptor_set):
+                   descriptor_set, capability_id):
         op = _op(op_kind, surface)
         # A FRESH ledger object per chunk (the F-39 defeat) — but persistent +
         # keyed by the same window id, so it reads the accumulated disk count.
         fresh_ledger = PersistentInvocationLedger(window_id, ledger_dir=ledger_dir)
         return evaluate_write_gate(
             op, target="live", descriptor_set=descriptor_set,
-            cap_ledger=fresh_ledger, n_units=n_units)
+            cap_ledger=fresh_ledger, n_units=n_units, capability_id=capability_id)
 
     def test_gmail_trash_fresh_ledger_per_chunk_accumulates_to_cap(self):
         # cap 25; chunk1 = 20 units permitted; chunk2 = 10 units with a FRESH
         # ledger object would be 20+10=30 > 25 -> refused (window not reset).
-        ds = [_accepted_entry(id="gmail", risk_class="sensitive_data",
+        # The capability id is deliberately not the surface: the gate selects the
+        # descriptor by identity, so an id that equalled the surface could not tell an
+        # identity join from a surface join.
+        cap_id = "inbox_management"
+        ds = [_accepted_entry(id=cap_id, risk_class="sensitive_data",
                               blast_radius_cap=25)]
         with tempfile.TemporaryDirectory() as d:
             win = "run-gmail-1"
-            d1 = self._run_chunk("gmail.message.trash", "gmail", 20, d, win, ds)
+            d1 = self._run_chunk("gmail.message.trash", "gmail", 20, d, win, ds, cap_id)
             self.assertTrue(d1.permitted, "first chunk within cap should permit")
-            d2 = self._run_chunk("gmail.message.trash", "gmail", 10, d, win, ds)
+            d2 = self._run_chunk("gmail.message.trash", "gmail", 10, d, win, ds, cap_id)
             self.assertFalse(d2.permitted,
                              "F-39: fresh ledger per chunk must NOT reset the window")
             self.assertIn("blast-radius cap", d2.refusal.detail["reason"])
 
     def test_delete_record_fresh_ledger_per_chunk_accumulates_to_cap(self):
         # Divergent op_kind: delete_record, irreversible, cap 5.
-        ds = [_accepted_entry(id="google_sheets", risk_class="irreversible_external",
+        cap_id = "sheet_row_deleter"
+        ds = [_accepted_entry(id=cap_id, risk_class="irreversible_external",
                               blast_radius_cap=5)]
         with tempfile.TemporaryDirectory() as d:
             win = "run-del-1"
-            d1 = self._run_chunk("delete_record", "google_sheets", 4, d, win, ds)
+            d1 = self._run_chunk("delete_record", "google_sheets", 4, d, win, ds, cap_id)
             self.assertTrue(d1.permitted)
-            d2 = self._run_chunk("delete_record", "google_sheets", 3, d, win, ds)
+            d2 = self._run_chunk("delete_record", "google_sheets", 3, d, win, ds, cap_id)
             self.assertFalse(d2.permitted,
                              "F-39: accumulated irreversible count must be enforced")
 
@@ -192,7 +197,8 @@ class TestI1NoDoubleSpendThroughGate(unittest.TestCase):
     deleted in favor of this one.)"""
 
     def test_two_concurrent_gate_evaluations_cannot_double_spend_the_last_slot(self):
-        ds = [_accepted_entry(id="google_sheets", risk_class="irreversible_external",
+        cap_id = "sheet_row_deleter"
+        ds = [_accepted_entry(id=cap_id, risk_class="irreversible_external",
                               blast_radius_cap=5)]
         with tempfile.TemporaryDirectory() as d:
             window = "run-gate-race"
@@ -208,7 +214,8 @@ class TestI1NoDoubleSpendThroughGate(unittest.TestCase):
                 led = PersistentInvocationLedger(window, ledger_dir=d)
                 barrier.wait()
                 dec = evaluate_write_gate(op, target="live", descriptor_set=ds,
-                                          cap_ledger=led, n_units=1)
+                                          cap_ledger=led, n_units=1,
+                                          capability_id=cap_id)
                 results.append(dec.permitted)
 
             t1 = threading.Thread(target=runner)
@@ -231,7 +238,8 @@ class TestI2LockUnavailableFailsClosed(unittest.TestCase):
 
     def test_gated_consume_refuses_when_lock_unavailable(self):
         import external_write.write_gate as wg
-        ds = [_accepted_entry(id="google_sheets", risk_class="irreversible_external",
+        cap_id = "sheet_row_deleter"
+        ds = [_accepted_entry(id=cap_id, risk_class="irreversible_external",
                               blast_radius_cap=5)]
         with tempfile.TemporaryDirectory() as d:
             op = _op("delete_record", "google_sheets")
@@ -240,7 +248,8 @@ class TestI2LockUnavailableFailsClosed(unittest.TestCase):
             wg._fcntl = None  # simulate a non-POSIX platform (no cross-process lock)
             try:
                 dec = evaluate_write_gate(op, target="live", descriptor_set=ds,
-                                          cap_ledger=led, n_units=1)
+                                          cap_ledger=led, n_units=1,
+                                          capability_id=cap_id)
             finally:
                 wg._fcntl = orig
             self.assertFalse(dec.permitted,

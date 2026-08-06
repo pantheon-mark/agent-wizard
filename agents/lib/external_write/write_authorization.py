@@ -584,7 +584,8 @@ def authorize_operation(op: Operation, receipt: Any, *,
                         cap_ledger: Optional[InvocationLedger] = None,
                         clock: Any = None,
                         recovery_capsules: Any = None,
-                        paused_root: Optional[str] = None) -> Authorization:
+                        paused_root: Optional[str] = None,
+                        capability_id: Optional[str] = None) -> Authorization:
     """Decide whether `op` may execute, and under what plan. The ONE
     authorization implementation in this package; a second copy of any part of
     it is the defect, not a convenience.
@@ -635,6 +636,21 @@ def authorize_operation(op: Operation, receipt: Any, *,
         not depend on ambient project state can pass its own marker directory.
         None — the default and what every production caller passes — means the
         gate uses its own ambient default, unchanged.
+    capability_id:
+        the identity of the capability that is RUNNING, threaded straight into
+        the gate, which uses it — and only it — to select the descriptor entry
+        a live or live-bounded write is authorized against. It is never derived
+        from `op`: `Operation.surface` names the external PLACE a write lands,
+        several capabilities may legitimately share one, and it is a plain
+        caller-supplied string, so selecting a descriptor by it lets one
+        capability's acceptance cover another capability's operation.
+        Optional in the SIGNATURE only — every caller of this function that
+        reaches a descriptor lookup must supply it, and the gate REFUSES when
+        it is absent at the point a descriptor would be selected. It is not
+        optional in effect and there is no fallback arm; the parameter is
+        optional so that the paths which permit BEFORE any descriptor is looked
+        at (`dry_run`, an isolated `copy`, an ungated op_kind) keep working
+        unchanged rather than being blocked for want of a value they never use.
 
     Returns an `Authorization`. NEVER raises for a refusable input: a malformed
     intent, an unplannable operation, an ineligible trial, a closed gate and a
@@ -757,7 +773,7 @@ def authorize_operation(op: Operation, receipt: Any, *,
     decision = evaluate_write_gate(
         op, target=target, descriptor_set=descriptor_set,
         cap_ledger=cap_ledger, clock=clock, n_units=n_units,
-        paused_root=paused_root)
+        paused_root=paused_root, capability_id=capability_id)
     if not decision.permitted:
         return Authorization(authorized=False, refusal=decision.refusal)
 

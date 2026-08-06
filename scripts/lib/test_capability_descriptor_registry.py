@@ -298,7 +298,7 @@ from external_write.coverage_gate import (  # type: ignore  # noqa: E402
     _effective_contract_risk_class,
 )
 from external_write.write_gate import _covering_entry  # type: ignore  # noqa: E402
-from external_write.operations import Operation  # type: ignore  # noqa: E402
+from external_write import capability_registration  # type: ignore  # noqa: E402
 
 
 class BaseDeclaredDescriptorsSchemaTest(unittest.TestCase):
@@ -361,22 +361,62 @@ class BaseDeclaredDescriptorsCoverageTest(unittest.TestCase):
             self.assertFalse(_is_guarded_mutator(contract), op_kind)
 
 
-class BaseDeclaredDescriptorsSurfaceJoinSafetyTest(unittest.TestCase):
-    """A base entry's reserved id/name must never join against a real live surface at runtime —
-    even in the hypothetical where a base entry were `accepted`. Base entries are never emitted
-    accepted:true by this producer; this test asserts the surface-join safety independently of
-    that fact, by forcing accepted=True on a copy for the probe."""
+class BaseDeclaredDescriptorsIdentityJoinSafetyTest(unittest.TestCase):
+    """A base entry's reserved id must never cover a REAL capability at runtime — even in the
+    hypothetical where a base entry were `accepted`. Base entries are never emitted
+    accepted:true by this producer; this asserts the join safety independently of that fact,
+    by forcing accepted=True on a copy for the probe.
 
-    def test_base_entry_never_covers_a_realistic_live_surface(self):
+    The write gate selects a covering descriptor entry by the identity of the capability that
+    is RUNNING — `_covering_entry(descriptor_set, capability_id, risk_class)`. The operation's
+    surface is not read by that lookup at all, so the question this class must ask is whether a
+    real capability's declared IDENTITY can select a base entry, not whether a surface can. The
+    invariant is a property of the reserved prefix, and the second test below is what proves it
+    rather than assuming it: a probe that only ever passes non-matching values would report the
+    same clean result if the lookup were broken and returned None for everything."""
+
+    REAL_CAPABILITY_IDS = ("google_sheets", "gmail", "airtable", "notion", "salesforce",
+                           "inbox_management", "estate_upkeep")
+
+    def test_base_entry_never_covers_a_real_capability_identity(self):
         for base_entry in cdr.base_declared_descriptors():
             forced = dict(base_entry, accepted=True)  # hypothetical only — never real
-            for surface in ("google_sheets", "gmail", "airtable", "notion", "salesforce", ""):
-                op = Operation(surface=surface, object_id="obj:1", field="__record__",
-                               new_value="<x>", op_kind="delete_record", batch_id="b1")
-                covering = _covering_entry([forced], op, base_entry["risk_class"])
+            for capability_id in self.REAL_CAPABILITY_IDS:
+                covering = _covering_entry([forced], capability_id, base_entry["risk_class"])
                 self.assertIsNone(
                     covering,
-                    f"base entry {base_entry['id']!r} must never cover real surface {surface!r}")
+                    f"base entry {base_entry['id']!r} must never cover real capability "
+                    f"{capability_id!r}")
+
+    def test_the_reserved_prefix_is_what_keeps_them_apart(self):
+        # The discriminating half. The ONE identity that DOES select a base entry is that
+        # entry's own reserved-prefix id — so the Nones above are real non-matches, not a
+        # lookup that returns None for everything. And no real capability can ever hold such
+        # an id: registration refuses the reserved prefix outright, which is what makes the
+        # invariant above hold for every capability rather than for the ones listed.
+        for base_entry in cdr.base_declared_descriptors():
+            forced = dict(base_entry, accepted=True)
+            self.assertIsNotNone(
+                _covering_entry([forced], base_entry["id"], base_entry["risk_class"]),
+                "a base entry's own reserved id must select it — otherwise the non-matches "
+                "above prove nothing")
+            self.assertTrue(base_entry["id"].startswith(cdr.BASE_DESCRIPTOR_ID_PREFIX))
+            for capability_id in self.REAL_CAPABILITY_IDS:
+                self.assertFalse(capability_id.startswith(cdr.BASE_DESCRIPTOR_ID_PREFIX))
+
+    def test_a_capability_may_not_declare_the_reserved_prefix(self):
+        # The other leg of the same invariant, asserted against the mechanism that enforces
+        # it rather than restated as a comment: an operator capability whose id carries the
+        # reserved prefix is refused at registration, so the id space the test above samples
+        # from is the whole real id space.
+        outcome = capability_registration.register_declared_capability(
+            {"id": f"{cdr.BASE_DESCRIPTOR_ID_PREFIX}irreversible_external",
+             "name": "Pretender", "action_class": "delete",
+             "risk_class": "irreversible_external", "recovery_profile_ref": None,
+             "declared_test_target": "copy", "blast_radius_cap": 5, "phase_id": "p1"},
+            descriptor_set_path=str(Path(__file__).resolve().parent / "__never_written__.json"))
+        self.assertFalse(outcome.registered)
+        self.assertIn("reserved base-descriptor prefix", outcome.reason)
 
 
 if __name__ == "__main__":

@@ -643,6 +643,125 @@ class TestAdapterDispatchCardinalityCap(unittest.TestCase):
         self.assertEqual(client.read("sheet:parity-1", "Status"), "Complete")
 
 
+class TestDescriptorCapTravelsWithTheCapabilityIdentity(unittest.TestCase):
+    """The per-capability blast-radius cap override on the UNGATED adapter path.
+
+    `_run_adapter_operation` resolves the effective cap ONCE, before any
+    `apply_one`, and that resolution is a per-CAPABILITY lookup: a descriptor
+    entry may tighten the contract's default downward. An ungated op_kind never
+    reaches the gate's live branches, so this resolution is the ONLY place a
+    descriptor's tighter cap can bind for it — if the running capability's
+    identity does not reach here, no override can be selected and the
+    contract's LOOSER default silently stands. That is a loosening, and it is
+    what this class exists to keep closed.
+
+    Caps are deliberately DIVERGENT — contract default 25, descriptor 5 and 1.
+    A descriptor cap that coincides with the contract default cannot tell
+    "the override was applied" apart from "the override was never reachable".
+
+    Exercised through `run_operation`, the real production entrypoint, never
+    through `resolve_effective_cap` directly: the question is whether identity
+    actually ARRIVES at the resolution, which a direct call cannot answer.
+    """
+
+    OP_KIND = "_identity_cap_probe"
+    CONTRACT_CAP = 25
+    SURFACE = "google_sheets"
+    CAP_ID = "probe_capability"
+
+    def setUp(self):
+        contracts_mod.OPERATION_CONTRACTS[self.OP_KIND] = OperationContract(
+            op_kind=self.OP_KIND,
+            writes=("Status",),
+            produces=(),
+            dependency_set=(),
+            verifier_set=(),
+            introduces_persistent_binding=False,
+            risk_class="reversible_external",  # ungated — isolates the cap resolution
+            blast_radius_cap=self.CONTRACT_CAP,
+        )
+
+    def tearDown(self):
+        contracts_mod.OPERATION_CONTRACTS.pop(self.OP_KIND, None)
+        unregister_adapter(self.OP_KIND)
+
+    def _op(self, batch_id="cap-1", surface=None):
+        return Operation(
+            surface=self.SURFACE if surface is None else surface,
+            op_kind=self.OP_KIND,
+            batch_id=batch_id,
+            params={"rows": [1, 2, 3]},
+        )
+
+    def _entry(self, *, entry_id, cap):
+        return {
+            "id": entry_id, "name": f"Label for {entry_id}", "action_class": "update",
+            "risk_class": "reversible_external", "recovery_profile_ref": None,
+            "declared_test_target": "copy", "blast_radius_cap": cap,
+            "accepted": False,
+        }
+
+    def _run(self, *, entry_id, cap, n_units, capability_id, batch_id):
+        adapter = _BulkPlanAdapter(n_units)
+        register_adapter(self.OP_KIND, adapter)
+        op = self._op(batch_id=batch_id)
+        result = run_operation(op, _receipt(op), _AcceptingClient(),
+                               descriptor_set=[self._entry(entry_id=entry_id, cap=cap)],
+                               capability_id=capability_id)
+        return result, adapter
+
+    def test_the_descriptor_cap_binds_when_the_identity_reaches_the_resolution(self):
+        # Descriptor cap 5, contract default 25, plan 10. Refused ONLY if the
+        # override was selected; permitted if the contract default stood instead.
+        result, adapter = self._run(entry_id=self.CAP_ID, cap=5, n_units=10,
+                                    capability_id=self.CAP_ID, batch_id="cap-bind")
+        self.assertEqual(result.status, "refused")
+        self.assertEqual(len(adapter.applied), 0,
+                         "the cap is resolved BEFORE the apply loop; nothing may be applied")
+        self.assertIn("5", result.detail.get("reason", ""))
+        self.assertIn("10", result.detail.get("reason", ""))
+
+    def test_a_tighter_cap_of_one_still_binds(self):
+        # The tightest non-zero override, against the same default of 25.
+        result, adapter = self._run(entry_id=self.CAP_ID, cap=1, n_units=3,
+                                    capability_id=self.CAP_ID, batch_id="cap-one")
+        self.assertEqual(result.status, "refused")
+        self.assertEqual(len(adapter.applied), 0)
+
+    def test_the_override_is_selected_by_identity_not_by_the_operations_surface(self):
+        # The entry's id is NOT the op's surface, and the op's surface matches no
+        # entry at all. Under a surface join this override is unreachable; under the
+        # identity join it binds. (The real operator estate carries exactly this
+        # shape: a capability whose surface label differs from its declared id.)
+        self.assertNotEqual(self.CAP_ID, self.SURFACE)
+        result, adapter = self._run(entry_id=self.CAP_ID, cap=5, n_units=10,
+                                    capability_id=self.CAP_ID, batch_id="cap-surface")
+        self.assertEqual(result.status, "refused")
+        self.assertEqual(len(adapter.applied), 0)
+
+    def test_another_capabilitys_tighter_cap_is_never_borrowed(self):
+        # The entry belongs to someone else, so no override applies and the
+        # contract's own default (25) bounds this 10-unit plan — which permits.
+        # This is the control that proves the refusals above came from the
+        # DESCRIPTOR and not from the contract.
+        result, adapter = self._run(entry_id="some_other_capability", cap=5, n_units=10,
+                                    capability_id=self.CAP_ID, batch_id="cap-borrow")
+        self.assertEqual(result.status, "written")
+        self.assertEqual(len(adapter.applied), 10)
+
+    def test_the_contract_default_still_bounds_when_no_identity_is_supplied(self):
+        # Absence selects no override — but it is not unbounded: the contract's
+        # own cap of 25 still refuses a 30-unit plan.
+        adapter = _BulkPlanAdapter(30)
+        register_adapter(self.OP_KIND, adapter)
+        op = self._op(batch_id="cap-absent")
+        result = run_operation(op, _receipt(op), _AcceptingClient(),
+                               descriptor_set=[self._entry(entry_id=self.CAP_ID, cap=5)])
+        self.assertEqual(result.status, "refused")
+        self.assertEqual(len(adapter.applied), 0)
+        self.assertIn("25", result.detail.get("reason", ""))
+
+
 class _UnitPlanAdapter:
     """Test adapter whose plan() fans out to a FIXED number of EffectUnits,
     for exercising the aggregate blast-radius WINDOW's per-operation unit
@@ -681,6 +800,10 @@ class TestUnitAwareBlastRadiusWindow(unittest.TestCase):
 
     OP_KIND = "_unit_window_probe"
     SURFACE = "google_sheets"
+    # The capability's identity, deliberately NOT the surface: the gate selects the
+    # covering entry by identity, so a fixture whose entry id equals the op's surface
+    # could not tell an identity join from a surface join.
+    CAP_ID = "unit_window_capability"
     CAP = 25
 
     def setUp(self):
@@ -710,7 +833,7 @@ class TestUnitAwareBlastRadiusWindow(unittest.TestCase):
 
     def _accepted_entry(self):
         return {
-            "id": self.SURFACE, "name": self.SURFACE, "action_class": "delete",
+            "id": self.CAP_ID, "name": self.CAP_ID, "action_class": "delete",
             "risk_class": "irreversible_external", "recovery_profile_ref": None,
             "declared_test_target": "copy", "blast_radius_cap": None,
             "accepted": True,
@@ -735,20 +858,23 @@ class TestUnitAwareBlastRadiusWindow(unittest.TestCase):
 
         op1 = self._op("b1")
         r1 = run_operation(op1, _receipt(op1), _AcceptingClient(),
-                           target=LIVE_TARGET, descriptor_set=ds, cap_ledger=led)
+                           target=LIVE_TARGET, descriptor_set=ds, cap_ledger=led,
+                           capability_id=self.CAP_ID)
         self.assertEqual(r1.status, "written")
         self.assertEqual(led.count(key), 10,
                          "the window must consume len(effect_units) per op, not 1 slot")
 
         op2 = self._op("b2")
         r2 = run_operation(op2, _receipt(op2), _AcceptingClient(),
-                           target=LIVE_TARGET, descriptor_set=ds, cap_ledger=led)
+                           target=LIVE_TARGET, descriptor_set=ds, cap_ledger=led,
+                           capability_id=self.CAP_ID)
         self.assertEqual(r2.status, "written")
         self.assertEqual(led.count(key), 20)
 
         op3 = self._op("b3")
         r3 = run_operation(op3, _receipt(op3), _AcceptingClient(),
-                           target=LIVE_TARGET, descriptor_set=ds, cap_ledger=led)
+                           target=LIVE_TARGET, descriptor_set=ds, cap_ledger=led,
+                           capability_id=self.CAP_ID)
         self.assertEqual(
             r3.status, "refused",
             "third 10-unit op must be refused: 20 units already consumed + "
@@ -826,6 +952,8 @@ class TestPlanHoistTotality(unittest.TestCase):
 
     OP_KIND = "_malformed_params_probe"
     SURFACE = "gmail"
+    # Identity, deliberately not the surface -- see TestUnitAwareBlastRadiusWindow.
+    CAP_ID = "malformed_params_capability"
     CAP = 25
 
     def setUp(self):
@@ -855,7 +983,7 @@ class TestPlanHoistTotality(unittest.TestCase):
 
     def _accepted_entry(self):
         return {
-            "id": self.SURFACE, "name": self.SURFACE, "action_class": "delete",
+            "id": self.CAP_ID, "name": self.CAP_ID, "action_class": "delete",
             "risk_class": "irreversible_external", "recovery_profile_ref": None,
             "declared_test_target": "copy", "blast_radius_cap": None,
             "accepted": True,
@@ -908,10 +1036,14 @@ class TestPlanHoistTotality(unittest.TestCase):
         client = _RaisingClient()  # would raise AssertionError if ever touched
 
         result = run_operation(op, _receipt(op), client,
-                               target=LIVE_TARGET, descriptor_set=ds, cap_ledger=led)
+                               target=LIVE_TARGET, descriptor_set=ds, cap_ledger=led,
+                               capability_id=self.CAP_ID)
 
         self.assertIsInstance(result, Result)
         self.assertEqual(result.status, "refused")
+        # The refusal must be the PLAN failure, not a gate refusal upstream of it --
+        # otherwise this test would pass without the plan() guard existing at all.
+        self.assertIn("plan", result.detail["reason"].lower())
         self.assertEqual(len(adapter.applied), 0)
         self.assertEqual(led.count(f"{self.SURFACE}::{self.OP_KIND}"), 0,
                          "a plan-failure refusal must not have recorded anything "

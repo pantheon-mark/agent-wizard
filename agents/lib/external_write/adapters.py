@@ -268,7 +268,8 @@ def _verify_applied_units(op: Operation, dispatch: Any, units: list,
 
 def _run_adapter_operation(op: Operation, raw_client: Any, dispatch: Any,
                            descriptor_set: Any, gate_audit: Optional[dict],
-                           units: list, read_only_client: Any = None) -> Result:
+                           units: list, read_only_client: Any = None,
+                           capability_id: Optional[str] = None) -> Result:
     """Cap-check, then apply — the registered-adapter counterpart to the
     field-write Steps 2-4 in run_operation.
 
@@ -337,7 +338,13 @@ def _run_adapter_operation(op: Operation, raw_client: Any, dispatch: Any,
     resolutions are entirely independent, exactly like write-side credential
     isolation is independent of any caller-supplied argument.
     """
-    cap = resolve_effective_cap(op, descriptor_set)
+    # The per-capability cap override is selected by the RUNNING capability's identity —
+    # the SAME join, in the same one place, that the gate's authorization lookups use. A
+    # cap and an authorization resolved against different capabilities would be two
+    # implementations of one classification decision. With no identity supplied nothing
+    # per-capability can be selected and the contract's own default stands; it is never
+    # derived from `op.surface`.
+    cap = resolve_effective_cap(op, descriptor_set, capability_id=capability_id)
     if cap is not None and len(units) > cap:
         return Result(
             status="refused",
@@ -448,7 +455,8 @@ def run_operation(op: Operation, receipt: Any, client: Any,
                   descriptor_set: Any = None,
                   cap_ledger: Optional[InvocationLedger] = None,
                   clock: Any = None,
-                  read_only_client: Any = None) -> Result:
+                  read_only_client: Any = None,
+                  capability_id: Optional[str] = None) -> Result:
     """Run a named external-write operation with receipt validation and fail-fast
     value-validity enforcement.
 
@@ -490,6 +498,24 @@ def run_operation(op: Operation, receipt: Any, client: Any,
              invocation count) — see n_units below.
     clock:   a no-arg callable returning a UTC datetime; every date this code writes
              comes from it. Defaults to the system clock; injected only for deterministic tests.
+    capability_id: (keyword-only) the identity of the capability that is RUNNING. It is the
+             ONLY thing that selects the descriptor entry this operation is authorized
+             against (the gate's accepted/declared lookups) and the ONLY thing that selects
+             the per-capability blast-radius cap override applied on the registered-adapter
+             path below. It is NEVER derived from `op`: `op.surface` names the external PLACE
+             a write lands, several capabilities may legitimately write to one place, and it
+             is a plain caller-supplied string — selecting a capability's descriptor by it
+             lets one capability's acceptance, and one capability's cap, cover another's
+             operation. Trusted callers hold it already: `run_envelope.run_enveloped_operation`
+             passes the DISK-RELOADED run envelope's `capability_id`, and
+             `standing_automation.run_standing_automation` passes its `canonical_id` (the same
+             value that module already trusts to revoke a stale acceptance).
+             Optional in the SIGNATURE only, and not optional in effect: the gate REFUSES a
+             live or live-bounded write when it is absent, and no per-capability cap override
+             can be selected without it. There is no fallback arm. The parameter is optional so
+             that the paths which decide BEFORE any descriptor is consulted — `dry_run`, an
+             isolated `copy`, and every ungated op_kind — keep working unchanged rather than
+             being blocked for want of a value they never read.
 
     n_units / plan-once: when op.op_kind has a
              registered adapter AND target is not 'dry_run', the authorization step this
@@ -578,7 +604,8 @@ def run_operation(op: Operation, receipt: Any, client: Any,
     # docstring.
     authorization = authorize_operation(
         op, receipt, intent=EXECUTION_INTENT_ORDINARY, target=target,
-        descriptor_set=descriptor_set, cap_ledger=cap_ledger, clock=clock)
+        descriptor_set=descriptor_set, cap_ledger=cap_ledger, clock=clock,
+        capability_id=capability_id)
     if not authorization.authorized:
         return authorization.refusal
     authorized = authorization.plan
@@ -622,7 +649,8 @@ def run_operation(op: Operation, receipt: Any, client: Any,
     # rather than calling plan() a second time.
     if dispatch is not None:
         return _run_adapter_operation(op, client, dispatch, descriptor_set, _gate_audit,
-                                      _planned_units, read_only_client)
+                                      _planned_units, read_only_client,
+                                      capability_id=capability_id)
 
     # Step 2: attempt write via the surface's validating path.
     try:

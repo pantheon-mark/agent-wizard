@@ -468,7 +468,7 @@ class _Base(unittest.TestCase):
         kwargs.setdefault("capability_module_paths", MODULE_PATHS_FIXTURE)
         kwargs.setdefault("client", self.client)
         kwargs.setdefault("read_only_client", self.read_only_client)
-        kwargs.setdefault("descriptor_set", [_entry(id=op.surface)])
+        kwargs.setdefault("descriptor_set", [_entry(id=CAPABILITY_ID)])
         kwargs.setdefault("cap_ledger", self.ledger)
         kwargs.setdefault("paused_root", self.paused_root)
         kwargs.setdefault("journal_dir", self.journal_dir)
@@ -1312,7 +1312,7 @@ class RefusalTests(_Base):
             op, _receipt(op, digest="0" * 64), capability_id=CAPABILITY_ID,
             capability_module_paths=MODULE_PATHS_FIXTURE, client=self.client,
             read_only_client=self.read_only_client,
-            descriptor_set=[_entry(id=op.surface)], cap_ledger=self.ledger,
+            descriptor_set=[_entry(id=CAPABILITY_ID)], cap_ledger=self.ledger,
             paused_root=self.paused_root, journal_dir=self.journal_dir,
             proof_dir=self.proof_dir)
         self.assertFalse(outcome.ok)
@@ -1320,7 +1320,7 @@ class RefusalTests(_Base):
         self.assertNothingMutated()
         self.assertNoProof()
 
-    def test_an_undeclared_surface_refuses_at_the_gate(self):
+    def test_an_undeclared_capability_refuses_at_the_gate(self):
         self.register()
         outcome = self.run_trial(self.op(), descriptor_set=[])
         self.assertFalse(outcome.ok)
@@ -1331,7 +1331,7 @@ class RefusalTests(_Base):
     def test_a_plan_larger_than_the_declared_cap_refuses_before_any_mutation(self):
         self.register()
         op = self.op(n=3)
-        outcome = self.run_trial(op, descriptor_set=[_entry(id=op.surface, cap=2)])
+        outcome = self.run_trial(op, descriptor_set=[_entry(id=CAPABILITY_ID, cap=2)])
         self.assertFalse(outcome.ok)
         self.assertNothingMutated()
         self.assertNoProof()
@@ -1639,7 +1639,7 @@ class _EntrypointBase(_Base):
 
     def start(self, capability_id=None, **kwargs):
         kwargs.setdefault("operator_approval", APPROVAL)
-        kwargs.setdefault("descriptor_set", [_entry(id=self.GMAIL_SURFACE)])
+        kwargs.setdefault("descriptor_set", [_entry(id=self.CAP_ID)])
         kwargs.setdefault("cap_ledger", self.ledger)
         kwargs.setdefault("paused_root", self.paused_root)
         kwargs.setdefault("journal_dir", self.journal_dir)

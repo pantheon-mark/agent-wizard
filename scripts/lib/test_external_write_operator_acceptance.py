@@ -167,10 +167,14 @@ class OperatorAcceptanceE2ETest(unittest.TestCase):
         self._write_proof()
 
         ds_before = load_descriptor_set(str(self.set_path))
-        live_op = Operation(surface="google_sheets", object_id="row:1", field="__record__",
+        # One surface, two capabilities. The acceptance covers a CAPABILITY, so the
+        # separation asserted at the end of this test can only come from identity — a
+        # surface shared by both could not express it.
+        live_op = Operation(surface="a_shared_place", object_id="row:1", field="__record__",
                             new_value="<x>", op_kind=OP_KIND, batch_id="b1")
         before = evaluate_write_gate(live_op, target=LIVE_TARGET, descriptor_set=ds_before,
-                                     cap_ledger=InvocationLedger())
+                                     cap_ledger=InvocationLedger(),
+                                     capability_id="google_sheets")
         self.assertFalse(before.permitted, "live write must be refused BEFORE acceptance")
 
         # The operator confirms; the helper mints the receipt + drives the ceremony.
@@ -188,18 +192,19 @@ class OperatorAcceptanceE2ETest(unittest.TestCase):
         self.assertEqual(receipt["operator_confirmation"],
                          "Yes — I accept this capability for live use.")
 
-        # AFTER acceptance: write_gate PERMITS the live write for the accepted surface...
+        # AFTER acceptance: write_gate PERMITS the live write for the accepted capability...
         ds_after = load_descriptor_set(str(self.set_path))
         after = evaluate_write_gate(live_op, target=LIVE_TARGET, descriptor_set=ds_after,
-                                    cap_ledger=InvocationLedger())
+                                    cap_ledger=InvocationLedger(),
+                                    capability_id="google_sheets")
         self.assertTrue(after.permitted, after.refusal)
 
-        # ...and still REFUSES the unaccepted surface (asana never went through acceptance).
-        other_op = Operation(surface="asana", object_id="row:1", field="__record__",
-                             new_value="<x>", op_kind=OP_KIND, batch_id="b1")
-        other = evaluate_write_gate(other_op, target=LIVE_TARGET, descriptor_set=ds_after,
-                                    cap_ledger=InvocationLedger())
-        self.assertFalse(other.permitted, "unaccepted surface must stay refused")
+        # ...and still REFUSES the unaccepted capability (asana never went through
+        # acceptance) -- on the SAME operation, so only the identity differs.
+        other = evaluate_write_gate(live_op, target=LIVE_TARGET, descriptor_set=ds_after,
+                                    cap_ledger=InvocationLedger(),
+                                    capability_id="asana")
+        self.assertFalse(other.permitted, "unaccepted capability must stay refused")
 
     # -- Honest capture: never fabricate the operator's yes ---------------
 
@@ -1691,11 +1696,12 @@ class ReconcileOnAcceptTest(unittest.TestCase):
         # ...AND the write gate, reading that SAME real marker directory, now PERMITS the
         # op_kind that a stale marker would otherwise still be blocking.
         descriptor_set_after = load_descriptor_set(str(self.set_path))
-        op = Operation(surface=self.CAP_ID, object_id="row:1", field="__record__",
-                       new_value="<x>", op_kind=OP_KIND, batch_id="b1")
+        op = Operation(surface=f"{self.CAP_ID}-surface", object_id="row:1",
+                       field="__record__", new_value="<x>", op_kind=OP_KIND, batch_id="b1")
         decision = evaluate_write_gate(
             op, target=LIVE_TARGET, descriptor_set=descriptor_set_after,
-            cap_ledger=InvocationLedger(), paused_root=str(self.marker_dir))
+            cap_ledger=InvocationLedger(), capability_id=self.CAP_ID,
+            paused_root=str(self.marker_dir))
         self.assertTrue(decision.permitted, decision.refusal)
 
 

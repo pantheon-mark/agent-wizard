@@ -636,23 +636,29 @@ class AcceptanceCeremonyTest(unittest.TestCase):
 
     # -- write_gate integration -------------------------------------------
 
-    def test_write_gate_permits_after_flip_and_refuses_other_surface(self):
-        c = _Case(self.tmp, descriptors=[_descriptor(id="google_sheets")])
+    def test_write_gate_permits_after_flip_and_refuses_another_capability(self):
+        # An acceptance covers the CAPABILITY it was recorded for. Both operations below
+        # share one surface, so the only thing that can separate them is identity — which
+        # is exactly the property the flip is supposed to grant, and exactly the one a
+        # surface join could not express.
+        cap_id = "google_sheets"
+        c = _Case(self.tmp, descriptors=[_descriptor(id=cap_id)])
         res = c.call()
         self.assertTrue(res.accepted, res.reason)
 
         ds = load_descriptor_set(str(c.set_path))
         ledger = InvocationLedger()
-        live_op = Operation(surface="google_sheets", object_id="row:1", field="__record__",
+        # The surface is deliberately not the capability id, so the permit below can only
+        # have come from the identity.
+        live_op = Operation(surface="a_shared_place", object_id="row:1", field="__record__",
                             new_value="<x>", op_kind="delete_record", batch_id="b1")
         decision = evaluate_write_gate(live_op, target=LIVE_TARGET, descriptor_set=ds,
-                                       cap_ledger=ledger)
+                                       cap_ledger=ledger, capability_id=cap_id)
         self.assertTrue(decision.permitted, decision.refusal)
 
-        other_op = Operation(surface="asana", object_id="row:1", field="__record__",
-                             new_value="<x>", op_kind="delete_record", batch_id="b1")
-        other_decision = evaluate_write_gate(other_op, target=LIVE_TARGET, descriptor_set=ds,
-                                             cap_ledger=InvocationLedger())
+        other_decision = evaluate_write_gate(live_op, target=LIVE_TARGET, descriptor_set=ds,
+                                             cap_ledger=InvocationLedger(),
+                                             capability_id="a_different_capability")
         self.assertFalse(other_decision.permitted)
 
     # -- Task B4 (F-59): audit-append fires on every real re-acceptance ---

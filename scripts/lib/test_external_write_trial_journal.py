@@ -182,7 +182,13 @@ def _receipt(op):
     return {"approved_operation_digest": digest, "expires_at": expires_at}
 
 
-def _entry(*, id="fixture_surface"):
+# The capability's declared IDENTITY, deliberately DIFFERENT from the operation's
+# surface below: the gate selects a descriptor by identity, so a fixture whose id and
+# surface are the same string cannot tell an identity join from a surface join.
+CAPABILITY_ID = "fixture_capability"
+
+
+def _entry(*, id=CAPABILITY_ID):
     return {"id": id, "name": id, "action_class": "modify",
             "risk_class": "sensitive_data", "recovery_profile_ref": None,
             "declared_test_target": "native_undo", "blast_radius_cap": 25,
@@ -246,7 +252,7 @@ class _Base(unittest.TestCase):
             op, _receipt(op),
             intent=intent or wa.EXECUTION_INTENT_TRIAL,
             target="native_undo", descriptor_set=[_entry()],
-            cap_ledger=self.ledger,
+            cap_ledger=self.ledger, capability_id=CAPABILITY_ID,
             recovery_capsules=self.capsules(op) if capsules is None else capsules,
             paused_root=self.paused_root)
         self.assertTrue(
@@ -785,7 +791,8 @@ class OpenRefusalTests(_Base):
         authorization = wa.authorize_operation(
             op, _receipt(op), intent=wa.EXECUTION_INTENT_ORDINARY,
             target="native_undo", descriptor_set=[_entry()],
-            cap_ledger=self.ledger, paused_root=self.paused_root)
+            cap_ledger=self.ledger, capability_id=CAPABILITY_ID,
+            paused_root=self.paused_root)
         self.assertTrue(authorization.authorized)
         with self.assertRaises(tj.TrialJournalError) as ctx:
             tj.open_trial_journal(authorization.plan,

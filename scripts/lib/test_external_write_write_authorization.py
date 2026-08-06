@@ -190,7 +190,14 @@ def _receipt(op, *, valid=True):
     return {"approved_operation_digest": digest, "expires_at": expires_at}
 
 
-def _entry(*, id="fixture_surface", risk_class="sensitive_data",
+# The capability's declared IDENTITY. Deliberately NOT `SURFACE`: the gate selects a
+# descriptor entry by the running capability's identity, so a fixture whose entry id and
+# operation surface are the same string cannot distinguish an identity join from a
+# surface join, and would keep passing if the join regressed to the surface.
+CAPABILITY_ID = "fixture_capability"
+
+
+def _entry(*, id=CAPABILITY_ID, risk_class="sensitive_data",
            blast_radius_cap=25, declared_test_target="native_undo",
            recovery_profile_ref=None, accepted=False):
     return {"id": id, "name": id, "action_class": "modify",
@@ -244,7 +251,7 @@ class _Base(unittest.TestCase):
 
     def authorize_trial(self, op, *, descriptor_set=_UNSET, cap_ledger=_UNSET,
                         receipt=_UNSET, capsules=_UNSET, target="native_undo",
-                        paused_root=None):
+                        paused_root=None, capability_id=CAPABILITY_ID):
         # `_UNSET` (not None) marks "use the working default", so a test can pass
         # an explicit None to exercise an ABSENT ledger / receipt — the fail-safe
         # branch a None-means-default helper would have quietly filled in.
@@ -255,7 +262,7 @@ class _Base(unittest.TestCase):
             cap_ledger=self.ledger if cap_ledger is _UNSET else cap_ledger,
             recovery_capsules=(self.capsules(op) if capsules is _UNSET
                                else capsules),
-            paused_root=paused_root)
+            paused_root=paused_root, capability_id=capability_id)
 
     def assertRefused(self, authorization, *, contains=None):
         self.assertFalse(authorization.authorized,
@@ -698,7 +705,7 @@ class CarrierCannotBeRECONSTRUCTEDTests(_Base):
         op = self.op(n=n)
         authorization = wa.authorize_operation(
             op, _receipt(op), target="native_undo", descriptor_set=[_entry()],
-            cap_ledger=self.ledger)
+            cap_ledger=self.ledger, capability_id=CAPABILITY_ID)
         self.assertTrue(authorization.authorized)
         return op, authorization.plan
 
@@ -867,7 +874,7 @@ class PreflightIsOnTheEnforcedPathTests(_Base):
             authorization = wa.authorize_operation(
                 op, _receipt(op), intent=wa.EXECUTION_INTENT_ORDINARY,
                 target="native_undo", descriptor_set=[_entry()],
-                cap_ledger=self.ledger)
+                cap_ledger=self.ledger, capability_id=CAPABILITY_ID)
         self.assertTrue(authorization.authorized)
         self.assertEqual(spy.call_count, 0)
 
@@ -924,7 +931,8 @@ class PreflightIsOnTheEnforcedPathTests(_Base):
                 authorization = wa.authorize_operation(
                     op, _receipt(op), intent=bad, target="native_undo",
                     descriptor_set=[_entry()], cap_ledger=self.ledger,
-                    recovery_capsules=self.capsules(op))
+                    recovery_capsules=self.capsules(op),
+                    capability_id=CAPABILITY_ID)
                 self.assertRefused(authorization,
                                    contains="unrecognized execution intent")
 
@@ -1014,7 +1022,7 @@ class TrialTargetMustBeLiveBoundedTests(_Base):
         authorization = wa.authorize_operation(
             op, _receipt(op), intent=wa.EXECUTION_INTENT_ORDINARY,
             target="bounded_sample", descriptor_set=declared_sample,
-            cap_ledger=self.ledger)
+            cap_ledger=self.ledger, capability_id=CAPABILITY_ID)
         self.assertTrue(authorization.authorized,
                         authorization.refusal.detail if authorization.refusal else "")
         self.assertEqual(authorization.plan.resolved_target, "bounded_sample")
@@ -1150,7 +1158,8 @@ class BothExecutorsConsumeTheSamePlanTests(_Base):
         op = self.op(n=2)
         authorization = wa.authorize_operation(
             op, _receipt(op), target="native_undo",
-            descriptor_set=[_entry()], cap_ledger=self.ledger)
+            descriptor_set=[_entry()], cap_ledger=self.ledger,
+            capability_id=CAPABILITY_ID)
         self.assertTrue(authorization.authorized)
         plan = authorization.plan
         self.assertEqual(plan.intent, wa.EXECUTION_INTENT_ORDINARY)
@@ -1166,7 +1175,7 @@ class BothExecutorsConsumeTheSamePlanTests(_Base):
         op = self.op()
         authorization = wa.authorize_operation(
             op, _receipt(op), target="native_undo", descriptor_set=[_entry()],
-            cap_ledger=self.ledger)
+            cap_ledger=self.ledger, capability_id=CAPABILITY_ID)
         with self.assertRaises(AssertionError):
             _TrialExecutorDouble().execute(authorization.plan, self.client)
 
@@ -1191,12 +1200,15 @@ class OrdinaryPathIsUnchangedTests(unittest.TestCase):
             def write(self, *a):
                 raise AssertionError("a refused op must not reach the surface")
 
+        # The identity IS supplied and DOES select the entry — otherwise the refusal
+        # below would be the absent-identity one and this test would pass without ever
+        # reaching the acceptance check it exists to pin.
         result = adapters_mod.run_operation(
             op, _receipt(op), _Client(), target="live",
-            descriptor_set=[_entry(id="google_sheets",
+            descriptor_set=[_entry(id=CAPABILITY_ID,
                                    risk_class="irreversible_external",
                                    accepted=False)],
-            cap_ledger=self.ledger)
+            cap_ledger=self.ledger, capability_id=CAPABILITY_ID)
         self.assertEqual(result.status, "refused")
         self.assertIn("no covering ACCEPTED descriptor phase",
                       result.detail["reason"])

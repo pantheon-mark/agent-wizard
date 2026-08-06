@@ -1548,7 +1548,8 @@ def run_enveloped_operation(
         # no aggregate budget — let run_operation return the clean refusal.
         result = run_operation(
             op, receipt, client, target=target, descriptor_set=descriptor_set,
-            cap_ledger=ledger, clock=clock, read_only_client=read_only_client)
+            cap_ledger=ledger, clock=clock, read_only_client=read_only_client,
+            capability_id=envelope.capability_id)
         return envelope, result
 
     # APPLY-BY-ID (Task 5, design §4 — the core F-40 fix): the planned effect
@@ -1613,9 +1614,14 @@ def run_enveloped_operation(
                 "n_units": n_units,
             })
 
+    # `capability_id` is read off `envelope`, which the disk-authoritative reload at
+    # the top of this function already replaced with the on-disk object — so the
+    # identity the gate selects a descriptor with comes from the ceremony-minted
+    # envelope on disk, not from the caller's in-memory copy, and never from `op`.
     result = run_operation(
         op, receipt, client, target=target, descriptor_set=descriptor_set,
-        cap_ledger=ledger, clock=clock, read_only_client=read_only_client)
+        cap_ledger=ledger, clock=clock, read_only_client=read_only_client,
+        capability_id=envelope.capability_id)
 
     # A refused/needs-choice op applied nothing — record no tranche. (The
     # aggregate reservation already consumed n_units; over-counting on a later

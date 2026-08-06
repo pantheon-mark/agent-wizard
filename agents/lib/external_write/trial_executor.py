@@ -1258,10 +1258,18 @@ def run_trial(op: Operation, receipt: Any, *,
     # `requires_accepted_phase` the live-bounded branch is never reached and a
     # trial of one enforces no limit at all. See write_authorization.py's
     # module docstring.
+    #
+    # `capability_id` is this function's own already-validated kw-only argument
+    # (`_validated_capability_id` refuses a blank or non-string at entry, and
+    # `run_trial_for_capability` used the SAME value to select the capability module
+    # the kernel loaded). It is the identity the gate selects this trial's descriptor
+    # entry with — a trial is authorized against the descriptor of the capability being
+    # trialled, never against the operation's surface.
     authorization = authorize_operation(
         op, receipt, intent=EXECUTION_INTENT_TRIAL, target=TRIAL_TARGET,
         descriptor_set=descriptor_set, cap_ledger=cap_ledger, clock=clock,
-        recovery_capsules=capsules, paused_root=paused_root)
+        recovery_capsules=capsules, paused_root=paused_root,
+        capability_id=capability_id)
     if not authorization.authorized:
         detail = (authorization.refusal.detail
                   if authorization.refusal is not None else None)

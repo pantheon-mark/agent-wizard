@@ -75,7 +75,15 @@ def _op(op_kind, *, surface="google_sheets", object_id="obj:1", field="__record_
                      new_value=new_value, op_kind=op_kind, batch_id=batch_id)
 
 
-def _accepted_entry(*, id="google_sheets", risk_class="irreversible_external",
+# The capability's declared IDENTITY, deliberately DIFFERENT from the operations'
+# default surface ("google_sheets") below. The gate selects a descriptor entry by the
+# running capability's identity, so a fixture whose entry id equals the op's surface
+# cannot tell an identity join from a surface join and would keep passing if the join
+# regressed to the surface.
+CAPABILITY_ID = "fixture_capability"
+
+
+def _accepted_entry(*, id=CAPABILITY_ID, risk_class="irreversible_external",
                     blast_radius_cap=None, declared_test_target="copy",
                     recovery_profile_ref=None, accepted=True):
     # `accepted` defaults True (the historical name/shape); pass accepted=False to build a
@@ -175,7 +183,7 @@ class TestDescriptorSetLoader(unittest.TestCase):
             name = f.name
         loaded = load_descriptor_set(name)
         self.assertEqual(len(loaded), 1)
-        self.assertEqual(loaded[0]["id"], "google_sheets")
+        self.assertEqual(loaded[0]["id"], CAPABILITY_ID)
 
 
 # ---------------------------------------------------------------------------
@@ -241,7 +249,7 @@ class TestDeleteRecordGating(unittest.TestCase):
         op = _op("delete_record")
         result = run_operation(op, _receipt(op), _AcceptingClient(),
                                target=LIVE_TARGET, descriptor_set=[],
-                               cap_ledger=InvocationLedger())
+                               cap_ledger=InvocationLedger(), capability_id=CAPABILITY_ID)
         self.assertEqual(result.status, "refused")
         self.assertIn("accepted", result.detail["reason"].lower())
 
@@ -271,7 +279,7 @@ class TestDeleteRecordGating(unittest.TestCase):
         for tt in sorted(TEST_TARGETS - {"dry_run"}):
             op = _op("delete_record", surface="google_sheets", object_id=f"obj:{tt}")
             result = run_operation(op, _receipt(op), _AcceptingClient(),
-                                   target=tt, descriptor_set=[])
+                                   target=tt, descriptor_set=[], capability_id=CAPABILITY_ID)
             self.assertEqual(result.status, "refused", tt)
 
     def test_copy_surface_convention_is_a_test_target(self):
@@ -287,7 +295,7 @@ class TestDeleteRecordGating(unittest.TestCase):
         ds = [_accepted_entry(risk_class="irreversible_external")]
         result = run_operation(op, _receipt(op), _AcceptingClient(),
                                target=LIVE_TARGET, descriptor_set=ds,
-                               cap_ledger=InvocationLedger())
+                               cap_ledger=InvocationLedger(), capability_id=CAPABILITY_ID)
         self.assertEqual(result.status, "written")
 
     def test_absent_target_on_gated_op_refused(self):
@@ -304,7 +312,7 @@ class TestDeleteRecordGating(unittest.TestCase):
         op = _op("delete_record")
         result = run_operation(op, _receipt(op), _AcceptingClient(),
                                target=LIVE_TARGET, descriptor_set=None,
-                               cap_ledger=InvocationLedger())
+                               cap_ledger=InvocationLedger(), capability_id=CAPABILITY_ID)
         self.assertEqual(result.status, "refused")
 
     def test_unrecognized_target_string_refused(self):
@@ -329,12 +337,12 @@ class TestBlastRadiusCap(unittest.TestCase):
         for i in range(cap):
             op = _op("delete_record", object_id=f"obj:{i}", batch_id=f"b{i}")
             r = run_operation(op, _receipt(op), _AcceptingClient(),
-                              target=LIVE_TARGET, descriptor_set=ds, cap_ledger=led)
+                              target=LIVE_TARGET, descriptor_set=ds, cap_ledger=led, capability_id=CAPABILITY_ID)
             self.assertEqual(r.status, "written", f"invocation {i+1} of {cap} must pass")
         # The (cap+1)th must be refused.
         op = _op("delete_record", object_id="obj:overflow", batch_id="bX")
         r = run_operation(op, _receipt(op), _AcceptingClient(),
-                          target=LIVE_TARGET, descriptor_set=ds, cap_ledger=led)
+                          target=LIVE_TARGET, descriptor_set=ds, cap_ledger=led, capability_id=CAPABILITY_ID)
         self.assertEqual(r.status, "refused")
         self.assertIn("cap", r.detail["reason"].lower())
 
@@ -344,11 +352,11 @@ class TestBlastRadiusCap(unittest.TestCase):
         for i in range(2):
             op = _op("delete_record", object_id=f"obj:{i}", batch_id=f"b{i}")
             r = run_operation(op, _receipt(op), _AcceptingClient(),
-                              target=LIVE_TARGET, descriptor_set=ds, cap_ledger=led)
+                              target=LIVE_TARGET, descriptor_set=ds, cap_ledger=led, capability_id=CAPABILITY_ID)
             self.assertEqual(r.status, "written")
         op = _op("delete_record", object_id="obj:3", batch_id="b3")
         r = run_operation(op, _receipt(op), _AcceptingClient(),
-                          target=LIVE_TARGET, descriptor_set=ds, cap_ledger=led)
+                          target=LIVE_TARGET, descriptor_set=ds, cap_ledger=led, capability_id=CAPABILITY_ID)
         self.assertEqual(r.status, "refused")  # capped at 2, not 5
 
     def test_absent_ledger_on_live_irreversible_refused(self):
@@ -356,7 +364,7 @@ class TestBlastRadiusCap(unittest.TestCase):
         op = _op("delete_record")
         ds = [_accepted_entry(risk_class="irreversible_external")]
         result = run_operation(op, _receipt(op), _AcceptingClient(),
-                               target=LIVE_TARGET, descriptor_set=ds, cap_ledger=None)
+                               target=LIVE_TARGET, descriptor_set=ds, cap_ledger=None, capability_id=CAPABILITY_ID)
         self.assertEqual(result.status, "refused")
         self.assertIn("ledger", result.detail["reason"].lower())
 
@@ -410,7 +418,7 @@ class TestResolveEffectiveCapMultipleMatchingEntries(unittest.TestCase):
             _accepted_entry(risk_class="irreversible_external", blast_radius_cap=15),
             _accepted_entry(risk_class="irreversible_external", blast_radius_cap=7),
         ]
-        cap = resolve_effective_cap(self._op(), ds)
+        cap = resolve_effective_cap(self._op(), ds, capability_id=CAPABILITY_ID)
         self.assertEqual(cap, 7)
 
     def test_descriptor_override_is_sourced_from_the_descriptor_set_not_the_contract(self):
@@ -422,7 +430,7 @@ class TestResolveEffectiveCapMultipleMatchingEntries(unittest.TestCase):
             _accepted_entry(risk_class="irreversible_external", blast_radius_cap=12),
             _accepted_entry(risk_class="irreversible_external", blast_radius_cap=4),
         ]
-        cap = resolve_effective_cap(self._op(), ds)
+        cap = resolve_effective_cap(self._op(), ds, capability_id=CAPABILITY_ID)
         self.assertEqual(cap, 4)
         self.assertLess(cap, 20)
 
@@ -437,13 +445,13 @@ class TestF28FailSafeClassification(unittest.TestCase):
         op = _op("totally_unregistered_writer")
         result = run_operation(op, _receipt(op), _AcceptingClient(),
                                target=LIVE_TARGET, descriptor_set=[],
-                               cap_ledger=InvocationLedger())
+                               cap_ledger=InvocationLedger(), capability_id=CAPABILITY_ID)
         self.assertEqual(result.status, "refused")
 
     def test_unknown_op_kind_resolves_to_fail_safe_risk_class(self):
         decision = evaluate_write_gate(_op("totally_unregistered_writer"),
                                        target=LIVE_TARGET, descriptor_set=[],
-                                       cap_ledger=InvocationLedger())
+                                       cap_ledger=InvocationLedger(), capability_id=CAPABILITY_ID)
         self.assertFalse(decision.permitted)
 
     def test_corrupt_risk_class_treated_as_protected(self):
@@ -456,7 +464,7 @@ class TestF28FailSafeClassification(unittest.TestCase):
             op = _op("_corrupt_probe", field="Field")
             r = run_operation(op, _receipt(op), _AcceptingClient(),
                               target=LIVE_TARGET, descriptor_set=[],
-                              cap_ledger=InvocationLedger())
+                              cap_ledger=InvocationLedger(), capability_id=CAPABILITY_ID)
             self.assertEqual(r.status, "refused")
         finally:
             contracts_mod.OPERATION_CONTRACTS.pop("_corrupt_probe", None)
@@ -481,7 +489,7 @@ class TestF29StandingAutomation(unittest.TestCase):
         op = _op("_standing_probe", field="Field")
         r = run_operation(op, _receipt(op), _AcceptingClient(),
                           target=LIVE_TARGET, descriptor_set=[],
-                          cap_ledger=InvocationLedger())
+                          cap_ledger=InvocationLedger(), capability_id=CAPABILITY_ID)
         self.assertEqual(r.status, "refused")
 
     def test_standing_automation_test_target_allowed(self):
@@ -494,11 +502,11 @@ class TestF29StandingAutomation(unittest.TestCase):
     def test_recovery_floor_not_waivable_accepted_but_no_recovery_ref_refused(self):
         # Accepted phase present, but NO recovery_profile_ref -> recovery floor blocks live.
         op = _op("_standing_probe", field="Field")
-        ds = [_accepted_entry(id="google_sheets", risk_class="standing_automation",
+        ds = [_accepted_entry(id=CAPABILITY_ID, risk_class="standing_automation",
                               recovery_profile_ref=None)]
         r = run_operation(op, _receipt(op), _AcceptingClient(),
                           target=LIVE_TARGET, descriptor_set=ds,
-                          cap_ledger=InvocationLedger())
+                          cap_ledger=InvocationLedger(), capability_id=CAPABILITY_ID)
         self.assertEqual(r.status, "refused")
         self.assertIn("recover", r.detail["reason"].lower())
 
@@ -507,12 +515,12 @@ class TestF29StandingAutomation(unittest.TestCase):
         # just irreversible_external — so this entry must carry a cap for the write to permit.
         # (Pre-T1 this passed with no cap at all; that is the exact S-1 gap T1 closes.)
         op = _op("_standing_probe", field="Field")
-        ds = [_accepted_entry(id="google_sheets", risk_class="standing_automation",
+        ds = [_accepted_entry(id=CAPABILITY_ID, risk_class="standing_automation",
                               blast_radius_cap=3,
                               recovery_profile_ref="recovery_profiles/backup_v1")]
         r = run_operation(op, _receipt(op), _AcceptingClient(),
                           target=LIVE_TARGET, descriptor_set=ds,
-                          cap_ledger=InvocationLedger())
+                          cap_ledger=InvocationLedger(), capability_id=CAPABILITY_ID)
         self.assertEqual(r.status, "written")
 
 
@@ -527,7 +535,7 @@ class TestF22SystemClock(unittest.TestCase):
         ds = [_accepted_entry(risk_class="irreversible_external")]
         r = run_operation(op, _receipt(op), _AcceptingClient(),
                           target=LIVE_TARGET, descriptor_set=ds,
-                          cap_ledger=InvocationLedger(), clock=lambda: fixed)
+                          cap_ledger=InvocationLedger(), clock=lambda: fixed, capability_id=CAPABILITY_ID)
         self.assertEqual(r.status, "written")
         ack = r.detail["irreversibility_acknowledgement"]
         self.assertEqual(ack["recorded_at"], "2031-03-09T12:00:00Z")
@@ -603,7 +611,7 @@ class TestLiveBoundedSampleGating(unittest.TestCase):
         led = InvocationLedger()
         op = _op("delete_record", object_id="obj:0")
         r = run_operation(op, _receipt(op), _AcceptingClient(),
-                          target="bounded_sample", descriptor_set=ds, cap_ledger=led)
+                          target="bounded_sample", descriptor_set=ds, cap_ledger=led, capability_id=CAPABILITY_ID)
         self.assertEqual(r.status, "written")
         self.assertEqual(led.count("google_sheets::delete_record"), 1)
 
@@ -614,11 +622,11 @@ class TestLiveBoundedSampleGating(unittest.TestCase):
         for i in range(2):
             op = _op("delete_record", object_id=f"obj:{i}", batch_id=f"b{i}")
             r = run_operation(op, _receipt(op), _AcceptingClient(),
-                              target="bounded_sample", descriptor_set=ds, cap_ledger=led)
+                              target="bounded_sample", descriptor_set=ds, cap_ledger=led, capability_id=CAPABILITY_ID)
             self.assertEqual(r.status, "written", f"invocation {i+1} of 2 must pass")
         op = _op("delete_record", object_id="obj:overflow", batch_id="bX")
         r = run_operation(op, _receipt(op), _AcceptingClient(),
-                          target="bounded_sample", descriptor_set=ds, cap_ledger=led)
+                          target="bounded_sample", descriptor_set=ds, cap_ledger=led, capability_id=CAPABILITY_ID)
         self.assertEqual(r.status, "refused")
         self.assertIn("cap", r.detail["reason"].lower())
 
@@ -629,14 +637,14 @@ class TestLiveBoundedSampleGating(unittest.TestCase):
         op = _op("delete_record")
         r = run_operation(op, _receipt(op), _AcceptingClient(),
                           target="bounded_sample", descriptor_set=ds,
-                          cap_ledger=InvocationLedger())
+                          cap_ledger=InvocationLedger(), capability_id=CAPABILITY_ID)
         self.assertEqual(r.status, "written")
 
     def test_undeclared_capability_refused(self):
         op = _op("delete_record")
         r = run_operation(op, _receipt(op), _AcceptingClient(),
                           target="bounded_sample", descriptor_set=[],
-                          cap_ledger=InvocationLedger())
+                          cap_ledger=InvocationLedger(), capability_id=CAPABILITY_ID)
         self.assertEqual(r.status, "refused")
         self.assertIn("declared", r.detail["reason"].lower())
 
@@ -648,7 +656,7 @@ class TestLiveBoundedSampleGating(unittest.TestCase):
         op = _op("delete_record")
         r = run_operation(op, _receipt(op), _AcceptingClient(),
                           target="bounded_sample", descriptor_set=ds,
-                          cap_ledger=InvocationLedger())
+                          cap_ledger=InvocationLedger(), capability_id=CAPABILITY_ID)
         self.assertEqual(r.status, "refused")
 
     def test_no_cap_anywhere_refused(self):
@@ -664,7 +672,7 @@ class TestLiveBoundedSampleGating(unittest.TestCase):
             op = _op("_bounded_probe", field="Field")
             r = run_operation(op, _receipt(op), _AcceptingClient(),
                               target="bounded_sample", descriptor_set=ds,
-                              cap_ledger=InvocationLedger())
+                              cap_ledger=InvocationLedger(), capability_id=CAPABILITY_ID)
             self.assertEqual(r.status, "refused")
             self.assertIn("cap", r.detail["reason"].lower())
         finally:
@@ -675,7 +683,7 @@ class TestLiveBoundedSampleGating(unittest.TestCase):
                               risk_class="irreversible_external", blast_radius_cap=2)]
         op = _op("delete_record")
         r = run_operation(op, _receipt(op), _AcceptingClient(),
-                          target="bounded_sample", descriptor_set=ds, cap_ledger=None)
+                          target="bounded_sample", descriptor_set=ds, cap_ledger=None, capability_id=CAPABILITY_ID)
         self.assertEqual(r.status, "refused")
         self.assertIn("ledger", r.detail["reason"].lower())
 
@@ -691,14 +699,14 @@ class TestLiveNativeUndoGating(unittest.TestCase):
         op = _op("delete_record")
         r = run_operation(op, _receipt(op), _AcceptingClient(),
                           target="native_undo", descriptor_set=ds,
-                          cap_ledger=InvocationLedger())
+                          cap_ledger=InvocationLedger(), capability_id=CAPABILITY_ID)
         self.assertEqual(r.status, "written")
 
     def test_undeclared_capability_refused(self):
         op = _op("delete_record")
         r = run_operation(op, _receipt(op), _AcceptingClient(),
                           target="native_undo", descriptor_set=[],
-                          cap_ledger=InvocationLedger())
+                          cap_ledger=InvocationLedger(), capability_id=CAPABILITY_ID)
         self.assertEqual(r.status, "refused")
         self.assertIn("declared", r.detail["reason"].lower())
 
@@ -727,7 +735,7 @@ class TestR5MandatoryCapAllGatedClasses(unittest.TestCase):
         ds = [_accepted_entry(risk_class="sensitive_data")]  # accepted, no cap anywhere
         r = run_operation(op, _receipt(op), _AcceptingClient(),
                           target=LIVE_TARGET, descriptor_set=ds,
-                          cap_ledger=InvocationLedger())
+                          cap_ledger=InvocationLedger(), capability_id=CAPABILITY_ID)
         self.assertEqual(r.status, "refused")
         self.assertIn("cap", r.detail["reason"].lower())
 
@@ -736,7 +744,7 @@ class TestR5MandatoryCapAllGatedClasses(unittest.TestCase):
         ds = [_accepted_entry(risk_class="sensitive_data", blast_radius_cap=3)]
         r = run_operation(op, _receipt(op), _AcceptingClient(),
                           target=LIVE_TARGET, descriptor_set=ds,
-                          cap_ledger=InvocationLedger())
+                          cap_ledger=InvocationLedger(), capability_id=CAPABILITY_ID)
         self.assertEqual(r.status, "written")
 
     def test_standing_automation_live_no_cap_refused(self):
@@ -746,7 +754,7 @@ class TestR5MandatoryCapAllGatedClasses(unittest.TestCase):
                               recovery_profile_ref="recovery_profiles/backup_v1")]
         r = run_operation(op, _receipt(op), _AcceptingClient(),
                           target=LIVE_TARGET, descriptor_set=ds,
-                          cap_ledger=InvocationLedger())
+                          cap_ledger=InvocationLedger(), capability_id=CAPABILITY_ID)
         self.assertEqual(r.status, "refused")
         self.assertIn("cap", r.detail["reason"].lower())
 
@@ -756,7 +764,7 @@ class TestR5MandatoryCapAllGatedClasses(unittest.TestCase):
                               recovery_profile_ref="recovery_profiles/backup_v1")]
         r = run_operation(op, _receipt(op), _AcceptingClient(),
                           target=LIVE_TARGET, descriptor_set=ds,
-                          cap_ledger=InvocationLedger())
+                          cap_ledger=InvocationLedger(), capability_id=CAPABILITY_ID)
         self.assertEqual(r.status, "written")
 
 
@@ -770,14 +778,14 @@ class TestSingleObjectCapSlotInvariant(unittest.TestCase):
         led = InvocationLedger()
         op = _op("delete_record", object_id="obj:solo")
         r = run_operation(op, _receipt(op), _AcceptingClient(),
-                          target=LIVE_TARGET, descriptor_set=ds, cap_ledger=led)
+                          target=LIVE_TARGET, descriptor_set=ds, cap_ledger=led, capability_id=CAPABILITY_ID)
         self.assertEqual(r.status, "written")
         self.assertEqual(led.count("google_sheets::delete_record"), 1)
         # A second run of the SAME Operation object is a second, independent invocation and
         # consumes a second slot — a single Operation never covers a batch (one object_id =
         # one write = one cap slot; Operation carries no query/bulk shape to mutate more).
         r2 = run_operation(op, _receipt(op), _AcceptingClient(),
-                           target=LIVE_TARGET, descriptor_set=ds, cap_ledger=led)
+                           target=LIVE_TARGET, descriptor_set=ds, cap_ledger=led, capability_id=CAPABILITY_ID)
         self.assertEqual(r2.status, "written")
         self.assertEqual(led.count("google_sheets::delete_record"), 2)
 
@@ -853,7 +861,7 @@ class TestPausedOpKindDenyBranch(unittest.TestCase):
         ds = [_accepted_entry(risk_class="irreversible_external")]
         d = evaluate_write_gate(_op("delete_record", surface="google_sheets"),
                                 target=LIVE_TARGET, descriptor_set=ds,
-                                cap_ledger=InvocationLedger(), paused_root=str(self.marker_dir))
+                                cap_ledger=InvocationLedger(), paused_root=str(self.marker_dir), capability_id=CAPABILITY_ID)
         self.assertTrue(d.permitted)
 
     def test_malformed_pause_state_fails_closed(self):
@@ -884,7 +892,7 @@ class TestPausedOpKindDenyBranch(unittest.TestCase):
         ds = [_accepted_entry(risk_class="irreversible_external")]
         d = evaluate_write_gate(_op("delete_record", surface="google_sheets"),
                                 target=LIVE_TARGET, descriptor_set=ds,
-                                cap_ledger=InvocationLedger(), paused_root=str(self.marker_dir))
+                                cap_ledger=InvocationLedger(), paused_root=str(self.marker_dir), capability_id=CAPABILITY_ID)
         self.assertTrue(d.permitted)
 
     def test_read_only_local_never_blocked_by_corrupt_marker(self):
@@ -911,7 +919,7 @@ class TestPausedOpKindDenyBranch(unittest.TestCase):
         ds = [_accepted_entry(risk_class="irreversible_external")]
         d = evaluate_write_gate(_op("delete_record", surface="google_sheets"),
                                 target=LIVE_TARGET, descriptor_set=ds,
-                                cap_ledger=InvocationLedger(), paused_root=absent)
+                                cap_ledger=InvocationLedger(), paused_root=absent, capability_id=CAPABILITY_ID)
         self.assertTrue(d.permitted)
 
         result = run_operation(
@@ -970,7 +978,7 @@ class TestPausedOpKindDenyBranch(unittest.TestCase):
         with mock.patch.object(write_gate.os, "stat", side_effect=_raising_stat):
             d = evaluate_write_gate(op, target=LIVE_TARGET, descriptor_set=ds,
                                     cap_ledger=InvocationLedger(),
-                                    paused_root=str(self.marker_dir))
+                                    paused_root=str(self.marker_dir), capability_id=CAPABILITY_ID)
         self.assertFalse(d.permitted)
 
     def test_non_directory_at_paused_root_fails_closed(self):
@@ -982,7 +990,7 @@ class TestPausedOpKindDenyBranch(unittest.TestCase):
         op = _op("delete_record", surface="google_sheets", object_id="obj:notadir")
         d = evaluate_write_gate(op, target=LIVE_TARGET, descriptor_set=ds,
                                 cap_ledger=InvocationLedger(),
-                                paused_root=str(self.marker_dir))
+                                paused_root=str(self.marker_dir), capability_id=CAPABILITY_ID)
         self.assertFalse(d.permitted)
 
     def test_genuinely_absent_dir_still_permits_regression(self):
@@ -996,7 +1004,7 @@ class TestPausedOpKindDenyBranch(unittest.TestCase):
         ds = [_accepted_entry(risk_class="irreversible_external")]
         op = _op("delete_record", surface="google_sheets", object_id="obj:absentregress")
         d = evaluate_write_gate(op, target=LIVE_TARGET, descriptor_set=ds,
-                                cap_ledger=InvocationLedger(), paused_root=absent)
+                                cap_ledger=InvocationLedger(), paused_root=absent, capability_id=CAPABILITY_ID)
         self.assertTrue(d.permitted)
 
     def test_paused_root_kwarg_defaults_to_module_constant(self):

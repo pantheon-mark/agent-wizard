@@ -237,11 +237,15 @@ class _IsolationFixtureBase(unittest.TestCase):
 
     def _permits_live_write(self, cap_id: str, op_kind: str = OP_KIND) -> bool:
         descriptor_set = load_descriptor_set(str(self.descriptor_path))
-        op = Operation(surface=cap_id, object_id="row:1", field="__record__",
+        # The surface is deliberately NOT the capability id: the gate selects the
+        # descriptor by the identity passed below, so an op whose surface happened to
+        # equal the id could not tell an identity join from a surface join.
+        op = Operation(surface=f"{cap_id}-surface", object_id="row:1", field="__record__",
                        new_value="<x>", op_kind=op_kind, batch_id="b1")
         decision = evaluate_write_gate(
             op, target=LIVE_TARGET, descriptor_set=descriptor_set,
-            cap_ledger=InvocationLedger(), paused_root=str(self.marker_dir))
+            cap_ledger=InvocationLedger(), capability_id=cap_id,
+            paused_root=str(self.marker_dir))
         return decision.permitted
 
 
