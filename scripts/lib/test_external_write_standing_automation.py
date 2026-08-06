@@ -454,6 +454,7 @@ class TestAcceptanceStaleBlocksAutonomousLiveWrite(unittest.TestCase):
         decision = evaluate_write_gate(
             op, target=LIVE_TARGET, descriptor_set=descriptor_set,
             cap_ledger=InvocationLedger(), capability_id=self.CANONICAL_ID,
+            bound_surface=op.surface,
             paused_root=str(self.root / ".wizard" / "paused-mechanisms"))
         self.assertFalse(
             decision.permitted,
@@ -467,6 +468,7 @@ class TestAcceptanceStaleBlocksAutonomousLiveWrite(unittest.TestCase):
             op, target=LIVE_TARGET,
             descriptor_set=[dict(descriptor_set[0], accepted=True)],
             cap_ledger=InvocationLedger(), capability_id=self.CANONICAL_ID,
+            bound_surface=op.surface,
             paused_root=str(self.root / ".wizard" / "paused-mechanisms")).permitted)
 
     def test_omitting_project_identity_skips_the_check_unchanged_prior_behavior(self):

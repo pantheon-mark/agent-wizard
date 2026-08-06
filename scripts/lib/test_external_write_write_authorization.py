@@ -251,7 +251,8 @@ class _Base(unittest.TestCase):
 
     def authorize_trial(self, op, *, descriptor_set=_UNSET, cap_ledger=_UNSET,
                         receipt=_UNSET, capsules=_UNSET, target="native_undo",
-                        paused_root=None, capability_id=CAPABILITY_ID):
+                        paused_root=None, capability_id=CAPABILITY_ID,
+                        bound_surface=_UNSET):
         # `_UNSET` (not None) marks "use the working default", so a test can pass
         # an explicit None to exercise an ABSENT ledger / receipt — the fail-safe
         # branch a None-means-default helper would have quietly filled in.
@@ -262,7 +263,8 @@ class _Base(unittest.TestCase):
             cap_ledger=self.ledger if cap_ledger is _UNSET else cap_ledger,
             recovery_capsules=(self.capsules(op) if capsules is _UNSET
                                else capsules),
-            paused_root=paused_root, capability_id=capability_id)
+            paused_root=paused_root, capability_id=capability_id,
+            bound_surface=(op.surface if bound_surface is _UNSET else bound_surface))
 
     def assertRefused(self, authorization, *, contains=None):
         self.assertFalse(authorization.authorized,
@@ -705,7 +707,8 @@ class CarrierCannotBeRECONSTRUCTEDTests(_Base):
         op = self.op(n=n)
         authorization = wa.authorize_operation(
             op, _receipt(op), target="native_undo", descriptor_set=[_entry()],
-            cap_ledger=self.ledger, capability_id=CAPABILITY_ID)
+            cap_ledger=self.ledger, capability_id=CAPABILITY_ID,
+            bound_surface=op.surface)
         self.assertTrue(authorization.authorized)
         return op, authorization.plan
 
@@ -874,7 +877,8 @@ class PreflightIsOnTheEnforcedPathTests(_Base):
             authorization = wa.authorize_operation(
                 op, _receipt(op), intent=wa.EXECUTION_INTENT_ORDINARY,
                 target="native_undo", descriptor_set=[_entry()],
-                cap_ledger=self.ledger, capability_id=CAPABILITY_ID)
+                cap_ledger=self.ledger, capability_id=CAPABILITY_ID,
+            bound_surface=op.surface)
         self.assertTrue(authorization.authorized)
         self.assertEqual(spy.call_count, 0)
 
@@ -932,7 +936,7 @@ class PreflightIsOnTheEnforcedPathTests(_Base):
                     op, _receipt(op), intent=bad, target="native_undo",
                     descriptor_set=[_entry()], cap_ledger=self.ledger,
                     recovery_capsules=self.capsules(op),
-                    capability_id=CAPABILITY_ID)
+                    capability_id=CAPABILITY_ID, bound_surface=op.surface)
                 self.assertRefused(authorization,
                                    contains="unrecognized execution intent")
 
@@ -1022,7 +1026,8 @@ class TrialTargetMustBeLiveBoundedTests(_Base):
         authorization = wa.authorize_operation(
             op, _receipt(op), intent=wa.EXECUTION_INTENT_ORDINARY,
             target="bounded_sample", descriptor_set=declared_sample,
-            cap_ledger=self.ledger, capability_id=CAPABILITY_ID)
+            cap_ledger=self.ledger, capability_id=CAPABILITY_ID,
+            bound_surface=op.surface)
         self.assertTrue(authorization.authorized,
                         authorization.refusal.detail if authorization.refusal else "")
         self.assertEqual(authorization.plan.resolved_target, "bounded_sample")
@@ -1159,7 +1164,7 @@ class BothExecutorsConsumeTheSamePlanTests(_Base):
         authorization = wa.authorize_operation(
             op, _receipt(op), target="native_undo",
             descriptor_set=[_entry()], cap_ledger=self.ledger,
-            capability_id=CAPABILITY_ID)
+            capability_id=CAPABILITY_ID, bound_surface=op.surface)
         self.assertTrue(authorization.authorized)
         plan = authorization.plan
         self.assertEqual(plan.intent, wa.EXECUTION_INTENT_ORDINARY)
@@ -1175,7 +1180,8 @@ class BothExecutorsConsumeTheSamePlanTests(_Base):
         op = self.op()
         authorization = wa.authorize_operation(
             op, _receipt(op), target="native_undo", descriptor_set=[_entry()],
-            cap_ledger=self.ledger, capability_id=CAPABILITY_ID)
+            cap_ledger=self.ledger, capability_id=CAPABILITY_ID,
+            bound_surface=op.surface)
         with self.assertRaises(AssertionError):
             _TrialExecutorDouble().execute(authorization.plan, self.client)
 
@@ -1208,7 +1214,8 @@ class OrdinaryPathIsUnchangedTests(unittest.TestCase):
             descriptor_set=[_entry(id=CAPABILITY_ID,
                                    risk_class="irreversible_external",
                                    accepted=False)],
-            cap_ledger=self.ledger, capability_id=CAPABILITY_ID)
+            cap_ledger=self.ledger, capability_id=CAPABILITY_ID,
+            bound_surface=op.surface)
         self.assertEqual(result.status, "refused")
         self.assertIn("no covering ACCEPTED descriptor phase",
                       result.detail["reason"])

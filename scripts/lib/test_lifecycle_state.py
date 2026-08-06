@@ -1042,6 +1042,7 @@ class CompleteMigrationTests(unittest.TestCase):
         decision = write_gate.evaluate_write_gate(
             op, target="live", descriptor_set=descriptor_set,
             cap_ledger=write_gate.InvocationLedger(), capability_id=cap_id,
+            bound_surface=op.surface,
             paused_root=str(Path(root) / lifecycle_state.PAUSED_MECHANISMS_DIR_REL))
         return decision.permitted
 

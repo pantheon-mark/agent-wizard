@@ -1178,7 +1178,8 @@ class ColdRegistryRecoveryTests(_Base):
                 client=self.service, read_only_client=self.gmail_read_only,
                 descriptor_set=[_entry(id=CAPABILITY_ID)], cap_ledger=self.ledger,
                 paused_root=self.paused_root, journal_dir=self.journal_dir,
-                proof_dir=self.proof_dir, lib_dir=str(_EXTERNAL_WRITE_DIR))
+                proof_dir=self.proof_dir, lib_dir=str(_EXTERNAL_WRITE_DIR),
+                bound_surface=op.surface)
 
         trial_id = sorted(Path(self.journal_dir).glob("*.json"))[0].stem
         unregister_adapter(OP_TRASH)
@@ -1528,7 +1529,7 @@ with hermetic_paused_mechanisms() as paused_root:
         capability_module_paths=("agents/capabilities/fixture_capability.py",),
         descriptor_set=[entry], cap_ledger=InvocationLedger(),
         paused_root=paused_root, journal_dir="security/trial_runs",
-        proof_dir="agents/handoffs")
+        proof_dir="agents/handoffs", bound_surface=op.surface)
 print(json.dumps({"ok": outcome.ok, "refusal": outcome.refusal,
                   "trial_id": outcome.trial_id}))
 '''
@@ -1724,7 +1725,8 @@ class ShippedAdapterEndToEndTests(_Base):
                 client=self.service, read_only_client=self.gmail_read_only,
                 descriptor_set=[_entry(id=CAPABILITY_ID)], cap_ledger=self.ledger,
                 paused_root=self.paused_root, journal_dir=self.journal_dir,
-                proof_dir=self.proof_dir, lib_dir=str(_EXTERNAL_WRITE_DIR))
+                proof_dir=self.proof_dir, lib_dir=str(_EXTERNAL_WRITE_DIR),
+                bound_surface=op.surface)
 
         trial_id = sorted(Path(self.journal_dir).glob("*.json"))[0].stem
         self.assertEqual(

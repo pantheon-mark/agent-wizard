@@ -254,7 +254,7 @@ class _Base(unittest.TestCase):
             target="native_undo", descriptor_set=[_entry()],
             cap_ledger=self.ledger, capability_id=CAPABILITY_ID,
             recovery_capsules=self.capsules(op) if capsules is None else capsules,
-            paused_root=self.paused_root)
+            paused_root=self.paused_root, bound_surface=op.surface)
         self.assertTrue(
             authorization.authorized,
             "fixture precondition: the trial must authorize; got refusal "
@@ -792,7 +792,7 @@ class OpenRefusalTests(_Base):
             op, _receipt(op), intent=wa.EXECUTION_INTENT_ORDINARY,
             target="native_undo", descriptor_set=[_entry()],
             cap_ledger=self.ledger, capability_id=CAPABILITY_ID,
-            paused_root=self.paused_root)
+            paused_root=self.paused_root, bound_surface=op.surface)
         self.assertTrue(authorization.authorized)
         with self.assertRaises(tj.TrialJournalError) as ctx:
             tj.open_trial_journal(authorization.plan,

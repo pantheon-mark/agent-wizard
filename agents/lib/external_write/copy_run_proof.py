@@ -86,6 +86,7 @@ from external_write.verifiers import validate_postwrite_verification
 from external_write.adapter_registry import get_dispatch
 from external_write import evidence
 from external_write.evidence import AdapterEvidence
+from external_write.write_gate import COPY_SURFACE
 
 
 COPY_RUN_PROOF_SCHEMA = "copy_run_proof-v1"
@@ -159,8 +160,12 @@ def _fail(reason: str) -> ProofResult:
 
 
 def _synthetic_op(op_kind: str, field: str) -> Operation:
+    # The copy-surface convention is IMPORTED, never re-spelled here. This function is
+    # its only producer and `write_gate` is its only consumer, so while the two were
+    # separate literals a change to one of them would have looked correct on its own
+    # face and silently stopped matching the other. One constant, one definition.
     return Operation(
-        surface="copy_surface", object_id="copy:0", field=field,
+        surface=COPY_SURFACE, object_id="copy:0", field=field,
         new_value="<copy>", op_kind=op_kind, batch_id="copy-run",
     )
 

@@ -653,12 +653,14 @@ class AcceptanceCeremonyTest(unittest.TestCase):
         live_op = Operation(surface="a_shared_place", object_id="row:1", field="__record__",
                             new_value="<x>", op_kind="delete_record", batch_id="b1")
         decision = evaluate_write_gate(live_op, target=LIVE_TARGET, descriptor_set=ds,
-                                       cap_ledger=ledger, capability_id=cap_id)
+                                       cap_ledger=ledger, capability_id=cap_id,
+                                       bound_surface=live_op.surface)
         self.assertTrue(decision.permitted, decision.refusal)
 
         other_decision = evaluate_write_gate(live_op, target=LIVE_TARGET, descriptor_set=ds,
                                              cap_ledger=InvocationLedger(),
-                                             capability_id="a_different_capability")
+                                             capability_id="a_different_capability",
+                                             bound_surface=live_op.surface)
         self.assertFalse(other_decision.permitted)
 
     # -- Task B4 (F-59): audit-append fires on every real re-acceptance ---

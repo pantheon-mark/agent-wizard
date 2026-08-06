@@ -456,7 +456,8 @@ def run_operation(op: Operation, receipt: Any, client: Any,
                   cap_ledger: Optional[InvocationLedger] = None,
                   clock: Any = None,
                   read_only_client: Any = None,
-                  capability_id: Optional[str] = None) -> Result:
+                  capability_id: Optional[str] = None,
+                  bound_surface: Optional[str] = None) -> Result:
     """Run a named external-write operation with receipt validation and fail-fast
     value-validity enforcement.
 
@@ -537,6 +538,20 @@ def run_operation(op: Operation, receipt: Any, client: Any,
              adapter DOES reach the cap resolution. The paths that read it NOWHERE are
              `dry_run`, and any op_kind with no registered adapter that is not live or
              live-bounded — which is why the parameter is optional rather than required.
+
+    bound_surface: (keyword-only) the surface the capability that is RUNNING itself
+             DECLARES. Threaded straight into the gate, which requires `op.surface` to
+             equal it for any operation reaching the live-enforcement funnel — the one
+             place the blast-radius ledger key, built from `op.surface`, is consumed. A
+             capability free to vary that string is free to reserve against a fresh key
+             whose consumed count is zero, i.e. free of the cap. Like `capability_id` it
+             is NEVER derived from `op`; unlike `capability_id` it has exactly one
+             consumer, so its absence has exactly one meaning: the funnel refuses, and
+             nothing earlier does. Trusted callers read it off the running capability's
+             own module -- `run_envelope.run_enveloped_operation` from the module the
+             DISK-reloaded envelope's `capability_id` names. It is optional in the
+             SIGNATURE so that `dry_run`, an isolated `copy` and every ungated op_kind
+             are untouched by a value they never consult.
 
     n_units / plan-once: when op.op_kind has a
              registered adapter AND target is not 'dry_run', the authorization step this
@@ -626,7 +641,7 @@ def run_operation(op: Operation, receipt: Any, client: Any,
     authorization = authorize_operation(
         op, receipt, intent=EXECUTION_INTENT_ORDINARY, target=target,
         descriptor_set=descriptor_set, cap_ledger=cap_ledger, clock=clock,
-        capability_id=capability_id)
+        capability_id=capability_id, bound_surface=bound_surface)
     if not authorization.authorized:
         return authorization.refusal
     authorized = authorization.plan

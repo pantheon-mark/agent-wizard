@@ -40,6 +40,7 @@ sys.path.insert(0, str(_AGENTS_LIB))
 
 from external_write import contracts as contracts_mod  # noqa: E402
 from external_write import run_envelope  # noqa: E402
+from external_write import write_gate as write_gate_mod  # noqa: E402
 from external_write.contracts import OperationContract  # noqa: E402
 from external_write.operations import Operation, EffectUnit, Result  # noqa: E402
 from external_write.adapter_registry import (  # noqa: E402
@@ -750,15 +751,38 @@ class TestTheEnvelopeSuppliesTheIdentityTheGateSelectsOn(unittest.TestCase):
             operator_approval_verbatim="yes", consent_sentence_shown="Apply 1 change.",
             approved_at="2026-07-19T22:45:48Z", envelope_dir=d).envelope
 
-    def _run(self, d, env, descriptor_set):
+    def _capability_module(self, d, *, capability_id, surface):
+        """Write the capability module `capability_id` names, declaring `surface`.
+
+        The run path resolves the surface it binds the ledger key to by loading THIS
+        module -- the identity picks the file, and the constant is read off it -- so a
+        test that wants a live write to land has to put a real one on disk, exactly as
+        an operator project does. Each test uses its own capability id, so no two share
+        a module name and none of them can be answered out of the import cache by a
+        module a different test wrote.
+        """
+        caps = Path(d) / "agents" / "capabilities"
+        caps.mkdir(parents=True, exist_ok=True)
+        stem = "{0}_capability".format(capability_id)
+        (caps / (stem + ".py")).write_text(
+            'OP_KIND = "{0}"\nSURFACE = "{1}"\n'.format(self.OP_KIND, surface),
+            encoding="utf-8")
+        self.addCleanup(sys.modules.pop, stem, None)
+        self.addCleanup(
+            lambda p=str(caps): sys.path.remove(p) if p in sys.path else None)
+        return d
+
+    def _run(self, d, env, descriptor_set, *, project_root=None):
         store = {"row1": {"value": "Open"}}
         return run_enveloped_operation(
             env, self._op(), _receipt(self._op()), _FieldWriteClient(store),
             read_only_client=_FieldReadOnlyClient(store),
-            descriptor_set=descriptor_set, envelope_dir=d, ledger_dir=d)
+            descriptor_set=descriptor_set, envelope_dir=d, ledger_dir=d,
+            project_root=d if project_root is None else project_root)
 
     def test_the_envelopes_capability_is_what_the_accepted_entry_must_cover(self):
         with tempfile.TemporaryDirectory() as d:
+            self._capability_module(d, capability_id=self.CAP_ID, surface=self.SURFACE)
             env = self._mint(d, self.CAP_ID)
             _updated, result = self._run(d, env, [self._entry(self.CAP_ID)])
             self.assertEqual(result.status, "written", result.detail)
@@ -779,6 +803,7 @@ class TestTheEnvelopeSuppliesTheIdentityTheGateSelectsOn(unittest.TestCase):
         # covered capability. The write must be authorized on the DISK identity.
         with tempfile.TemporaryDirectory() as d:
             env = self._mint(d, self.CAP_ID)
+            self._capability_module(d, capability_id=self.CAP_ID, surface=self.SURFACE)
             tampered = dataclasses.replace(env, capability_id="not_this_one")
             self.assertNotEqual(tampered.capability_id, self.CAP_ID)
             _updated, result = self._run(d, tampered, [self._entry(self.CAP_ID)])
@@ -811,6 +836,220 @@ class TestTheEnvelopeSuppliesTheIdentityTheGateSelectsOn(unittest.TestCase):
                 descriptor_set=[self._entry(self.CAP_ID)], envelope_dir=d, ledger_dir=d)
             self.assertEqual(result.status, "refused")
             self.assertIn("5", result.detail["reason"])
+
+
+class TestTheRunPathBindsTheLedgerKeyToTheDeclaredSurface(unittest.TestCase):
+    """The sanctioned run path -- ordinary AND bulk -- binds the blast-radius ledger key
+    to the surface the RUNNING capability's own module declares.
+
+    The ledger key is built from `op.surface`, and `op.surface` is whatever the code that
+    built the operation put there. The run path therefore does not take that value on
+    trust: it loads the module the DISK-reloaded envelope's `capability_id` names and
+    reads the declared surface off it. These tests write real capability modules on disk
+    and vary ONLY what those modules declare, so a resolution that quietly fell back to
+    the operation would fail every one of them.
+
+    Each test uses its OWN capability id, hence its own module name -- so no test can be
+    answered out of the import cache by a module another test wrote.
+    """
+
+    OP_KIND = "_env_bound_surface_probe"
+    SURFACE = "a_shared_place"
+
+    def setUp(self):
+        contracts_mod.OPERATION_CONTRACTS[self.OP_KIND] = OperationContract(
+            op_kind=self.OP_KIND, writes=("Status",), produces=(), dependency_set=(),
+            verifier_set=(), introduces_persistent_binding=False,
+            risk_class="irreversible_external", requires_accepted_phase=True,
+            blast_radius_cap=25, read_only_scope="fixture.readonly")
+        register_read_facade(self.OP_KIND, _FieldReadFacade)
+        register_adapter(self.OP_KIND, _FieldAdapter())
+
+    def tearDown(self):
+        contracts_mod.OPERATION_CONTRACTS.pop(self.OP_KIND, None)
+        unregister_adapter(self.OP_KIND)
+        unregister_read_facade(self.OP_KIND)
+
+    def _capability_module(self, d, *, capability_id, declares):
+        caps = Path(d) / "agents" / "capabilities"
+        caps.mkdir(parents=True, exist_ok=True)
+        stem = "{0}_capability".format(capability_id)
+        (caps / (stem + ".py")).write_text(
+            'OP_KIND = "{0}"\nSURFACE = "{1}"\n'.format(self.OP_KIND, declares),
+            encoding="utf-8")
+        self.addCleanup(sys.modules.pop, stem, None)
+        self.addCleanup(
+            lambda p=str(caps): sys.path.remove(p) if p in sys.path else None)
+
+    def _op(self, rows=("row1",), surface=None):
+        return Operation(
+            surface=surface or self.SURFACE, op_kind=self.OP_KIND, batch_id="bs-1",
+            params={"rows": [{"row_id": r, "intended_value": "Complete"} for r in rows]})
+
+    def _entry(self, capability_id):
+        return {"id": capability_id, "name": capability_id, "action_class": "delete",
+                "risk_class": "irreversible_external", "recovery_profile_ref": None,
+                "declared_test_target": "copy", "blast_radius_cap": 25,
+                "accepted": True}
+
+    def _mint(self, d, capability_id, rows=("row1",)):
+        return mint_run_envelope(
+            run_id="run-bs-" + capability_id, capability_id=capability_id,
+            op_kind=self.OP_KIND, contract_hash="ch", implementation_hash="ih",
+            reviewed_set=[{"unit_id": r, "prestate_digest": "d",
+                           "intended_mutation": {"value": "Complete"},
+                           "category": "status", "protected_status": False}
+                          for r in rows],
+            population_count=50, stratification_summary={},
+            operator_approval_verbatim="yes", consent_sentence_shown="Apply.",
+            approved_at="2026-07-19T22:45:48Z", envelope_dir=d).envelope
+
+    def _run(self, d, cap_id, op):
+        store = {"row1": {"value": "Open"}, "row2": {"value": "Open"}}
+        return run_enveloped_operation(
+            self._mint(d, cap_id), op, _receipt(op), _FieldWriteClient(store),
+            read_only_client=_FieldReadOnlyClient(store),
+            descriptor_set=[self._entry(cap_id)], envelope_dir=d, ledger_dir=d,
+            project_root=d)[1], store
+
+    # -- ordinary envelope execution ------------------------------------------
+
+    def test_a_capability_writing_where_it_declares_is_written(self):
+        with tempfile.TemporaryDirectory() as d:
+            cap = "bs_match_cap"
+            self._capability_module(d, capability_id=cap, declares=self.SURFACE)
+            result, store = self._run(d, cap, self._op())
+            self.assertEqual(result.status, "written", result.detail)
+            self.assertEqual(store["row1"]["value"], "Complete")
+
+    def test_an_operation_naming_a_surface_the_module_does_not_declare_is_refused(self):
+        # The bypass, driven through the real run path: the operation names a different
+        # place, which would key a fresh ledger entry with nothing consumed in it.
+        with tempfile.TemporaryDirectory() as d:
+            cap = "bs_mismatch_cap"
+            self._capability_module(d, capability_id=cap, declares=self.SURFACE)
+            result, store = self._run(d, cap, self._op(surface="somewhere_else"))
+            self.assertEqual(result.status, "refused")
+            # Pinned to THIS refusal, so the test cannot later pass on some other one.
+            self.assertEqual(result.detail["surface"], "somewhere_else")
+            self.assertEqual(result.detail["bound_surface"], self.SURFACE)
+            self.assertEqual(store["row1"]["value"], "Open", "nothing may be applied")
+            ledger_counts = json.loads(
+                next(Path(d).glob("*.ledger.json")).read_text(encoding="utf-8"))["counts"]
+            self.assertNotIn("somewhere_else::" + self.OP_KIND, ledger_counts)
+            self.assertNotIn(self.SURFACE + "::" + self.OP_KIND, ledger_counts)
+
+    def test_the_bound_value_is_the_modules_and_not_the_operations(self):
+        # The discriminating case: the operation is internally consistent and the ONLY
+        # thing that makes it wrong is what the capability's own module says. A
+        # resolution that read `op.surface` would pass this; reading the module fails it.
+        with tempfile.TemporaryDirectory() as d:
+            cap = "bs_module_wins_cap"
+            self._capability_module(d, capability_id=cap, declares="what_the_module_says")
+            result, _store = self._run(d, cap, self._op(surface="what_the_op_says"))
+            self.assertEqual(result.status, "refused")
+            self.assertIn("what_the_module_says", result.detail["reason"])
+            self.assertIn("what_the_op_says", result.detail["reason"])
+
+    def test_a_capability_with_no_module_on_disk_refuses_rather_than_guessing(self):
+        with tempfile.TemporaryDirectory() as d:
+            result, store = self._run(d, "bs_absent_cap", self._op())
+            self.assertEqual(result.status, "refused")
+            self.assertIn("nothing said which outside system", result.detail["reason"])
+            self.assertEqual(store["row1"]["value"], "Open")
+
+    def test_a_module_that_declares_no_surface_refuses(self):
+        with tempfile.TemporaryDirectory() as d:
+            cap = "bs_silent_cap"
+            caps = Path(d) / "agents" / "capabilities"
+            caps.mkdir(parents=True, exist_ok=True)
+            stem = cap + "_capability"
+            (caps / (stem + ".py")).write_text(
+                'OP_KIND = "{0}"\n'.format(self.OP_KIND), encoding="utf-8")
+            self.addCleanup(sys.modules.pop, stem, None)
+            self.addCleanup(
+                lambda p=str(caps): sys.path.remove(p) if p in sys.path else None)
+            result, store = self._run(d, cap, self._op())
+            self.assertEqual(result.status, "refused")
+            self.assertIn("nothing said which outside system", result.detail["reason"])
+            self.assertEqual(store["row1"]["value"], "Open")
+
+    def test_an_ungated_op_kind_on_this_path_is_untouched_by_any_of_it(self):
+        # No capability module anywhere, and the write still lands: the check is
+        # quantified over the operations that reach the ledger, not over every run.
+        with tempfile.TemporaryDirectory() as d:
+            _register_field_contract()
+            self.addCleanup(_unregister_field_contract)
+            register_read_facade(FIELD_OP, _FieldReadFacade)
+            self.addCleanup(unregister_read_facade, FIELD_OP)
+            register_adapter(FIELD_OP, _FieldAdapter())
+            self.addCleanup(unregister_adapter, FIELD_OP)
+            store = {"row1": {"value": "Open"}}
+            op = Operation(surface="anything_at_all", op_kind=FIELD_OP, batch_id="b",
+                           params={"rows": [{"row_id": "row1",
+                                             "intended_value": "Complete"}]})
+            env = mint_run_envelope(
+                run_id="run-bs-ungated", capability_id="bs_ungated_cap",
+                op_kind=FIELD_OP, contract_hash="ch", implementation_hash="ih",
+                reviewed_set=[{"unit_id": "row1", "prestate_digest": "d",
+                               "intended_mutation": {"value": "Complete"},
+                               "category": "status", "protected_status": False}],
+                population_count=50, stratification_summary={},
+                operator_approval_verbatim="yes", consent_sentence_shown="Apply.",
+                approved_at="2026-07-19T22:45:48Z", envelope_dir=d).envelope
+            _updated, result = run_enveloped_operation(
+                env, op, _receipt(op), _FieldWriteClient(store),
+                read_only_client=_FieldReadOnlyClient(store),
+                descriptor_set=[], envelope_dir=d, ledger_dir=d, project_root=d)
+            self.assertEqual(result.status, "written", result.detail)
+
+    # -- bulk execution -------------------------------------------------------
+
+    def _bulk(self, d, cap_id, *, surface, store):
+        # `run_sanctioned_bulk` takes no descriptor_set: the gate loads the project's
+        # own set from disk. Point that at this tmpdir rather than at ambient state.
+        set_path = Path(d) / "capability_descriptors.json"
+        set_path.write_text(json.dumps([self._entry(cap_id)]), encoding="utf-8")
+        patcher = mock.patch.object(write_gate_mod, "DESCRIPTOR_SET_PATH", str(set_path))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return run_sanctioned_bulk(
+            op_builder=lambda ids: Operation(
+                surface=surface, op_kind=self.OP_KIND, batch_id="bulk-bs",
+                params={"rows": [{"row_id": u, "intended_value": "Complete"}
+                                 for u in ids]}),
+            client=_FieldWriteClient(store),
+            read_only_client=_FieldReadOnlyClient(store),
+            chunk_size=1, run_label="bs bulk", capability_id=cap_id,
+            op_kind=self.OP_KIND, contract_hash="ch", implementation_hash="ih",
+            reviewed_set=_reviewed_set(2), operator_approval_verbatim="yes apply these",
+            consent_sentence_shown="Apply 2.", approved_at="2026-07-19T22:45:48Z",
+            envelope_dir=d, ledger_dir=os.path.join(d, "ledger"), receipt_dir=d,
+            project_root=d)
+
+    def test_a_bulk_run_binds_every_chunk_to_the_declared_surface(self):
+        with tempfile.TemporaryDirectory() as d:
+            cap = "bs_bulk_match_cap"
+            self._capability_module(d, capability_id=cap, declares=self.SURFACE)
+            store = {"row0": {"value": "Open"}, "row1": {"value": "Open"}}
+            summary = self._bulk(d, cap, surface=self.SURFACE, store=store)
+            self.assertTrue(summary.completed, summary.refusal_reason)
+            self.assertEqual(set(summary.applied_unit_ids), {"row0", "row1"})
+
+    def test_a_bulk_run_whose_chunks_name_another_surface_applies_nothing(self):
+        # A bulk run is where a partitioned key does the most damage: every chunk would
+        # reserve against the same fresh key and the cap would never arrive.
+        with tempfile.TemporaryDirectory() as d:
+            cap = "bs_bulk_mismatch_cap"
+            self._capability_module(d, capability_id=cap, declares=self.SURFACE)
+            store = {"row0": {"value": "Open"}, "row1": {"value": "Open"}}
+            summary = self._bulk(d, cap, surface="somewhere_else", store=store)
+            self.assertTrue(summary.refused)
+            self.assertIn("somewhere_else", summary.refusal_reason)
+            self.assertIn(self.SURFACE, summary.refusal_reason)
+            self.assertEqual(summary.applied_unit_ids, ())
+            self.assertEqual(store["row0"]["value"], "Open")
+            self.assertEqual(store["row1"]["value"], "Open")
 
 
 class TestEnvelopedRunPathRecordsTranches(unittest.TestCase):

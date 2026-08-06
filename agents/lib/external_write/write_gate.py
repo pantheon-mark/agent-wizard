@@ -577,14 +577,27 @@ def resolve_effective_target(op: Operation, target: Optional[str]) -> Optional[s
     return _resolve_target(op, target)
 
 
+def _is_supplied_string(value: Any) -> bool:
+    """True only for a usable supplied value: a non-empty, non-blank string.
+
+    The ONE spelling of "did the trusted caller supply this?", shared by every place in
+    this module that must tell a supplied value from an absent one — so no two of them can
+    disagree about what counts as supplied. `None`, a blank/whitespace-only string and any
+    non-string are all ABSENT, and absent always refuses at the point of use; there is no
+    arm in which one of them means anything else.
+
+    A VALIDITY test, never a normalisation: nothing here rewrites, trims or coerces the
+    value, and every comparison in this module uses it exactly as it was given."""
+    return isinstance(value, str) and bool(value.strip())
+
+
 def _is_capability_identity(value: Any) -> bool:
     """True only for a usable capability identity: a non-empty, non-blank string.
 
-    The ONE spelling of "did the trusted caller supply an identity?". Both the join below
-    and the gate's absent-identity refusal ask it here, so the two can never disagree about
-    what counts as supplied. Note this is a VALIDITY test, not a normalisation: the join
-    compares the value exactly as given."""
-    return isinstance(value, str) and bool(value.strip())
+    Both the join below and the gate's absent-identity refusal ask it here, so the two can
+    never disagree about what counts as supplied. Note this is a VALIDITY test, not a
+    normalisation: the join compares the value exactly as given."""
+    return _is_supplied_string(value)
 
 
 def _matching_entries(descriptor_set: Sequence[Dict[str, Any]], capability_id: Optional[str],
@@ -739,7 +752,8 @@ def resolve_effective_cap(op: Operation,
 
 def _enforce_live_funnel(op: Operation, risk_class: str, contract: Optional[OperationContract],
                          entry: Dict[str, Any], cap_ledger: Optional[InvocationLedger],
-                         clock: Any, n_units: int = 1) -> GateDecision:
+                         clock: Any, n_units: int = 1, *,
+                         bound_surface: Optional[str]) -> GateDecision:
     """The SHARED live-enforcement funnel: the recovery floor, the mandatory
     blast-radius cap + ledger, and the irreversibility audit. Called by BOTH the LIVE path
     (`entry` from `_covering_entry`, accepted required) and the LIVE_BOUNDED path (`entry` from
@@ -755,7 +769,60 @@ def _enforce_live_funnel(op: Operation, risk_class: str, contract: Optional[Oper
     UNITS across the ledger's lifetime, not in invocation count: a single multi-unit operation
     consumes `n_units` slots, so a session of many multi-unit invocations cannot slip past the
     cap by counting each invocation as one slot regardless of its fan-out (the per-op cap
-    stays independent and unchanged — this is the separate AGGREGATE bound)."""
+    stays independent and unchanged — this is the separate AGGREGATE bound).
+
+    bound_surface: the surface the RUNNING capability itself DECLARES, supplied by the
+    trusted caller that read it off that capability's own module. Required here and
+    nowhere else, because this is the one place `_ledger_key` is consumed — see the
+    ledger-key integrity check that opens the body."""
+    # LEDGER-KEY INTEGRITY, and it comes first because everything below it either reads
+    # or consumes the ledger. `_ledger_key(op)` is f"{op.surface}::{op.op_kind}", so the
+    # count the cap is enforced against is selected BY `op.surface` — and `op.surface` is
+    # a plain string on the operation, chosen by whatever built it (unlike `op_kind`,
+    # which the kernel derives). An operation carrying a different surface therefore
+    # reserves against a DIFFERENT key, whose consumed count is zero: the cap restarts,
+    # which is the cap not existing.
+    #
+    # Until the descriptor join became identity-selected, the join itself held the
+    # surface — both lookups required it to equal a descriptor entry's id or name, so an
+    # arbitrary surface selected no entry and was refused. Nothing holds it now except
+    # this. So the operation's surface is required to be the one the running capability
+    # declares, and `bound_surface` is that declared value: obtained from the capability
+    # module the trusted identity selected, NEVER from the operation. Two values supplied
+    # by the same code would compare equal by construction and establish nothing.
+    #
+    # ABSENCE REFUSES. There is no fallback arm and specifically no `bound_surface or
+    # op.surface`, which would compare the operation against itself. Optional in the
+    # SIGNATURE only, so that the branches deciding BEFORE the ledger is reached — an
+    # isolated copy, a dry-run preview, any ungated op_kind — are untouched by a value
+    # they never consult.
+    #
+    # VALIDATED, NEVER NORMALISED: nothing here trims, folds or rewrites either side.
+    # `op.surface` is a field of the operation's canonical representation, i.e. it is
+    # inside the digest an approval receipt is bound to, so rewriting it would invalidate
+    # receipts already minted and break replay of an already-released system.
+    if not _is_supplied_string(bound_surface):
+        return _refuse(
+            "live gated op refused: nothing said which outside system the capability "
+            "that is running writes to, and the blast-radius count is kept per outside "
+            "system — so this write cannot be counted against the right limit and is "
+            "refused rather than counted against the wrong one. Fix step: the trusted "
+            "caller must pass the running capability's own declared surface; it is "
+            "never taken from the operation, because the code that builds an operation "
+            "would then be checking its own answer.",
+            op_kind=op.op_kind, risk_class=risk_class)
+    if op.surface != bound_surface:
+        return _refuse(
+            f"live gated op refused: this operation writes to {op.surface!r}, but the "
+            f"capability that is running declares it works on {bound_surface!r}. The "
+            "blast-radius limit is counted per outside system, so an operation naming a "
+            "different one would start a fresh count and the limit would never be "
+            "reached. Fix step: this capability needs to be rebuilt so that what it "
+            "proposes names the outside system it declares — or, if it genuinely works "
+            "on that other system, so that it declares that one. Nothing was changed.",
+            op_kind=op.op_kind, risk_class=risk_class, surface=op.surface,
+            bound_surface=bound_surface)
+
     # Recovery floor — NON-GRADUATING for standing_automation: a live standing_automation
     # op requires a recovery profile on its entry, and NO autonomy/maturity signal can waive it
     # (there is no such parameter on this gate — the floor is structural, not narrated).
@@ -840,7 +907,8 @@ def evaluate_write_gate(op: Operation, *, target: Optional[str] = None,
                         clock: Optional[Any] = None,
                         n_units: int = 1,
                         paused_root: Optional[str] = None,
-                        capability_id: Optional[str] = None) -> GateDecision:
+                        capability_id: Optional[str] = None,
+                        bound_surface: Optional[str] = None) -> GateDecision:
     """The deterministic pre-write gate. Returns a GateDecision; the caller returns the refusal
     immediately when not permitted, and merges `audit` into the success Result otherwise.
 
@@ -859,6 +927,20 @@ def evaluate_write_gate(op: Operation, *, target: Optional[str] = None,
     selected (the live and live-bounded branches, step 4 below). There is no fallback arm:
     an absent, blank or non-string identity matches no entry and is never derived from the
     operation.
+
+    bound_surface (default None): the surface the RUNNING capability itself DECLARES,
+    supplied by the trusted caller that read it off that capability's own module. It is
+    what the operation's `surface` must equal for an operation that reaches the shared
+    live-enforcement funnel — the one place the blast-radius ledger key, which is built
+    FROM `op.surface`, is consumed. Without it an operation could name a different
+    surface, reserve against a different key whose consumed count is zero, and restart
+    the cap. It is deliberately not obtainable from the operation: `op.surface` is a
+    plain caller-supplied string, so comparing the operation against a value the same
+    code supplied would establish nothing. Optional in the SIGNATURE only — absence
+    REFUSES at the funnel, with no fallback arm — so the branches that decide BEFORE the
+    ledger is reached (an isolated `copy`, a `dry_run` preview, any ungated op_kind) are
+    unaffected by a value they never consult. Validated, never normalised: `op.surface`
+    is inside the operation's approval digest.
 
     paused_root (F-55 B2, default None => PAUSED_MECHANISMS_DIR): the directory of
     per-mechanism pause-state JSON markers the emitted upgrade-reconcile step writes. Checked
@@ -889,7 +971,10 @@ def evaluate_write_gate(op: Operation, *, target: Optional[str] = None,
              the adapter guarantees no client.write under dry_run).
          Both live classes below select a capability descriptor, so both first require
          the running capability's identity: absent => refuse (no descriptor can be
-         selected, and it is never derived from the operation).
+         selected, and it is never derived from the operation). Both then reach the
+         shared live-enforcement funnel, which additionally requires `bound_surface`
+         and refuses unless `op.surface` equals it — the ledger key is built from
+         `op.surface`, so a free surface is a free blast-radius count.
            - LIVE_BOUNDED_TEST_TARGETS ('bounded_sample', 'native_undo') — a real live write to
              a bounded subset of the live resource. Requires a DECLARED (not necessarily
              accepted) descriptor entry whose declared_test_target exactly matches, then runs
@@ -1014,7 +1099,7 @@ def evaluate_write_gate(op: Operation, *, target: Optional[str] = None,
                 "required pre-acceptance, but a DECLARATION is).",
                 op_kind=op.op_kind, risk_class=risk_class)
         return _enforce_live_funnel(op, risk_class, contract, declared, cap_ledger, clock,
-                                    n_units=n_units)
+                                    n_units=n_units, bound_surface=bound_surface)
 
     if resolved != LIVE_TARGET:
         return _refuse(
@@ -1034,4 +1119,4 @@ def evaluate_write_gate(op: Operation, *, target: Optional[str] = None,
             op_kind=op.op_kind, risk_class=risk_class)
 
     return _enforce_live_funnel(op, risk_class, contract, covering, cap_ledger, clock,
-                                n_units=n_units)
+                                n_units=n_units, bound_surface=bound_surface)

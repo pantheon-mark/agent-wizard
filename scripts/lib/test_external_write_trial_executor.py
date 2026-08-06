@@ -473,6 +473,11 @@ class _Base(unittest.TestCase):
         kwargs.setdefault("paused_root", self.paused_root)
         kwargs.setdefault("journal_dir", self.journal_dir)
         kwargs.setdefault("proof_dir", self.proof_dir)
+        # In production this is the surface the capability's OWN module declares, read
+        # off it by the trusted entrypoint. Here the fixture's operations are built on
+        # that same surface, so the default is the op's -- a test exercising the
+        # ledger-key check itself passes an explicit value.
+        kwargs.setdefault("bound_surface", op.surface)
         return tx.run_trial(op, _receipt(op), **kwargs)
 
     # -- assertions ----------------------------------------------------------
@@ -1314,7 +1319,7 @@ class RefusalTests(_Base):
             read_only_client=self.read_only_client,
             descriptor_set=[_entry(id=CAPABILITY_ID)], cap_ledger=self.ledger,
             paused_root=self.paused_root, journal_dir=self.journal_dir,
-            proof_dir=self.proof_dir)
+            proof_dir=self.proof_dir, bound_surface=op.surface)
         self.assertFalse(outcome.ok)
         self.assertIn("receipt", outcome.refusal.lower())
         self.assertNothingMutated()
@@ -1583,6 +1588,7 @@ _CAPABILITY_SRC = '''"""Fixture capability -- proposes ONE trial-eligible operat
 from external_write.operations import Operation
 
 OP_KIND = "{op_kind}"
+SURFACE = "{surface}"
 
 
 def describe():
@@ -1870,6 +1876,94 @@ class TheEntrypointDrivesARealTrialTests(_EntrypointBase):
         self.assertEqual({mid: sorted(labels)
                           for mid, labels in self.service.messages.items()},
                          self.before)
+
+
+class TheTrialBindsTheLedgerKeyToTheDeclaredSurfaceTests(_EntrypointBase):
+    """A trial IS a real live write to a bounded subset: it runs the shared
+    live-enforcement funnel and consumes the same blast-radius ledger, whose key is
+    built from `op.surface`. The operation, though, is what the capability's own
+    `propose_operations` returned -- so the surface it names is the capability's
+    choice. The entrypoint reads the DECLARED surface off the capability module its
+    identity selected, beside the `OP_KIND` it already checks there, and the gate
+    refuses if the proposal names anywhere else.
+
+    The divergent source below is the whole point: in the ordinary fixture the module
+    constant and the proposed operation carry the same string, so a resolution that
+    read the operation would be indistinguishable from one that read the module."""
+
+    DIVERGENT_SRC = '''"""Fixture capability whose proposal names a surface it does not declare."""
+from external_write.operations import Operation
+
+OP_KIND = "{op_kind}"
+SURFACE = "{declared}"
+
+
+def describe():
+    return "fixture divergent capability"
+
+
+def propose_operations(facade, batch_id):
+    return [Operation(surface="{proposed}", object_id="{first}", field="labels",
+                      new_value="TRASH", op_kind=OP_KIND, batch_id=batch_id,
+                      params={{"messages": [{messages}]}})]
+'''
+
+    def write_divergent_capability(self, capability_id, *, declared, proposed):
+        messages = ", ".join(
+            '{"message_id": "%s", "prior_label_ids": %r}' % (mid, self.before[mid])
+            for mid in sorted(self.before))
+        path = self.root / "agents" / "capabilities" / f"{capability_id}_capability.py"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(self.DIVERGENT_SRC.format(
+            op_kind=OP_TRASH, declared=declared, proposed=proposed,
+            first=sorted(self.before)[0], messages=messages), encoding="utf-8")
+        self.addCleanup(sys.modules.pop, f"{capability_id}_capability", None)
+        return path
+
+    def test_a_proposal_naming_a_surface_the_capability_does_not_declare_is_refused(self):
+        self.write_divergent_capability(self.CAP_ID, declared=self.GMAIL_SURFACE,
+                                        proposed="somewhere_else")
+        outcome = self.start()
+        self.assertFalse(outcome.ok)
+        self.assertIn("somewhere_else", outcome.refusal)
+        self.assertIn(self.GMAIL_SURFACE, outcome.refusal)
+        # Nothing was carried through on the real record.
+        self.assertEqual({mid: sorted(labels)
+                          for mid, labels in self.service.messages.items()},
+                         self.before)
+        self.assertEqual(dict(self.ledger._counts), {})
+
+    def test_the_bound_value_is_the_modules_even_when_the_proposal_is_self_consistent(self):
+        # The operation is internally fine; only the module disagrees. A resolution that
+        # took the value off the operation would pass this test.
+        self.write_divergent_capability(self.CAP_ID, declared="what_the_module_says",
+                                        proposed="what_the_proposal_says")
+        outcome = self.start()
+        self.assertFalse(outcome.ok)
+        self.assertIn("what_the_module_says", outcome.refusal)
+        self.assertIn("what_the_proposal_says", outcome.refusal)
+
+    def test_a_capability_that_declares_no_surface_is_told_what_to_add(self):
+        # A blocking condition needs a repair that clears it. This one is cleared in
+        # the capability's own file, so the sentence has to say so.
+        path = self.write_capability(self.CAP_ID)
+        path.write_text(
+            path.read_text(encoding="utf-8").replace(
+                f'SURFACE = "{self.GMAIL_SURFACE}"\n', ""),
+            encoding="utf-8")
+        from external_write.capability_runner import CapabilityRunnerError
+        with self.assertRaises(CapabilityRunnerError) as ctx:
+            self.start()
+        self.assertIn("SURFACE", str(ctx.exception))
+        self.assertIn("Fix step", str(ctx.exception))
+        self.assertEqual({mid: sorted(labels)
+                          for mid, labels in self.service.messages.items()},
+                         self.before)
+
+    def test_the_matching_control_still_earns_its_proof(self):
+        # Without this the three refusals above could come from a broken fixture.
+        outcome = self.start()
+        self.assertTrue(outcome.ok, outcome.refusal)
 
 
 class TheEntrypointWorksInAFRESHProcessTests(_EntrypointBase):

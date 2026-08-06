@@ -1451,6 +1451,7 @@ def run_enveloped_operation(
     envelope_dir: Optional[str] = None,
     ledger_dir: Optional[str] = None,
     receipt_dir: Optional[str] = None,
+    project_root: Any = ".",
 ) -> Tuple[RunEnvelope, Result]:
     """Run one operation UNDER an approved envelope, counting against the
     persistent ledger keyed by the envelope's derived ``ledger_window_id`` and
@@ -1492,6 +1493,17 @@ def run_enveloped_operation(
     (a live re-scan result, a regenerated loop's fresh query, "--all" instead
     of the reviewed subset) refuses with a CONCRETE diff, never silently and
     never a full-population diff.
+
+    ``project_root``: where this project's capabilities live. Used for ONE thing --
+    resolving the surface the running capability DECLARES, by loading the module the
+    envelope's own ``capability_id`` names and reading the constant off it. The gate
+    needs that value because the blast-radius count is kept per surface and the
+    operation's own surface is a plain caller-supplied string, so an operation could
+    otherwise start a fresh count by naming a different one; the value has to come from
+    somewhere the code that built the operation does not choose. Defaults to the current
+    directory, which is the project root every agent runs from -- the same convention
+    the descriptor set and the ledger directory resolve against. A caller that must not
+    depend on ambient project state (a test, above all) passes its own.
 
     Returns ``(updated_envelope, result)``. On any refusal the returned envelope
     is the disk-authoritative one (or the empty envelope), and no tranche is
@@ -1537,6 +1549,29 @@ def run_enveloped_operation(
     # scanner-exempt module — see its docstring.
     from external_write.adapters import planned_unit_ids, run_operation
 
+    # THE SURFACE THE RUNNING CAPABILITY DECLARES, resolved from the identity on the
+    # DISK-authoritative envelope — the same trusted value this function already hands
+    # the gate as `capability_id`, used to select the capability's own module and read
+    # the surface off it. It is deliberately NOT read off `op`: the whole point is to
+    # have a value the code that built the operation did not supply, so that the gate's
+    # ledger-key check compares two independently sourced things rather than one value
+    # against itself. This function therefore takes no `bound_surface` argument.
+    #
+    # Resolved best-effort, and the failure arm carries NO value rather than a
+    # substitute one: if this capability has no loadable module, or that module
+    # declares no surface, `bound_surface` stays None and the gate REFUSES at the one
+    # place the value is required — the live-enforcement funnel. It is resolved here
+    # rather than made a precondition of the whole function because most operations
+    # never reach that funnel (an ungated op_kind, a preview) and refusing those for
+    # want of a value they never consult would deny writes that nothing about this
+    # check makes unsafe.
+    bound_surface: Optional[str] = None
+    try:
+        from external_write.capability_runner import declared_capability_surface
+        bound_surface = declared_capability_surface(project_root, envelope.capability_id)
+    except Exception:
+        bound_surface = None
+
     # I-3: enforce the aggregate Knob B ceiling BEFORE applying. Size the
     # reservation by the same planned unit ids run_operation will use.
     ids = planned_unit_ids(op)
@@ -1549,7 +1584,7 @@ def run_enveloped_operation(
         result = run_operation(
             op, receipt, client, target=target, descriptor_set=descriptor_set,
             cap_ledger=ledger, clock=clock, read_only_client=read_only_client,
-            capability_id=envelope.capability_id)
+            capability_id=envelope.capability_id, bound_surface=bound_surface)
         return envelope, result
 
     # APPLY-BY-ID (Task 5, design §4 — the core F-40 fix): the planned effect
@@ -1621,7 +1656,7 @@ def run_enveloped_operation(
     result = run_operation(
         op, receipt, client, target=target, descriptor_set=descriptor_set,
         cap_ledger=ledger, clock=clock, read_only_client=read_only_client,
-        capability_id=envelope.capability_id)
+        capability_id=envelope.capability_id, bound_surface=bound_surface)
 
     # A refused/needs-choice op applied nothing — record no tranche. (The
     # aggregate reservation already consumed n_units; over-counting on a later
@@ -1913,6 +1948,7 @@ def run_sanctioned_bulk(
     fresh_operator_approval_verbatim: Optional[str] = None,
     fresh_approved_at: Optional[str] = None,
     now_iso: Optional[str] = None,
+    project_root: Any = ".",
 ) -> BulkRunSummary:
     """The sanctioned bulk-run entry point (Task D6a): one call = one mint =
     one run_id = one run-level consent = many tranches. Never call
@@ -2043,7 +2079,8 @@ def run_sanctioned_bulk(
         receipt = _op_receipt(op)
         env, result = run_enveloped_operation(
             env, op, receipt, client, read_only_client=read_only_client,
-            envelope_dir=envelope_dir, ledger_dir=ledger_dir, receipt_dir=receipt_dir)
+            envelope_dir=envelope_dir, ledger_dir=ledger_dir, receipt_dir=receipt_dir,
+            project_root=project_root)
         per_chunk_status.append(result.status)
         if result.status != "written":
             # STOP without finalizing -- the run stays resumable.

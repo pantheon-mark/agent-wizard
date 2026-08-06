@@ -859,7 +859,7 @@ class TestUnitAwareBlastRadiusWindow(unittest.TestCase):
         op1 = self._op("b1")
         r1 = run_operation(op1, _receipt(op1), _AcceptingClient(),
                            target=LIVE_TARGET, descriptor_set=ds, cap_ledger=led,
-                           capability_id=self.CAP_ID)
+                           capability_id=self.CAP_ID, bound_surface=self.SURFACE)
         self.assertEqual(r1.status, "written")
         self.assertEqual(led.count(key), 10,
                          "the window must consume len(effect_units) per op, not 1 slot")
@@ -867,14 +867,14 @@ class TestUnitAwareBlastRadiusWindow(unittest.TestCase):
         op2 = self._op("b2")
         r2 = run_operation(op2, _receipt(op2), _AcceptingClient(),
                            target=LIVE_TARGET, descriptor_set=ds, cap_ledger=led,
-                           capability_id=self.CAP_ID)
+                           capability_id=self.CAP_ID, bound_surface=self.SURFACE)
         self.assertEqual(r2.status, "written")
         self.assertEqual(led.count(key), 20)
 
         op3 = self._op("b3")
         r3 = run_operation(op3, _receipt(op3), _AcceptingClient(),
                            target=LIVE_TARGET, descriptor_set=ds, cap_ledger=led,
-                           capability_id=self.CAP_ID)
+                           capability_id=self.CAP_ID, bound_surface=self.SURFACE)
         self.assertEqual(
             r3.status, "refused",
             "third 10-unit op must be refused: 20 units already consumed + "
@@ -904,6 +904,82 @@ class TestUnitAwareBlastRadiusWindow(unittest.TestCase):
             "op would never approach a cap of 25, even though 30 units were "
             "actually consumed -- contrast proof that the real fix must "
             "count units, not invocations")
+
+
+class TestTheLedgerKeyBindingReachesTheAdapterPath(unittest.TestCase):
+    """The ledger-key check refuses BEFORE any unit is applied and before the write
+    client is even resolved -- through the ordinary executor, not only at the gate.
+
+    Reuses TestUnitAwareBlastRadiusWindow's fixture shape (a GATED op_kind with an
+    ACCEPTED covering entry) so the operation genuinely reaches the live-enforcement
+    funnel; a fixture that stopped earlier would prove nothing about what the adapter
+    did or did not do."""
+
+    OP_KIND = "_bound_surface_adapter_probe"
+    SURFACE = "google_sheets"
+    CAP_ID = "bound_surface_capability"
+
+    def setUp(self):
+        contracts_mod.OPERATION_CONTRACTS[self.OP_KIND] = OperationContract(
+            op_kind=self.OP_KIND, writes=("Status",), produces=(), dependency_set=(),
+            verifier_set=(), introduces_persistent_binding=False,
+            risk_class="irreversible_external", requires_accepted_phase=True,
+            blast_radius_cap=25)
+
+    def tearDown(self):
+        contracts_mod.OPERATION_CONTRACTS.pop(self.OP_KIND, None)
+        unregister_adapter(self.OP_KIND)
+
+    def _op(self, surface=None):
+        return Operation(surface=surface or self.SURFACE, op_kind=self.OP_KIND,
+                         batch_id="b1", params={"batch": "b1"})
+
+    def _entry(self):
+        return {"id": self.CAP_ID, "name": self.CAP_ID, "action_class": "delete",
+                "risk_class": "irreversible_external", "recovery_profile_ref": None,
+                "declared_test_target": "copy", "blast_radius_cap": None,
+                "accepted": True}
+
+    def _run(self, op, *, bound_surface, adapter, led):
+        return run_operation(op, _receipt(op), _RaisingClient(),
+                             target=LIVE_TARGET, descriptor_set=[self._entry()],
+                             cap_ledger=led, capability_id=self.CAP_ID,
+                             bound_surface=bound_surface)
+
+    def test_a_mismatch_applies_nothing_and_consumes_nothing(self):
+        adapter = _UnitPlanAdapter(3)
+        register_adapter(self.OP_KIND, adapter)
+        led = InvocationLedger()
+        # `_RaisingClient` turns any write into an AssertionError, so "no write
+        # happened" is enforced by the fixture rather than only asserted after.
+        result = self._run(self._op(surface="somewhere_else"),
+                           bound_surface=self.SURFACE, adapter=adapter, led=led)
+        self.assertEqual(result.status, "refused")
+        self.assertEqual(adapter.applied, [])
+        self.assertEqual(dict(led._counts), {})
+
+    def test_an_absent_bound_surface_applies_nothing_and_consumes_nothing(self):
+        adapter = _UnitPlanAdapter(3)
+        register_adapter(self.OP_KIND, adapter)
+        led = InvocationLedger()
+        result = self._run(self._op(), bound_surface=None, adapter=adapter, led=led)
+        self.assertEqual(result.status, "refused")
+        self.assertEqual(adapter.applied, [])
+        self.assertEqual(dict(led._counts), {})
+
+    def test_the_positive_control_does_apply(self):
+        # Without this the two refusals above could be produced by any broken fixture.
+        adapter = _UnitPlanAdapter(3)
+        register_adapter(self.OP_KIND, adapter)
+        led = InvocationLedger()
+        op = self._op()
+        result = run_operation(op, _receipt(op), _AcceptingClient(),
+                               target=LIVE_TARGET, descriptor_set=[self._entry()],
+                               cap_ledger=led, capability_id=self.CAP_ID,
+                               bound_surface=self.SURFACE)
+        self.assertEqual(result.status, "written", result.detail)
+        self.assertEqual(len(adapter.applied), 3)
+        self.assertEqual(dict(led._counts), {f"{self.SURFACE}::{self.OP_KIND}": 3})
 
 
 class _MalformedParamsAdapter:
@@ -1037,7 +1113,7 @@ class TestPlanHoistTotality(unittest.TestCase):
 
         result = run_operation(op, _receipt(op), client,
                                target=LIVE_TARGET, descriptor_set=ds, cap_ledger=led,
-                               capability_id=self.CAP_ID)
+                               capability_id=self.CAP_ID, bound_surface=op.surface)
 
         self.assertIsInstance(result, Result)
         self.assertEqual(result.status, "refused")

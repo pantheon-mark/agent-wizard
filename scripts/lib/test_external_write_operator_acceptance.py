@@ -174,7 +174,8 @@ class OperatorAcceptanceE2ETest(unittest.TestCase):
                             new_value="<x>", op_kind=OP_KIND, batch_id="b1")
         before = evaluate_write_gate(live_op, target=LIVE_TARGET, descriptor_set=ds_before,
                                      cap_ledger=InvocationLedger(),
-                                     capability_id="google_sheets")
+                                     capability_id="google_sheets",
+                                     bound_surface=live_op.surface)
         self.assertFalse(before.permitted, "live write must be refused BEFORE acceptance")
 
         # The operator confirms; the helper mints the receipt + drives the ceremony.
@@ -196,14 +197,16 @@ class OperatorAcceptanceE2ETest(unittest.TestCase):
         ds_after = load_descriptor_set(str(self.set_path))
         after = evaluate_write_gate(live_op, target=LIVE_TARGET, descriptor_set=ds_after,
                                     cap_ledger=InvocationLedger(),
-                                    capability_id="google_sheets")
+                                    capability_id="google_sheets",
+                                    bound_surface=live_op.surface)
         self.assertTrue(after.permitted, after.refusal)
 
         # ...and still REFUSES the unaccepted capability (asana never went through
         # acceptance) -- on the SAME operation, so only the identity differs.
         other = evaluate_write_gate(live_op, target=LIVE_TARGET, descriptor_set=ds_after,
                                     cap_ledger=InvocationLedger(),
-                                    capability_id="asana")
+                                    capability_id="asana",
+                                    bound_surface=live_op.surface)
         self.assertFalse(other.permitted, "unaccepted capability must stay refused")
 
     # -- Honest capture: never fabricate the operator's yes ---------------
@@ -1701,7 +1704,7 @@ class ReconcileOnAcceptTest(unittest.TestCase):
         decision = evaluate_write_gate(
             op, target=LIVE_TARGET, descriptor_set=descriptor_set_after,
             cap_ledger=InvocationLedger(), capability_id=self.CAP_ID,
-            paused_root=str(self.marker_dir))
+            bound_surface=op.surface, paused_root=str(self.marker_dir))
         self.assertTrue(decision.permitted, decision.refusal)
 
 

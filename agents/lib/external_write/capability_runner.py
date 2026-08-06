@@ -346,6 +346,44 @@ def build_capability_read_facade(project_root: Any, capability_id: str) -> Any:
     return build_read_facade(op_kind, client, facade_cls)
 
 
+SURFACE_CONSTANT_NAME = "SURFACE"
+
+
+def declared_capability_surface(project_root: Any, capability_id: str) -> str:
+    """The external surface the capability with this identity DECLARES — read off
+    the capability module its own identity selects, never off an operation.
+
+    The ONE place this project turns a trusted capability identity into that
+    capability's ``SURFACE``. It exists so a caller that must bind an operation to
+    the capability actually running has a value it did not get from the operation:
+    the identity picks the module (the same 4-way identity invariant
+    ``_import_capability_module`` uses for every other kernel read), and the
+    constant is read off THAT module. Capability code chooses what an Operation
+    carries; it does not choose what this returns, and an equality between two
+    values the same code supplied would prove nothing.
+
+    Read the same way ``OP_KIND`` already is: ``getattr`` on the module the kernel
+    is running, not a parse of a filename, a directory or any other incidental
+    structure. In production the module is already imported (the kernel ran the
+    capability's own proposal step through it), so this is a cache hit rather than
+    a fresh load.
+
+    Raises ``CapabilityRunnerError`` — in plain language, with the repair named —
+    when there is no such capability module, when it cannot be loaded, or when it
+    declares no usable ``SURFACE``. It never returns a guess and never falls back
+    to anything derived from an operation."""
+    module = _import_capability_module(Path(project_root), capability_id)
+    surface = getattr(module, SURFACE_CONSTANT_NAME, None)
+    if not (isinstance(surface, str) and surface.strip()):
+        raise CapabilityRunnerError(
+            f"`{capability_id}` does not say which outside system it writes to, so "
+            "there is nothing to check its changes against. Fix step: this "
+            "capability needs to be rebuilt so that it declares the outside system "
+            f"it works on (a `{SURFACE_CONSTANT_NAME}` line naming that system, at "
+            "the top of its file). Nothing was changed.")
+    return surface
+
+
 def run_capability_proposal(project_root: Any,
                             capability_id: str,
                             *,

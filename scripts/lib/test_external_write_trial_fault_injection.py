@@ -892,7 +892,7 @@ with hermetic_paused_mechanisms() as paused_root:
         capability_module_paths=("agents/capabilities/fixture_capability.py",),
         descriptor_set=[entry], cap_ledger=ledger,
         paused_root=paused_root, journal_dir="security/trial_runs",
-        proof_dir="agents/handoffs")
+        proof_dir="agents/handoffs", bound_surface=op.surface)
 print(json.dumps({"ok": outcome.ok, "refusal": outcome.refusal,
                   "trial_id": outcome.trial_id}))
 '''

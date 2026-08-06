@@ -245,7 +245,7 @@ class _IsolationFixtureBase(unittest.TestCase):
         decision = evaluate_write_gate(
             op, target=LIVE_TARGET, descriptor_set=descriptor_set,
             cap_ledger=InvocationLedger(), capability_id=cap_id,
-            paused_root=str(self.marker_dir))
+            bound_surface=op.surface, paused_root=str(self.marker_dir))
         return decision.permitted
 
 

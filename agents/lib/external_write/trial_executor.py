@@ -1150,7 +1150,8 @@ def run_trial(op: Operation, receipt: Any, *,
               journal_dir: Optional[str] = None,
               proof_dir: Optional[str] = None,
               lib_dir: Optional[str] = None,
-              trial_id: Optional[str] = None) -> TrialOutcome:
+              trial_id: Optional[str] = None,
+              bound_surface: Optional[str] = None) -> TrialOutcome:
     """Run a journaled trial of `op` and, if every unit comes back verified,
     write `capability_id`'s copy-run proof.
 
@@ -1170,6 +1171,16 @@ def run_trial(op: Operation, receipt: Any, *,
     capability_module_paths:
         the capability's own write-affecting module files. Required — see
         `_validated_module_paths`.
+    bound_surface:
+        the surface the capability being trialled itself DECLARES, threaded
+        straight into authorization. A trial IS a live write to a bounded subset,
+        so it runs the shared live-enforcement funnel and consumes the same
+        blast-radius ledger — whose key is built from `op.surface`. The gate
+        therefore refuses unless the operation's surface equals this value.
+        `run_trial_for_capability` reads it off the capability module the identity
+        selected, beside the `OP_KIND` it already checks there; it is never taken
+        from the operation, which is what the capability's own code produced.
+        Optional in the SIGNATURE only — absence refuses at the funnel.
     journal_dir / proof_dir / lib_dir / trial_id:
         overrides for callers (tests above all) that must not depend on ambient
         project state. Every default is the production convention.
@@ -1269,7 +1280,7 @@ def run_trial(op: Operation, receipt: Any, *,
         op, receipt, intent=EXECUTION_INTENT_TRIAL, target=TRIAL_TARGET,
         descriptor_set=descriptor_set, cap_ledger=cap_ledger, clock=clock,
         recovery_capsules=capsules, paused_root=paused_root,
-        capability_id=capability_id)
+        capability_id=capability_id, bound_surface=bound_surface)
     if not authorization.authorized:
         detail = (authorization.refusal.detail
                   if authorization.refusal is not None else None)
@@ -1560,7 +1571,8 @@ def run_trial_for_capability(capability_id: str, *,
     from external_write.broker import ApprovalBroker
     from external_write.capability_runner import (
         CAPABILITIES_DIR_REL, CAPABILITY_MODULE_SUFFIX,
-        _import_capability_module, run_capability_proposal,
+        _import_capability_module, declared_capability_surface,
+        run_capability_proposal,
     )
     from external_write.write_gate import InvocationLedger
 
@@ -1591,6 +1603,16 @@ def run_trial_for_capability(capability_id: str, *,
                 "declares. Nothing was changed and nothing was written.")
 
     op = operations[0]
+
+    # The surface this capability itself DECLARES, read off the same module the same
+    # identity just selected for the op_kind check above -- the sibling constant, read
+    # the same way, and NOT taken from the operation. A trial's write is counted
+    # against a per-capability window, and the value that names that window has to come
+    # from somewhere the proposing code does not control, or the check made with it
+    # compares one value against itself. Any refusal from here is the module's own
+    # plain-language one and stops the trial before a receipt is minted.
+    declared_surface = declared_capability_surface(project_root, cid)
+
     _warmed_read_facade_registry(op.op_kind, lib_dir=lib_dir)
 
     # The sanctioned approval path, not a self-issued receipt: the broker records
@@ -1624,7 +1646,8 @@ def run_trial_for_capability(capability_id: str, *,
         descriptor_set=descriptor_set,
         cap_ledger=cap_ledger if cap_ledger is not None else InvocationLedger(),
         clock=clock, paused_root=paused_root, journal_dir=journal_dir,
-        proof_dir=proof_dir, lib_dir=lib_dir, trial_id=trial_id)
+        proof_dir=proof_dir, lib_dir=lib_dir, trial_id=trial_id,
+        bound_surface=declared_surface)
     # The count travels ON the outcome, so the one sentence an operator reads
     # cannot be rendered without it. `run_trial` is handed one operation and knows
     # nothing about how many were proposed, which is why it is set here.

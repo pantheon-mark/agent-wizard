@@ -100,7 +100,8 @@ class TestF39FreshLedgerPerChunkCannotReset(unittest.TestCase):
         fresh_ledger = PersistentInvocationLedger(window_id, ledger_dir=ledger_dir)
         return evaluate_write_gate(
             op, target="live", descriptor_set=descriptor_set,
-            cap_ledger=fresh_ledger, n_units=n_units, capability_id=capability_id)
+            cap_ledger=fresh_ledger, n_units=n_units, capability_id=capability_id,
+            bound_surface=op.surface)
 
     def test_gmail_trash_fresh_ledger_per_chunk_accumulates_to_cap(self):
         # cap 25; chunk1 = 20 units permitted; chunk2 = 10 units with a FRESH
@@ -215,7 +216,8 @@ class TestI1NoDoubleSpendThroughGate(unittest.TestCase):
                 barrier.wait()
                 dec = evaluate_write_gate(op, target="live", descriptor_set=ds,
                                           cap_ledger=led, n_units=1,
-                                          capability_id=cap_id)
+                                          capability_id=cap_id,
+                                          bound_surface=op.surface)
                 results.append(dec.permitted)
 
             t1 = threading.Thread(target=runner)
@@ -249,7 +251,8 @@ class TestI2LockUnavailableFailsClosed(unittest.TestCase):
             try:
                 dec = evaluate_write_gate(op, target="live", descriptor_set=ds,
                                           cap_ledger=led, n_units=1,
-                                          capability_id=cap_id)
+                                          capability_id=cap_id,
+                                          bound_surface=op.surface)
             finally:
                 wg._fcntl = orig
             self.assertFalse(dec.permitted,

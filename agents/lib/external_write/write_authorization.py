@@ -585,7 +585,8 @@ def authorize_operation(op: Operation, receipt: Any, *,
                         clock: Any = None,
                         recovery_capsules: Any = None,
                         paused_root: Optional[str] = None,
-                        capability_id: Optional[str] = None) -> Authorization:
+                        capability_id: Optional[str] = None,
+                        bound_surface: Optional[str] = None) -> Authorization:
     """Decide whether `op` may execute, and under what plan. The ONE
     authorization implementation in this package; a second copy of any part of
     it is the defect, not a convenience.
@@ -651,6 +652,17 @@ def authorize_operation(op: Operation, receipt: Any, *,
         optional so that the paths which permit BEFORE any descriptor is looked
         at (`dry_run`, an isolated `copy`, an ungated op_kind) keep working
         unchanged rather than being blocked for want of a value they never use.
+    bound_surface:
+        the surface the RUNNING capability itself declares, threaded straight into
+        the gate, which requires `op.surface` to equal it for any operation that
+        reaches the shared live-enforcement funnel. The gate's blast-radius ledger
+        key is built from `op.surface`, so an operation free to name any surface is
+        an operation free to start a fresh count. Read off the capability's own
+        module by the trusted entrypoint, NEVER off the operation — a value the
+        operation-building code also supplied would compare equal to itself.
+        Optional in the SIGNATURE for the same reason `capability_id` is: absence
+        refuses at the funnel and nowhere earlier, so the paths that decide before
+        the ledger is reached are untouched.
 
     Returns an `Authorization`. NEVER raises for a refusable input: a malformed
     intent, an unplannable operation, an ineligible trial, a closed gate and a
@@ -773,7 +785,8 @@ def authorize_operation(op: Operation, receipt: Any, *,
     decision = evaluate_write_gate(
         op, target=target, descriptor_set=descriptor_set,
         cap_ledger=cap_ledger, clock=clock, n_units=n_units,
-        paused_root=paused_root, capability_id=capability_id)
+        paused_root=paused_root, capability_id=capability_id,
+        bound_surface=bound_surface)
     if not decision.permitted:
         return Authorization(authorized=False, refusal=decision.refusal)
 
