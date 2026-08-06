@@ -68,24 +68,24 @@ check acceptance against.
 ------------------------------------------------------------------------------
 The single explicit op -> descriptor join (carried req #2)
 ------------------------------------------------------------------------------
-The contract layer is surface-AGNOSTIC (an ``OperationContract`` names an op_kind and a
-risk_class, never a surface/dependency id). The descriptor layer is per-dependency (id/name is a
-surface/dependency id). ``risk_class`` is the ONE typed attribute both layers share, and it is
-exactly the SECONDARY join condition ``write_gate._covering_entry`` already uses at runtime
-(where ``surface`` is the primary key). At build time no surface is available on the contract, so
-this gate joins one altitude up, on ``risk_class`` alone:
+The contract layer is capability-AGNOSTIC (an ``OperationContract`` names an op_kind and a
+risk_class, never a capability). The descriptor layer is per-capability (``id`` is the
+capability's own declared identity). ``risk_class`` is the ONE typed attribute both layers share,
+and it is exactly the SECONDARY join condition ``write_gate._covering_entry`` already uses at
+runtime (where the RUNNING capability's identity is the primary key). At build time no running
+capability exists, so this gate joins one altitude up, on ``risk_class`` alone:
 
     ``covering_declared_descriptor(risk_class, descriptor_set)`` returns the first descriptor
     entry whose ``risk_class`` equals the mutator's effective risk_class — regardless of
     ``accepted`` — or ``None`` (a join MISS => the caller fails closed).
 
 This is the SINGLE explicit join function; there is no other path from a mutator to a descriptor.
-Its known bound is disclosed, not silent: surface-level precision (does THIS surface's capability
-have an accepted phase?) is the RUNTIME ``write_gate``'s job — it joins on surface AND checks
-``accepted``. This build-time gate enforces only the contract-altitude DECLARATION invariant
-(every guarded op_kind's risk class has a declared covering phase); it deliberately does not
-enforce ACCEPTANCE — that is entirely runtime's job, checked against the same descriptor once a
-surface is known.
+Its known bound is disclosed, not silent: capability-level precision (does THIS capability have
+an accepted phase?) is the RUNTIME ``write_gate``'s job — it joins on the running capability's
+identity AND checks ``accepted``. This build-time gate enforces only the contract-altitude
+DECLARATION invariant (every guarded op_kind's risk class has a declared covering phase); it
+deliberately does not enforce ACCEPTANCE — that is entirely runtime's job, checked against the
+same descriptor once a running capability is known.
 
 Vocabulary constants (``GATED_RISK_CLASSES``, ``READ_ONLY_LOCAL``, ``FAIL_SAFE_RISK_CLASS``) are
 imported from ``write_gate`` — a single source, already duplicated from the build-side tree

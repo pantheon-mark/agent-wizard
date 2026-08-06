@@ -577,52 +577,104 @@ def resolve_effective_target(op: Operation, target: Optional[str]) -> Optional[s
     return _resolve_target(op, target)
 
 
-def _covering_entry(descriptor_set: Sequence[Dict[str, Any]], op: Operation,
-                    risk_class: str) -> Optional[Dict[str, Any]]:
-    """Return the first accepted descriptor entry that COVERS this op, or None.
+def _is_capability_identity(value: Any) -> bool:
+    """True only for a usable capability identity: a non-empty, non-blank string.
 
-    Covering requires all of: accepted is exactly True; the entry's capability id or name
-    matches the op's surface (the deterministic op->capability join); and the entry's declared
-    risk_class equals the op's effective risk_class (an acceptance recorded at a different risk
-    level does not cover). Anything short of a full match => not covered => refuse live."""
-    for e in descriptor_set:
+    The ONE spelling of "did the trusted caller supply an identity?". Both the join below
+    and the gate's absent-identity refusal ask it here, so the two can never disagree about
+    what counts as supplied. Note this is a VALIDITY test, not a normalisation: the join
+    compares the value exactly as given."""
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _matching_entries(descriptor_set: Sequence[Dict[str, Any]], capability_id: Optional[str],
+                      risk_class: str) -> List[Dict[str, Any]]:
+    """THE capability -> descriptor join, in ONE place, shared by all three lookups below.
+
+    An entry matches when BOTH legs hold:
+
+      * ``entry["id"] == capability_id`` — the capability's own declared identity, supplied
+        by the trusted caller. It is deliberately NOT the operation's ``surface``: a surface
+        names the external PLACE a write lands, several capabilities can legitimately write
+        to one place, and ``Operation.surface`` is a plain caller-supplied string. Selecting
+        a capability's descriptor by surface therefore lets one capability's acceptance cover
+        another capability's operation. The entry's human ``name`` is NOT an identity alias
+        either — it is a free-form operator-facing label and nothing keeps it unique.
+      * ``entry["risk_class"] == risk_class`` — the op's EFFECTIVE risk class. An acceptance
+        or declaration recorded at a different risk level does not carry over.
+
+    BOTH legs are required, and ambiguity is judged on the pair. A rule keyed on
+    ``risk_class`` alone would fire on the ordinary shape of a descriptor set — distinct
+    capabilities sharing one risk class is normal and expected — and would refuse every
+    deployment that has more than one capability at the same risk level.
+
+    An absent, blank or non-string identity matches NOTHING: there is no fallback arm and
+    no derivation from the operation. Callers refuse on the empty result."""
+    if not _is_capability_identity(capability_id):
+        return []
+    matches: List[Dict[str, Any]] = []
+    for e in descriptor_set or ():
         if not isinstance(e, dict):
             continue
-        if e.get("accepted") is not True:
-            continue
-        if e.get("id") != op.surface and e.get("name") != op.surface:
+        if e.get("id") != capability_id:
             continue
         if e.get("risk_class") != risk_class:
             continue
-        return e
-    return None
+        matches.append(e)
+    return matches
 
 
-def _declared_entry(descriptor_set: Sequence[Dict[str, Any]], op: Operation, risk_class: str,
-                    target: str) -> Optional[Dict[str, Any]]:
-    """Return the first DECLARED descriptor entry that covers this op for a LIVE_BOUNDED test
-    `target`, or None. Distinct from `_covering_entry` (that function is left byte-unchanged;
-    this is a separate lookup, not a conditional weakening of it — leaking the accepted-live
-    path would be a drift risk).
+def _select_capability_entry(descriptor_set: Sequence[Dict[str, Any]],
+                             capability_id: Optional[str],
+                             risk_class: str) -> Optional[Dict[str, Any]]:
+    """The ONE descriptor entry a capability is authorized against, or None.
 
-    Same surface/risk-class join as `_covering_entry` (op's capability id/name match; declared
-    risk_class equals the op's effective risk_class), but:
+    Zero matches select nothing. TWO OR MORE select nothing — never a first-wins pick: if
+    two entries claim one identity at one risk class the descriptor set cannot say which is
+    authoritative, so nothing is selected and the caller refuses. Silence refuses; it never
+    resolves to whichever entry happens to be listed first."""
+    matches = _matching_entries(descriptor_set, capability_id, risk_class)
+    return matches[0] if len(matches) == 1 else None
+
+
+def _covering_entry(descriptor_set: Sequence[Dict[str, Any]], capability_id: Optional[str],
+                    risk_class: str) -> Optional[Dict[str, Any]]:
+    """Return the accepted descriptor entry that COVERS this capability, or None.
+
+    Covering requires all of: the shared identity+risk_class join selects exactly one entry
+    (`_select_capability_entry`); and that entry's `accepted` is exactly True (an entry that
+    is merely declared does not cover a live write). Anything short of a full match => not
+    covered => refuse live.
+
+    Takes the capability identity, never the Operation: this lookup answers a question about
+    a CAPABILITY, and the operation carries no capability identity of its own."""
+    entry = _select_capability_entry(descriptor_set, capability_id, risk_class)
+    if entry is None:
+        return None
+    if entry.get("accepted") is not True:
+        return None
+    return entry
+
+
+def _declared_entry(descriptor_set: Sequence[Dict[str, Any]], capability_id: Optional[str],
+                    risk_class: str, target: str) -> Optional[Dict[str, Any]]:
+    """Return the DECLARED descriptor entry covering this capability for a LIVE_BOUNDED test
+    `target`, or None. Distinct from `_covering_entry`: a separate lookup, not a conditional
+    weakening of it — leaking the accepted-live path would be a drift risk.
+
+    Same shared identity+risk_class join as `_covering_entry` (`_select_capability_entry`),
+    but:
       (a) does NOT require `accepted` — a LIVE_BOUNDED write is exactly the PRE-acceptance
           mechanism (a declared capability, not an accepted one).
-      (b) additionally requires `e.get("declared_test_target") == target` EXACTLY.
+      (b) additionally requires `entry.get("declared_test_target") == target` EXACTLY.
           `declared_test_target` is a single validated string (not a collection) — an entry
           declared for 'copy' does not cover a 'bounded_sample' request, and vice versa."""
-    for e in descriptor_set:
-        if not isinstance(e, dict):
-            continue
-        if e.get("id") != op.surface and e.get("name") != op.surface:
-            continue
-        if e.get("risk_class") != risk_class:
-            continue
-        if e.get("declared_test_target") != target:
-            continue
-        return e
-    return None
+    entry = _select_capability_entry(descriptor_set, capability_id, risk_class)
+    if entry is None:
+        return None
+    if entry.get("declared_test_target") != target:
+        return None
+    return entry
 
 
 def _effective_cap(contract: Optional[OperationContract],
@@ -646,7 +698,8 @@ def _ledger_key(op: Operation) -> str:
 
 
 def resolve_effective_cap(op: Operation,
-                          descriptor_set: Optional[Sequence[Dict[str, Any]]] = None) -> Optional[int]:
+                          descriptor_set: Optional[Sequence[Dict[str, Any]]] = None,
+                          *, capability_id: Optional[str] = None) -> Optional[int]:
     """Public accessor: the effective blast-radius cap for `op` — the contract's
     default `blast_radius_cap`, overridden DOWNWARD by matching descriptor entries'
     caps if any are present (same "smallest of the caps present" rule as
@@ -658,28 +711,26 @@ def resolve_effective_cap(op: Operation,
     which counts one Operation as one slot regardless of how many effect units it
     fans out to (the fan-out gap this exists to close).
 
-    Matching is lenient on purpose: it considers EVERY descriptor entry whose
-    id/name matches op.surface and whose risk_class matches op's effective risk
-    class, WITHOUT requiring `accepted` or a declared_test_target match — a cap
-    value is not an authorization decision, so it is not gated the way
-    `_covering_entry`/`_declared_entry` are. Fail-safe: if more than one entry
-    matches, the SMALLEST cap across ALL of them wins (never the first match) —
-    the same "smallest cap wins" convention `_effective_cap` establishes for the
-    contract-vs-single-entry case, applied here across every matching entry so a
-    too-permissive cap can never be silently selected. Returns None only when
-    neither a contract cap nor any matching descriptor cap is configured."""
+    `capability_id` is the running capability's own identity, supplied by the
+    trusted caller — the SAME join the gate's two authorization lookups use
+    (`_matching_entries`), so a cap and an authorization can never be resolved
+    against different capabilities. Matching is lenient on purpose in one respect
+    only: it considers EVERY entry the join returns, WITHOUT requiring `accepted`
+    or a declared_test_target match — a cap value is not an authorization
+    decision, so it is not gated the way `_covering_entry`/`_declared_entry` are.
+    Fail-safe: if more than one entry matches, the SMALLEST cap across ALL of them
+    wins (never the first match) — the same "smallest cap wins" convention
+    `_effective_cap` establishes for the contract-vs-single-entry case, applied
+    here across every matching entry so a too-permissive cap can never be silently
+    selected. With no identity supplied the join returns nothing, so no
+    per-capability override can be selected and the contract's own default stands
+    — an override is never applied to a capability that was not identified.
+    Returns None only when neither a contract cap nor any matching descriptor cap
+    is configured."""
     contract = get_contract(op.op_kind)
     risk_class = _effective_risk_class(contract)
     ds = load_descriptor_set() if descriptor_set is None else descriptor_set
-    matches: List[Dict[str, Any]] = []
-    for e in ds:
-        if not isinstance(e, dict):
-            continue
-        if e.get("id") != op.surface and e.get("name") != op.surface:
-            continue
-        if e.get("risk_class") != risk_class:
-            continue
-        matches.append(e)
+    matches = _matching_entries(ds, capability_id, risk_class)
     if not matches:
         return _effective_cap(contract, None)
     caps = [c for c in (_effective_cap(contract, e) for e in matches) if c is not None]
@@ -788,7 +839,8 @@ def evaluate_write_gate(op: Operation, *, target: Optional[str] = None,
                         cap_ledger: Optional[InvocationLedger] = None,
                         clock: Optional[Any] = None,
                         n_units: int = 1,
-                        paused_root: Optional[str] = None) -> GateDecision:
+                        paused_root: Optional[str] = None,
+                        capability_id: Optional[str] = None) -> GateDecision:
     """The deterministic pre-write gate. Returns a GateDecision; the caller returns the refusal
     immediately when not permitted, and merges `audit` into the success Result otherwise.
 
@@ -797,6 +849,16 @@ def evaluate_write_gate(op: Operation, *, target: Optional[str] = None,
     so every existing direct caller (field-write ops, and every test/caller that predates this
     unit-aware window) is unaffected: 1 unit consumes exactly 1 window slot, byte-identical to
     the prior per-invocation behavior.
+
+    capability_id (default None): the identity of the capability that is RUNNING, supplied
+    by the trusted caller. It is what selects the capability's descriptor — the operation's
+    `surface` no longer does, and never could: a surface names the external place a write
+    lands, several capabilities may legitimately share one, and `Operation.surface` is a
+    plain caller-supplied string. Optional in the SIGNATURE only, so callers that reach the
+    isolated targets are unaffected; absence REFUSES at the point a descriptor would be
+    selected (the live and live-bounded branches, step 4 below). There is no fallback arm:
+    an absent, blank or non-string identity matches no entry and is never derived from the
+    operation.
 
     paused_root (F-55 B2, default None => PAUSED_MECHANISMS_DIR): the directory of
     per-mechanism pause-state JSON markers the emitted upgrade-reconcile step writes. Checked
@@ -825,6 +887,9 @@ def evaluate_write_gate(op: Operation, *, target: Optional[str] = None,
              only on a recognized test/copy surface (I1), else refuses; 'dry_run' permits
              unconditionally (no surface/cap/ledger/acceptance requirement — safe only because
              the adapter guarantees no client.write under dry_run).
+         Both live classes below select a capability descriptor, so both first require
+         the running capability's identity: absent => refuse (no descriptor can be
+         selected, and it is never derived from the operation).
            - LIVE_BOUNDED_TEST_TARGETS ('bounded_sample', 'native_undo') — a real live write to
              a bounded subset of the live resource. Requires a DECLARED (not necessarily
              accepted) descriptor entry whose declared_test_target exactly matches, then runs
@@ -915,6 +980,24 @@ def evaluate_write_gate(op: Operation, *, target: Optional[str] = None,
         # were ever removed, this unconditional permit would become a live-write hole.
         return _PERMIT
 
+    # Both remaining classes (LIVE_BOUNDED and LIVE) select a capability descriptor, and a
+    # descriptor can only be selected by the identity of the capability that is RUNNING.
+    # Refuse HERE — at the point the decision exists — rather than at the entrypoint: the
+    # isolated targets above permit before any descriptor is looked at, so refusing them for
+    # a missing identity would block a preview that selects no descriptor at all. Absence
+    # refuses; there is no fallback arm and nothing is derived from the operation.
+    if resolved in LIVE_BOUNDED_TEST_TARGETS or resolved == LIVE_TARGET:
+        if not _is_capability_identity(capability_id):
+            return _refuse(
+                "gated operation refused: the running capability's identity was not supplied "
+                "to the gate, so no capability descriptor can be selected. A live or "
+                "live-bounded write is authorized against the descriptor of the CAPABILITY "
+                "that is running — never against the operation's surface, which is a plain "
+                "caller-supplied string that several capabilities may legitimately share. "
+                "Repair: the trusted caller must pass the running capability's identity; it "
+                "is never derived from the operation.",
+                op_kind=op.op_kind, risk_class=risk_class)
+
     if resolved in LIVE_BOUNDED_TEST_TARGETS:
         # A REAL live write to a bounded subset of the live resource (perform-then-revert for
         # native_undo; a bounded live sample for bounded_sample) — NOT surface-isolated, so it
@@ -922,7 +1005,7 @@ def evaluate_write_gate(op: Operation, *, target: Optional[str] = None,
         # vs. the accepted live path is dropping `accepted: true`: a DECLARED capability whose
         # declared_test_target exactly matches `resolved` suffices (accepted not required).
         ds = load_descriptor_set() if descriptor_set is None else descriptor_set
-        declared = _declared_entry(ds, op, risk_class, resolved)
+        declared = _declared_entry(ds, capability_id, risk_class, resolved)
         if declared is None:
             return _refuse(
                 f"gated operation refused: capability not DECLARED for test target {resolved!r} "
@@ -941,7 +1024,7 @@ def evaluate_write_gate(op: Operation, *, target: Optional[str] = None,
 
     # resolved == LIVE_TARGET — require a covering ACCEPTED descriptor phase.
     ds = load_descriptor_set() if descriptor_set is None else descriptor_set
-    covering = _covering_entry(ds, op, risk_class)
+    covering = _covering_entry(ds, capability_id, risk_class)
     if covering is None:
         return _refuse(
             "live target refused: no covering ACCEPTED descriptor phase for this capability at "

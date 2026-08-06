@@ -156,13 +156,13 @@ def build_descriptor_entries(identity_json: str) -> List[Dict[str, Any]]:
 # declared-capability descriptors (build_descriptor_entries(), added by the emit/cascade in a
 # later task). This module supplies only the base half.
 
-# Reserved id/name prefix for a base descriptor. A real operator-declared dependency id/name is a
-# free-form string the operator or the interview chose for an actual surface (e.g.
-# "google_sheets"); this dunder-bracketed, colon-delimited sentinel is not a shape any real
-# surface identifier takes, so write_gate._covering_entry's id/name==op.surface join can never
-# match a base entry against a live operation — even in the (never-taken) case where a base
-# entry's `accepted` were somehow True. Base entries are always emitted accepted:false and this
-# module never mutates that.
+# Reserved id/name prefix for a base descriptor. A real operator-declared capability id is a
+# free-form string the operator or the interview chose (e.g. "google_sheets"); this
+# dunder-bracketed, colon-delimited sentinel is not a shape any real capability identity takes,
+# so write_gate's descriptor join (entry id == the RUNNING capability's identity, at the op's
+# effective risk class) can never match a base entry against a live operation — even in the
+# (never-taken) case where a base entry's `accepted` were somehow True. Base entries are always
+# emitted accepted:false and this module never mutates that.
 BASE_DESCRIPTOR_ID_PREFIX = "__builtin__:"
 
 # op_kind -> the action_class (dependency_projection.ACTION_CLASSES vocabulary) that best

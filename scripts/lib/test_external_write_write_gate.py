@@ -1055,5 +1055,298 @@ class TestPausedMechanismsDirAntiDrift(unittest.TestCase):
                          upgrade_reconcile.PAUSED_MECHANISMS_DIR_REL)
 
 
+# ---------------------------------------------------------------------------
+# The descriptor join selects on the RUNNING CAPABILITY'S IDENTITY, never on the
+# operation's surface
+# ---------------------------------------------------------------------------
+#
+# A capability descriptor describes a CAPABILITY. An operation's `surface` names the
+# external place the write lands. The two are legitimately many-to-one: several
+# capabilities can write to one surface, and `surface` is a plain caller-supplied string
+# on the operation. Selecting a capability's descriptor by comparing it against the
+# operation's surface therefore authorizes on the wrong key -- one capability's accepted
+# phase can cover another capability's operation, and a capability can name a surface it
+# does not own.
+#
+# The join is now: entry["id"] == capability_id AND entry["risk_class"] == the op's
+# effective risk_class. The entry's human `name` is NOT an identity alias. Zero matches
+# select nothing; two or more matches select nothing (never a first-wins pick). The
+# identity is supplied by the trusted caller, and the gate REFUSES when it is absent --
+# it is never derived from the operation.
+
+def _identity_op(op_kind="delete_record", *, surface="google_sheets", object_id="obj:i1"):
+    return _op(op_kind, surface=surface, object_id=object_id)
+
+
+class TestDescriptorJoinIsIdentitySelected(unittest.TestCase):
+    """The live path (`_covering_entry`) and the live-bounded path (`_declared_entry`)."""
+
+    def _live(self, op, ds, capability_id=None, **kw):
+        return evaluate_write_gate(op, target="live", descriptor_set=ds,
+                                   cap_ledger=InvocationLedger(),
+                                   capability_id=capability_id, **kw)
+
+    def _bounded(self, op, ds, capability_id=None, **kw):
+        return evaluate_write_gate(op, target="bounded_sample", descriptor_set=ds,
+                                   cap_ledger=InvocationLedger(),
+                                   capability_id=capability_id, **kw)
+
+    # -- absence refuses, at the point the descriptor is actually selected ---------
+
+    def test_surface_alone_does_not_open_the_live_gate(self):
+        # The exact shape that used to permit: the op's surface equals the entry's id,
+        # the entry is accepted, and no capability identity was supplied.
+        ds = [_accepted_entry(id="google_sheets", blast_radius_cap=2)]
+        d = self._live(_identity_op(), ds)
+        self.assertFalse(d.permitted)
+
+    def test_surface_alone_does_not_open_the_live_bounded_gate(self):
+        ds = [_accepted_entry(id="google_sheets", accepted=False,
+                              declared_test_target="bounded_sample", blast_radius_cap=2)]
+        d = self._bounded(_identity_op(), ds)
+        self.assertFalse(d.permitted)
+
+    def test_the_absent_identity_refusal_names_what_is_missing(self):
+        # A blocking condition needs a named repair. "No covering descriptor" would send
+        # the operator to edit descriptors, which cannot clear a missing-identity refusal.
+        ds = [_accepted_entry(id="google_sheets", blast_radius_cap=2)]
+        d = self._live(_identity_op(), ds)
+        self.assertFalse(d.permitted)
+        self.assertIn("identity", d.refusal.detail["reason"].lower())
+
+    def test_an_empty_or_non_string_identity_refuses(self):
+        # ...and refuses for the SAME stated reason as an omitted one: a blank or non-string
+        # identity is not an identity, so the operator is not sent to edit descriptors.
+        ds = [_accepted_entry(id="google_sheets", blast_radius_cap=2)]
+        for bad in ("", "   ", 0, 1, True, [], {}, object()):
+            d = self._live(_identity_op(), ds, capability_id=bad)
+            self.assertFalse(d.permitted, repr(bad))
+            self.assertIn("identity", d.refusal.detail["reason"].lower(), repr(bad))
+
+    def test_an_entry_whose_id_is_null_is_never_matched_by_an_absent_identity(self):
+        # Without an explicit validity test, `entry.get("id") != capability_id` is FALSE for
+        # a null id and a null identity -- the entry would be selected by an operation that
+        # supplied no identity at all.
+        ds = [{"id": None, "name": None, "action_class": "delete",
+               "risk_class": "irreversible_external", "recovery_profile_ref": None,
+               "declared_test_target": "bounded_sample", "blast_radius_cap": 2,
+               "accepted": True}]
+        self.assertEqual(write_gate._matching_entries(ds, None, "irreversible_external"), [])
+        self.assertFalse(self._live(_identity_op(), ds).permitted)
+        self.assertFalse(self._bounded(_identity_op(), ds).permitted)
+
+    def test_absence_refuses_before_any_ledger_consumption(self):
+        ds = [_accepted_entry(id="google_sheets", blast_radius_cap=2)]
+        led = InvocationLedger()
+        d = evaluate_write_gate(_identity_op(), target="live", descriptor_set=ds,
+                                cap_ledger=led)
+        self.assertFalse(d.permitted)
+        self.assertEqual(led.count("google_sheets::delete_record"), 0)
+
+    # -- identity selects; surface does not ---------------------------------------
+
+    def test_identity_selects_the_entry_when_the_surface_differs(self):
+        ds = [_accepted_entry(id="google_sheets", blast_radius_cap=2)]
+        d = self._live(_identity_op(surface="some_other_place"),
+                       ds, capability_id="google_sheets")
+        self.assertTrue(d.permitted)
+
+    def test_identity_selects_the_declared_entry_when_the_surface_differs(self):
+        ds = [_accepted_entry(id="google_sheets", accepted=False,
+                              declared_test_target="bounded_sample", blast_radius_cap=2)]
+        d = self._bounded(_identity_op(surface="some_other_place"),
+                          ds, capability_id="google_sheets")
+        self.assertTrue(d.permitted)
+
+    def test_one_capabilitys_acceptance_does_not_cover_another(self):
+        # capability_a is running; capability_b holds the accepted phase, and the op
+        # names capability_b's surface. Under the surface join this permitted.
+        ds = [_accepted_entry(id="capability_b", blast_radius_cap=2)]
+        d = self._live(_identity_op(surface="capability_b"), ds,
+                       capability_id="capability_a")
+        self.assertFalse(d.permitted)
+
+    def test_one_capabilitys_declaration_does_not_cover_another(self):
+        ds = [_accepted_entry(id="capability_b", accepted=False,
+                              declared_test_target="bounded_sample", blast_radius_cap=2)]
+        d = self._bounded(_identity_op(surface="capability_b"), ds,
+                          capability_id="capability_a")
+        self.assertFalse(d.permitted)
+
+    def test_the_entrys_name_is_not_an_identity_alias(self):
+        # `name` is an operator-facing label, free-form and not unique. It never selects.
+        ds = [dict(_accepted_entry(id="capability_a", blast_radius_cap=2),
+                   name="Friendly label")]
+        d = self._live(_identity_op(surface="Friendly label"), ds,
+                       capability_id="Friendly label")
+        self.assertFalse(d.permitted)
+
+    def test_the_risk_class_leg_of_the_join_survives(self):
+        # An acceptance recorded at a different risk level does not cover.
+        ds = [_accepted_entry(id="google_sheets", risk_class="sensitive_data",
+                              blast_radius_cap=2)]
+        d = self._live(_identity_op(), ds, capability_id="google_sheets")
+        self.assertFalse(d.permitted)
+
+    # -- ambiguity is identity-scoped, never risk_class-scoped ---------------------
+
+    def test_two_entries_claiming_one_identity_select_nothing(self):
+        ds = [_accepted_entry(id="google_sheets", blast_radius_cap=2),
+              _accepted_entry(id="google_sheets", blast_radius_cap=3)]
+        d = self._live(_identity_op(), ds, capability_id="google_sheets")
+        self.assertFalse(d.permitted)
+
+    def test_two_entries_claiming_one_identity_select_nothing_on_the_bounded_path(self):
+        ds = [_accepted_entry(id="google_sheets", accepted=False,
+                              declared_test_target="bounded_sample", blast_radius_cap=2),
+              _accepted_entry(id="google_sheets", accepted=False,
+                              declared_test_target="bounded_sample", blast_radius_cap=3)]
+        d = self._bounded(_identity_op(), ds, capability_id="google_sheets")
+        self.assertFalse(d.permitted)
+
+    def test_a_shared_risk_class_across_DIFFERENT_identities_is_not_ambiguous(self):
+        # Distinct capabilities sharing one risk_class is the ordinary, documented shape
+        # of a descriptor set. An ambiguity rule keyed on risk_class alone would refuse
+        # every one of them.
+        ds = [_accepted_entry(id="capability_a", blast_radius_cap=2),
+              _accepted_entry(id="capability_b", blast_radius_cap=3),
+              _accepted_entry(id="capability_c", blast_radius_cap=4)]
+        for cap_id in ("capability_a", "capability_b", "capability_c"):
+            d = self._live(_identity_op(), ds, capability_id=cap_id)
+            self.assertTrue(d.permitted, cap_id)
+
+    def test_two_entries_claiming_one_identity_consume_no_ledger_slot(self):
+        ds = [_accepted_entry(id="google_sheets", blast_radius_cap=2),
+              _accepted_entry(id="google_sheets", blast_radius_cap=3)]
+        led = InvocationLedger()
+        d = evaluate_write_gate(_identity_op(), target="live", descriptor_set=ds,
+                                cap_ledger=led, capability_id="google_sheets")
+        self.assertFalse(d.permitted)
+        self.assertEqual(led.count("google_sheets::delete_record"), 0)
+
+    # -- the untouched branches stay untouched -------------------------------------
+
+    def test_the_isolated_targets_never_need_an_identity(self):
+        # copy and dry_run permit before any descriptor is selected, so the question
+        # does not arise on those branches -- and a refusal there would block a preview.
+        copy_op = _op("delete_record", surface=COPY_SURFACE, object_id="obj:c")
+        self.assertTrue(evaluate_write_gate(copy_op, target="copy").permitted)
+        self.assertTrue(
+            evaluate_write_gate(_identity_op(), target="dry_run").permitted)
+
+    def test_an_unrecognized_target_still_reports_the_target_not_the_identity(self):
+        d = evaluate_write_gate(_identity_op(), target="not_a_target")
+        self.assertFalse(d.permitted)
+        self.assertIn("unrecognized target", d.refusal.detail["reason"])
+
+
+class TestEffectiveCapIsIdentitySelected(unittest.TestCase):
+    """`resolve_effective_cap` -- the third copy of the same join, on the apply path."""
+
+    def test_the_cap_is_no_longer_selected_by_surface(self):
+        # delete_record's contract default is 5; the entry declares 2. Without an
+        # identity no per-capability override can be selected, so the contract default
+        # stands -- the entry is NOT reachable through the op's surface any more.
+        ds = [_accepted_entry(id="google_sheets", blast_radius_cap=2)]
+        self.assertEqual(resolve_effective_cap(_identity_op(), ds), 5)
+
+    def test_the_cap_is_selected_by_identity_across_a_different_surface(self):
+        ds = [_accepted_entry(id="google_sheets", blast_radius_cap=2)]
+        self.assertEqual(
+            resolve_effective_cap(_identity_op(surface="some_other_place"), ds,
+                                  capability_id="google_sheets"), 2)
+
+    def test_another_capabilitys_cap_is_never_borrowed(self):
+        ds = [_accepted_entry(id="capability_b", blast_radius_cap=2)]
+        self.assertEqual(
+            resolve_effective_cap(_identity_op(surface="capability_b"), ds,
+                                  capability_id="capability_a"), 5)
+
+    def test_the_entrys_name_is_not_an_identity_alias_for_the_cap_either(self):
+        ds = [dict(_accepted_entry(id="capability_a", blast_radius_cap=2),
+                   name="Friendly label")]
+        self.assertEqual(
+            resolve_effective_cap(_identity_op(surface="Friendly label"), ds,
+                                  capability_id="Friendly label"), 5)
+
+    def test_ambiguous_entries_take_the_smallest_cap_never_the_first(self):
+        # Ambiguity selects no entry for authorization (both gate paths refuse above).
+        # A cap is not an authorization decision, so this returns the tightest bound
+        # across the whole matched set rather than picking one of them.
+        ds = [_accepted_entry(id="google_sheets", blast_radius_cap=4),
+              _accepted_entry(id="google_sheets", blast_radius_cap=2)]
+        self.assertEqual(
+            resolve_effective_cap(_identity_op(), ds, capability_id="google_sheets"), 2)
+        self.assertEqual(
+            resolve_effective_cap(_identity_op(), list(reversed(ds)),
+                                  capability_id="google_sheets"), 2)
+
+    def test_a_descriptor_cap_still_only_overrides_downward(self):
+        ds = [_accepted_entry(id="google_sheets", blast_radius_cap=99)]
+        self.assertEqual(
+            resolve_effective_cap(_identity_op(), ds, capability_id="google_sheets"), 5)
+
+    def test_the_risk_class_leg_survives_here_too(self):
+        ds = [_accepted_entry(id="google_sheets", risk_class="sensitive_data",
+                              blast_radius_cap=2)]
+        self.assertEqual(
+            resolve_effective_cap(_identity_op(), ds, capability_id="google_sheets"), 5)
+
+
+class TestTheJoinIsSpelledExactlyOnce(unittest.TestCase):
+    """One implementation of one classification decision -- a second copy IS the defect."""
+
+    def _tree(self):
+        import ast
+        src = Path(write_gate.__file__).read_text(encoding="utf-8")
+        return ast.parse(src), src
+
+    def _functions(self, tree):
+        import ast
+        return {n.name: n for n in ast.walk(tree)
+                if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+
+    def test_the_three_lookups_reach_the_one_shared_join(self):
+        import ast
+        tree, _ = self._tree()
+        fns = self._functions(tree)
+        shared = {write_gate._matching_entries.__name__,
+                  write_gate._select_capability_entry.__name__}
+        for name in ("_covering_entry", "_declared_entry", "resolve_effective_cap"):
+            called = {n.func.id for n in ast.walk(fns[name])
+                      if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+            self.assertTrue(called & shared, f"{name} does not reach the shared join")
+        # ...and the selection helper is not a second join: it delegates.
+        selector = fns[write_gate._select_capability_entry.__name__]
+        called = {n.func.id for n in ast.walk(selector)
+                  if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+        self.assertIn(write_gate._matching_entries.__name__, called)
+
+    def test_no_descriptor_lookup_compares_anything_to_the_operations_surface(self):
+        import ast
+        tree, _ = self._tree()
+        fns = self._functions(tree)
+        for name in ("_covering_entry", "_declared_entry", "resolve_effective_cap",
+                     "_matching_entries"):
+            for node in ast.walk(fns[name]):
+                if isinstance(node, ast.Attribute) and node.attr == "surface":
+                    self.fail(f"{name} still reads an operation's surface")
+
+    def test_the_identity_comparison_appears_in_exactly_one_function(self):
+        import ast
+        tree, _ = self._tree()
+        holders = []
+        for fn in self._functions(tree).values():
+            for node in ast.walk(fn):
+                if not isinstance(node, ast.Compare):
+                    continue
+                if any(isinstance(c, ast.Name) and c.id == "capability_id"
+                       for c in ast.walk(node)):
+                    holders.append(fn.name)
+                    break
+        self.assertEqual(sorted(set(holders)),
+                         [write_gate._matching_entries.__name__])
+
+
 if __name__ == "__main__":
     unittest.main()

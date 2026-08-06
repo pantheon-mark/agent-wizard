@@ -89,14 +89,19 @@ accepted) descriptor entry — the pre-acceptance trial every capability goes th
 operator ever approves it. A never-accepted twin can therefore still carry real recorded run
 history of its own via that path, persisted in
 ``security/invocation_ledgers/*.ledger.json`` (``write_gate.PersistentInvocationLedger``), keyed by
-``f"{op.surface}::{op.op_kind}"``. Attribution back to a specific capability_id is CLEAN, not
-guessed: every write-gate lookup that can authorize a write against a descriptor entry (
-``_covering_entry``, ``_declared_entry``, ``resolve_effective_cap``) matches ``op.surface`` against
-that SAME entry's own ``id`` or ``name`` field before ever letting the write proceed — so a ledger
-key's surface component, when it matches, names exactly the descriptor entry that authorized it.
-``_ledger_run_history_for_twin`` checks for that match; silently tombstoning a twin that authorized
+``f"{op.surface}::{op.op_kind}"``. ``_ledger_run_history_for_twin`` looks for a ledger key whose
+surface component equals the twin's ``id`` or ``name``.
+
+DISCLOSED BOUND, not silent: that surface component does NOT establish which descriptor entry
+authorized the write. The write-gate lookups (``_covering_entry``, ``_declared_entry``,
+``resolve_effective_cap``) select a descriptor entry by the RUNNING CAPABILITY'S IDENTITY at the
+op's effective risk class; ``op.surface`` names the external place the write lands and is not part
+of that selection. A capability whose surface differs from its declared id therefore leaves ledger
+keys this check does not recognise, so an absent match is NOT proof that nothing ran. The check is
+retained because a match is still worth acting on — silently tombstoning a twin that authorized
 real external writes would discard genuine run history, which is exactly the case
-``IDENTITY_CONFLICT`` (never ``PENDING``) exists to catch.
+``IDENTITY_CONFLICT`` (never ``PENDING``) exists to catch — but it is a heuristic, and closing the
+gap belongs with the ledger re-key that makes the ledger identity-keyed.
 A missing/absent file (nothing yet written) is a NORMAL, non-error input for
 every one of these checks — it is only an EXISTING-but-unreadable/malformed
 file that signals ``state_read_error`` or the descriptor-enumeration sentinel
@@ -536,12 +541,13 @@ def _ledger_run_history_for_twin(project_root: Path, capability_id: str,
     history" section for why a never-accepted twin can still have real run history via the
     write-gate's LIVE_BOUNDED pre-acceptance trial path.
 
-    Attribution is CLEAN, not guessed: every write-gate lookup that can authorize a write against
-    a descriptor entry (``_covering_entry``, ``_declared_entry``) matches ``op.surface`` against
-    that SAME entry's own ``id`` OR ``name`` field before ever letting the write proceed -- so a
-    ledger key's surface component, when it matches either one, names exactly the descriptor
-    entry that authorized it. Checking both ``capability_id`` and ``declared_name`` (the twin's
-    own descriptor ``name`` field, passed by the caller) mirrors that same two-field join.
+    Attribution is a HEURISTIC, not proof -- see the module docstring's disclosed bound. The
+    write-gate lookups (``_covering_entry``, ``_declared_entry``) select a descriptor entry by the
+    RUNNING CAPABILITY'S IDENTITY at the op's effective risk class; ``op.surface`` is not part of
+    that selection, so a ledger key's surface component neither names the authorizing entry nor,
+    when it fails to match, establishes that nothing ran. Both ``capability_id`` and
+    ``declared_name`` (the twin's own descriptor ``name`` field, passed by the caller) are checked
+    so the heuristic catches as much as it can; an absent match is not evidence of absence.
 
     An ABSENT ledger directory is normal: ``(False, False)`` -- nothing has ever run, for this id
     or any other. An EXISTING-but-unlistable directory, or any EXISTING ledger file that is
@@ -916,9 +922,9 @@ def check_capabilities(project_root: Any) -> List[Dict[str, Any]]:
     # docstring for why this is a DIFFERENT check from the normalized-twin classification below.
     same_id_conflict_ids = _same_id_unaccepted_conflict_ids(descriptor_entries)
     # (Fix 2, A4 post-merge review) capability_id -> declared `name`, for the ledger-attributed
-    # run-history check below (`_ledger_run_history_for_twin`) -- the write-gate's own op->capability
-    # join matches `op.surface` against a descriptor entry's `id` OR `name`, so a twin's ledger
-    # attribution must check both, not just its id.
+    # run-history check below (`_ledger_run_history_for_twin`). The ledger is keyed on
+    # `op.surface`, which the write-gate's descriptor join does NOT consult, so this check is a
+    # heuristic over both fields rather than an attribution -- see that function's docstring.
     descriptor_name_by_id: Dict[str, Any] = {
         entry.get("id"): entry.get("name")
         for entry in descriptor_entries
