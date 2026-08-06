@@ -2030,5 +2030,343 @@ class TestEnumerateRunEnvelopes(unittest.TestCase):
             json.dump(obj, fh)
 
 
+class TestTheEnvelopesIdentityIsBoundToTheOperationItRuns(unittest.TestCase):
+    """The approval record's own identity is bound to the operation actually being
+    carried out, before any of the approved budget is reserved.
+
+    An approval record names ONE capability and ONE kind of change -- the two the
+    operator was shown and the ceremony recorded. Both are inputs to the derived
+    window the blast-radius count is kept under, so both are tamper-evident on the
+    record itself; neither was ever compared against the operation the run then
+    carried out. The two harms that opens are different:
+
+      * A DIFFERENT KIND OF CHANGE, applied to the very units the operator
+        reviewed. Everything downstream keys the classification off the
+        operation's own kind -- which contract applies, which risk class, whether
+        the write is gated at all -- so an approval given for one change could
+        carry out another, harsher one on the same reviewed items and spend the
+        budget the operator granted for the first.
+      * A RECORD IN ANOTHER CAPABILITY'S NAME. The write gate selects the
+        descriptor that authorizes a live write by capability identity, so a run
+        recorded under a capability with a more permissive record borrows that
+        record's acceptance and its limit.
+
+    The second check compares the recorded identity against what THAT identity's
+    own module declares it does -- an operation carries no capability identity of
+    its own, so the kind of change the capability declares is the only join
+    available. Which module answers is chosen by the record on disk, never by the
+    operation, which is what stops it being a value compared against itself.
+    """
+
+    OP_KIND = "_env_identity_binding_probe"
+    OTHER_OP_KIND = "_env_identity_binding_other_probe"
+    SURFACE = "a_shared_place"
+    CAP_ID = "binding_capability"
+
+    def setUp(self):
+        for op_kind in (self.OP_KIND, self.OTHER_OP_KIND):
+            contracts_mod.OPERATION_CONTRACTS[op_kind] = OperationContract(
+                op_kind=op_kind, writes=("Status",), produces=(), dependency_set=(),
+                verifier_set=(), introduces_persistent_binding=False,
+                risk_class="irreversible_external", requires_accepted_phase=True,
+                blast_radius_cap=25, read_only_scope="fixture.readonly")
+            register_read_facade(op_kind, _FieldReadFacade)
+            register_adapter(op_kind, _FieldAdapter())
+
+    def tearDown(self):
+        for op_kind in (self.OP_KIND, self.OTHER_OP_KIND):
+            contracts_mod.OPERATION_CONTRACTS.pop(op_kind, None)
+            unregister_adapter(op_kind)
+            unregister_read_facade(op_kind)
+
+    # -- fixtures ---------------------------------------------------------
+
+    def _capability_module(self, d, *, capability_id, op_kind, surface=None,
+                           declare_op_kind=True):
+        """Write the capability module `capability_id` names, on disk, as a real
+        operator project has it. Its own id gives it its own module name, so no
+        test here can be answered out of the import cache by a module another
+        test wrote."""
+        caps = Path(d) / "agents" / "capabilities"
+        caps.mkdir(parents=True, exist_ok=True)
+        stem = "{0}_capability".format(capability_id)
+        body = 'SURFACE = "{0}"\n'.format(
+            self.SURFACE if surface is None else surface)
+        if declare_op_kind:
+            body = 'OP_KIND = "{0}"\n'.format(op_kind) + body
+        (caps / (stem + ".py")).write_text(body, encoding="utf-8")
+        self.addCleanup(sys.modules.pop, stem, None)
+        self.addCleanup(
+            lambda p=str(caps): sys.path.remove(p) if p in sys.path else None)
+
+    def _units(self, n=2):
+        return [{"unit_id": f"row{i}", "prestate_digest": "d",
+                 "intended_mutation": {"value": "Complete"},
+                 "category": "status", "protected_status": False}
+                for i in range(n)]
+
+    def _mint(self, d, *, capability_id, op_kind, run_id="run-binding", n=2):
+        result = mint_run_envelope(
+            run_id=run_id, capability_id=capability_id, op_kind=op_kind,
+            contract_hash="ch", implementation_hash="ih",
+            reviewed_set=self._units(n), population_count=n,
+            stratification_summary={}, operator_approval_verbatim="yes",
+            consent_sentence_shown=f"Apply {n} changes.",
+            approved_at="2026-07-19T22:45:48Z", envelope_dir=d, floor=n)
+        self.assertIsNotNone(result.envelope, result.reason)
+        return result.envelope
+
+    def _op(self, op_kind, *, n=2, surface=None, batch_id="binding"):
+        return Operation(
+            surface=self.SURFACE if surface is None else surface,
+            op_kind=op_kind, batch_id=batch_id,
+            params={"rows": [{"row_id": f"row{i}", "intended_value": "Complete"}
+                             for i in range(n)]})
+
+    def _entry(self, entry_id):
+        return {"id": entry_id, "name": entry_id, "action_class": "delete",
+                "risk_class": "irreversible_external", "recovery_profile_ref": None,
+                "declared_test_target": "copy", "blast_radius_cap": 25,
+                "accepted": True}
+
+    def _run(self, d, env, op, descriptor_set, *, store=None):
+        store = {f"row{i}": {"value": "Open"} for i in range(2)} \
+            if store is None else store
+        client = _FieldWriteClient(store)
+        updated, result = run_enveloped_operation(
+            env, op, _receipt(op), client,
+            read_only_client=_FieldReadOnlyClient(store),
+            descriptor_set=descriptor_set, envelope_dir=d, ledger_dir=d,
+            project_root=d)
+        return updated, result, client
+
+    def _aggregate_consumed(self, d, env):
+        led = write_gate_mod.PersistentInvocationLedger(
+            env.ledger_window_id, ledger_dir=d)
+        return led.count(run_envelope.AGGREGATE_LEDGER_KEY)
+
+    # -- the operation's KIND, against the record on disk ------------------
+
+    def test_an_operation_of_a_kind_the_record_never_approved_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            self._capability_module(d, capability_id=self.CAP_ID,
+                                    op_kind=self.OP_KIND)
+            env = self._mint(d, capability_id=self.CAP_ID, op_kind=self.OP_KIND)
+            _u, result, client = self._run(
+                d, env, self._op(self.OTHER_OP_KIND), [self._entry(self.CAP_ID)])
+            self.assertEqual(result.status, "refused", result.detail)
+            self.assertEqual(result.detail["gate"],
+                             run_envelope.OPERATION_IDENTITY_GATE)
+            self.assertEqual(result.detail["binding"], "op_kind_mismatch")
+            self.assertEqual(result.detail["approved_op_kind"], self.OP_KIND)
+            self.assertEqual(result.detail["running_op_kind"], self.OTHER_OP_KIND)
+            self.assertEqual(client.write_calls, [])
+
+    def test_the_positive_control_writes_when_the_kind_is_the_approved_one(self):
+        # Same fixture in every respect but the operation's kind -- so the refusal
+        # above cannot be coming from anything else in the fixture.
+        with tempfile.TemporaryDirectory() as d:
+            self._capability_module(d, capability_id=self.CAP_ID,
+                                    op_kind=self.OP_KIND)
+            env = self._mint(d, capability_id=self.CAP_ID, op_kind=self.OP_KIND)
+            _u, result, client = self._run(
+                d, env, self._op(self.OP_KIND), [self._entry(self.CAP_ID)])
+            self.assertEqual(result.status, "written", result.detail)
+            self.assertEqual(len(client.write_calls), 2)
+
+    def test_the_kind_is_read_from_the_DISK_record_not_the_passed_one(self):
+        # The caller's in-memory record says this run was approved for the kind
+        # the operation names. The record on disk says otherwise, and that is the
+        # one the ceremony wrote.
+        with tempfile.TemporaryDirectory() as d:
+            self._capability_module(d, capability_id=self.CAP_ID,
+                                    op_kind=self.OP_KIND)
+            env = self._mint(d, capability_id=self.CAP_ID, op_kind=self.OP_KIND)
+            passed = dataclasses.replace(env, op_kind=self.OTHER_OP_KIND)
+            self.assertEqual(passed.op_kind, self.OTHER_OP_KIND)
+            _u, result, client = self._run(
+                d, passed, self._op(self.OTHER_OP_KIND), [self._entry(self.CAP_ID)])
+            self.assertEqual(result.status, "refused", result.detail)
+            self.assertEqual(result.detail["binding"], "op_kind_mismatch")
+            self.assertEqual(result.detail["approved_op_kind"], self.OP_KIND)
+            self.assertEqual(client.write_calls, [])
+
+    def test_the_refusal_spends_none_of_the_approved_budget(self):
+        # The budget is exactly the size of one legitimate run. The mismatched
+        # run is attempted FIRST; if it had reserved before refusing, the
+        # legitimate run that follows would have nothing left and would refuse on
+        # the aggregate ceiling instead of writing.
+        with tempfile.TemporaryDirectory() as d:
+            self._capability_module(d, capability_id=self.CAP_ID,
+                                    op_kind=self.OP_KIND)
+            env = self._mint(d, capability_id=self.CAP_ID, op_kind=self.OP_KIND)
+            self.assertEqual(env.ceiling.granted_this_approval, 2)
+            _u, refused, _c = self._run(
+                d, env, self._op(self.OTHER_OP_KIND), [self._entry(self.CAP_ID)])
+            self.assertEqual(refused.status, "refused", refused.detail)
+            self.assertEqual(self._aggregate_consumed(d, env), 0)
+            _u2, result, client = self._run(
+                d, env, self._op(self.OP_KIND), [self._entry(self.CAP_ID)])
+            self.assertEqual(result.status, "written", result.detail)
+            self.assertEqual(len(client.write_calls), 2)
+            self.assertEqual(self._aggregate_consumed(d, env), 2)
+
+    # -- the recorded CAPABILITY, against what that capability declares ----
+
+    def test_a_run_recorded_under_a_capability_that_makes_another_change_refuses(self):
+        # The record names `identity_borrowed`, whose accepted descriptor would
+        # authorize this write -- but that capability declares it makes a
+        # DIFFERENT kind of change, so this operation is not its.
+        with tempfile.TemporaryDirectory() as d:
+            self._capability_module(d, capability_id="identity_borrowed",
+                                    op_kind=self.OTHER_OP_KIND)
+            env = self._mint(d, capability_id="identity_borrowed",
+                             op_kind=self.OP_KIND)
+            _u, result, client = self._run(
+                d, env, self._op(self.OP_KIND),
+                [self._entry("identity_borrowed")])
+            self.assertEqual(result.status, "refused", result.detail)
+            self.assertEqual(result.detail["gate"],
+                             run_envelope.OPERATION_IDENTITY_GATE)
+            self.assertEqual(result.detail["binding"],
+                             "capability_op_kind_mismatch")
+            self.assertEqual(result.detail["capability_id"], "identity_borrowed")
+            self.assertEqual(result.detail["declared_op_kind"], self.OTHER_OP_KIND)
+            self.assertEqual(result.detail["running_op_kind"], self.OP_KIND)
+            self.assertEqual(client.write_calls, [])
+            self.assertEqual(self._aggregate_consumed(d, env), 0)
+
+    def test_the_same_run_writes_when_that_capability_declares_this_change(self):
+        # Byte-for-byte the fixture above except for the ONE line the capability
+        # module declares -- the counterfactual that shows the refusal is this
+        # check's and not the descriptor lookup's or the surface binding's.
+        with tempfile.TemporaryDirectory() as d:
+            self._capability_module(d, capability_id="identity_borrowed",
+                                    op_kind=self.OP_KIND)
+            env = self._mint(d, capability_id="identity_borrowed",
+                             op_kind=self.OP_KIND)
+            _u, result, client = self._run(
+                d, env, self._op(self.OP_KIND),
+                [self._entry("identity_borrowed")])
+            self.assertEqual(result.status, "written", result.detail)
+            self.assertEqual(len(client.write_calls), 2)
+
+    def test_the_capability_compared_against_is_the_one_the_DISK_record_names(self):
+        # Two real capability modules, both with an accepted descriptor. The one
+        # the caller's in-memory record names declares this operation's kind; the
+        # one the record ON DISK names does not.
+        with tempfile.TemporaryDirectory() as d:
+            self._capability_module(d, capability_id="disk_named_cap",
+                                    op_kind=self.OTHER_OP_KIND)
+            self._capability_module(d, capability_id="passed_named_cap",
+                                    op_kind=self.OP_KIND)
+            env = self._mint(d, capability_id="disk_named_cap",
+                             op_kind=self.OP_KIND)
+            passed = dataclasses.replace(env, capability_id="passed_named_cap")
+            _u, result, client = self._run(
+                d, passed, self._op(self.OP_KIND),
+                [self._entry("disk_named_cap"), self._entry("passed_named_cap")])
+            self.assertEqual(result.status, "refused", result.detail)
+            self.assertEqual(result.detail["binding"],
+                             "capability_op_kind_mismatch")
+            self.assertEqual(result.detail["capability_id"], "disk_named_cap")
+            self.assertEqual(client.write_calls, [])
+
+    def test_a_capability_that_declares_no_kind_of_change_refuses(self):
+        # The capability IS in this project and is silent about what it does.
+        # Silence inside the declared set refuses; it does not pass.
+        with tempfile.TemporaryDirectory() as d:
+            self._capability_module(d, capability_id=self.CAP_ID,
+                                    op_kind=self.OP_KIND, declare_op_kind=False)
+            env = self._mint(d, capability_id=self.CAP_ID, op_kind=self.OP_KIND)
+            _u, result, client = self._run(
+                d, env, self._op(self.OP_KIND), [self._entry(self.CAP_ID)])
+            self.assertEqual(result.status, "refused", result.detail)
+            self.assertEqual(result.detail["gate"],
+                             run_envelope.OPERATION_IDENTITY_GATE)
+            self.assertEqual(result.detail["binding"],
+                             "capability_declares_no_op_kind")
+            # The module's own plain-language sentence is CARRIED, not replaced
+            # by a generic one -- it names the repair the operator can act on.
+            self.assertIn("does not declare what kind of operation it performs",
+                          result.detail["reason"])
+            self.assertEqual(client.write_calls, [])
+
+    # -- the record's own identity fields must be present ------------------
+
+    def _spendable_with(self, d, *, run_id, capability_id, op_kind):
+        """Mint normally, then rewrite the record's identity field on disk and
+        re-derive the stored window id so the record is STILL spendable. Without
+        the re-derivation the existing tamper check would refuse first and this
+        would prove nothing about the binding."""
+        env = self._mint(d, capability_id=self.CAP_ID, op_kind=self.OP_KIND,
+                         run_id=run_id)
+        p = Path(d) / f"{run_id}.json"
+        raw = json.loads(p.read_text(encoding="utf-8"))
+        raw["capability_id"] = capability_id
+        raw["op_kind"] = op_kind
+        raw["ledger_window_id"] = derive_ledger_window_id(
+            run_id=run_id, capability_id=capability_id, op_kind=op_kind,
+            contract_hash=raw["contract_hash"],
+            implementation_hash=raw["implementation_hash"],
+            reviewed_set_digest=raw["reviewed_set_digest"])
+        p.write_text(json.dumps(raw), encoding="utf-8")
+        reloaded = load_run_envelope(run_id, envelope_dir=d)
+        self.assertTrue(reloaded.is_spendable(),
+                        "the rewritten record must still be spendable, or this "
+                        "test measures the tamper check rather than the binding")
+        return env
+
+    def test_a_record_that_names_no_kind_of_change_refuses(self):
+        with tempfile.TemporaryDirectory() as d:
+            self._capability_module(d, capability_id=self.CAP_ID,
+                                    op_kind=self.OP_KIND)
+            env = self._spendable_with(d, run_id="run-blank-kind",
+                                       capability_id=self.CAP_ID, op_kind="")
+            _u, result, client = self._run(
+                d, env, self._op(self.OP_KIND), [self._entry(self.CAP_ID)])
+            self.assertEqual(result.status, "refused", result.detail)
+            self.assertEqual(result.detail["binding"], "record_op_kind_absent")
+            self.assertEqual(client.write_calls, [])
+
+    def test_a_record_that_names_no_capability_refuses(self):
+        with tempfile.TemporaryDirectory() as d:
+            self._capability_module(d, capability_id=self.CAP_ID,
+                                    op_kind=self.OP_KIND)
+            env = self._spendable_with(d, run_id="run-blank-cap",
+                                       capability_id="", op_kind=self.OP_KIND)
+            _u, result, client = self._run(
+                d, env, self._op(self.OP_KIND), [self._entry(self.CAP_ID)])
+            self.assertEqual(result.status, "refused", result.detail)
+            self.assertEqual(result.detail["binding"],
+                             "record_capability_absent")
+            self.assertEqual(client.write_calls, [])
+
+    # -- the scope of the capability half, recorded rather than implied ----
+
+    def test_a_record_naming_no_capability_of_this_project_still_refuses_live(self):
+        """RECORDED SCOPE, not an oversight. The capability half of the binding is
+        quantified over the capabilities this project actually declares: when the
+        record names one that is not here, there is no declaration to compare
+        against and this check makes none. Nothing is thereby permitted that a
+        live write needed -- the same missing module is what the write gate reads
+        the running capability's declared surface from, so the live and
+        live-bounded branches refuse there instead. This test exists so that
+        second refusal is a pinned property rather than a coincidence.
+        """
+        with tempfile.TemporaryDirectory() as d:
+            env = self._mint(d, capability_id="absent_from_this_project",
+                             op_kind=self.OP_KIND)
+            _u, result, client = self._run(
+                d, env, self._op(self.OP_KIND),
+                [self._entry("absent_from_this_project")])
+            self.assertEqual(result.status, "refused", result.detail)
+            self.assertIsNone(result.detail.get("binding"),
+                              "this refusal is the write gate's, not the "
+                              "identity binding's")
+            self.assertEqual(result.detail["gate"], "write_gate_v1")
+            self.assertEqual(client.write_calls, [])
+
+
 if __name__ == "__main__":
     unittest.main()

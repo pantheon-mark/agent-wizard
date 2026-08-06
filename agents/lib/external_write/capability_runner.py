@@ -79,6 +79,30 @@ class CapabilityRunnerError(Exception):
     repo's "no raw errors to the operator" convention)."""
 
 
+class CapabilityDeclarationError(CapabilityRunnerError):
+    """The capability's module WAS located and loaded, and it does not declare
+    something the kernel needs.
+
+    A SUBCLASS, so every existing ``except CapabilityRunnerError`` keeps catching
+    it and no caller changes behaviour by its introduction. It exists because two
+    failures that look alike to a caller that only reads the message are different
+    ANSWERS to a caller that has to decide how far a check reaches:
+
+      * ``CapabilityRunnerError`` from the module load -- "this project has no
+        capability by that name / it will not import." The capability is OUTSIDE
+        the set of capabilities this project declares, so a check quantified over
+        the DECLARED set has nothing to say about it.
+      * ``CapabilityDeclarationError`` -- "the capability is right here, and it is
+        SILENT about the thing being checked." That is inside the declared set,
+        and silence inside the declared set must refuse; nothing may pass because
+        a declaration is missing.
+
+    Collapsing the two would force a caller to choose one behaviour for both, and
+    either choice is wrong for the other case: refusing on the first fires on every
+    project that legitimately has no such capability, and tolerating the second
+    lets an undeclared value pass by default."""
+
+
 def _import_capability_module(project_root: Path, capability_id: str) -> Any:
     """Import ``agents/capabilities/<capability_id>_capability.py``.
 
@@ -107,6 +131,51 @@ def _import_capability_module(project_root: Path, capability_id: str) -> Any:
         raise CapabilityRunnerError(
             f"`{capability_id}` could not be loaded ({exc.__class__.__name__}) -- "
             "it needs to be rebuilt before it can run") from exc
+
+
+OP_KIND_CONSTANT_NAME = "OP_KIND"
+
+
+def declared_capability_op_kind(project_root: Any, capability_id: str) -> str:
+    """The kind of operation the capability with this identity DECLARES -- read off
+    the capability module its own identity selects, never off an operation.
+
+    The ONE place this project turns a trusted capability identity into that
+    capability's ``OP_KIND``. Three kernel reads previously each did their own
+    ``getattr`` for this constant and each re-spelled its name; they now all come
+    through here, because "what kind of change does this capability make" is a
+    classification, and two implementations of one classification is this package's
+    most expensive recurring defect shape.
+
+    WHY A CALLER WOULD WANT IT. An ``Operation`` carries a ``surface`` and an
+    ``op_kind`` and no capability identity at all, so there is nothing on an
+    operation to compare a capability identity against directly. What CAN be
+    compared is what the identity's own module declares: the identity selects the
+    module, and the module says which kind of change this capability makes. An
+    operation of some other kind, run under a record that names THIS capability,
+    does not match -- and the code that built that operation did not get to choose
+    which module answers, which is what stops the comparison being a value checked
+    against itself. Read the same way ``SURFACE`` already is: ``getattr`` on the
+    module the identity selected, never a parse of a filename or a directory.
+
+    LIMIT, stated rather than implied: two capabilities that genuinely declare the
+    SAME op_kind are not distinguished by this value, so a caller using it to bind a
+    record to an operation binds it to "a capability that makes this kind of change",
+    not to a unique one. It is the strongest join available between an operation and
+    a capability identity, and it is not a proof of which capability ran.
+
+    Raises ``CapabilityRunnerError`` when there is no such capability module in this
+    project or it will not load, and ``CapabilityDeclarationError`` -- a subclass --
+    when the module loaded but declares no usable ``OP_KIND``. The distinction is
+    load-bearing for a caller whose check is scoped to the capabilities this project
+    declares; see that class's docstring."""
+    module = _import_capability_module(Path(project_root), capability_id)
+    op_kind = getattr(module, OP_KIND_CONSTANT_NAME, None)
+    if not isinstance(op_kind, str) or not op_kind:
+        raise CapabilityDeclarationError(
+            f"`{capability_id}` does not declare what kind of operation it "
+            "performs, so it cannot be run safely -- it needs to be rebuilt")
+    return op_kind
 
 
 class ReadFacadeDeclarationError(Exception):
@@ -228,12 +297,7 @@ def resolve_read_facade_class(project_root: Any, capability_id: str) -> type:
     from external_write.topology import TopologyError
 
     root = Path(project_root)
-    module = _import_capability_module(root, capability_id)
-    op_kind = getattr(module, "OP_KIND", None)
-    if not isinstance(op_kind, str) or not op_kind:
-        raise CapabilityRunnerError(
-            f"`{capability_id}` does not declare what kind of operation it "
-            "performs, so it cannot be run safely -- it needs to be rebuilt")
+    op_kind = declared_capability_op_kind(root, capability_id)
 
     try:
         return import_declared_read_facade(op_kind)
@@ -298,13 +362,7 @@ def build_capability_read_facade(project_root: Any, capability_id: str) -> Any:
     module's own ``OP_KIND`` constant, never from a caller argument (see the
     module docstring)."""
     root = Path(project_root)
-    module = _import_capability_module(root, capability_id)
-
-    op_kind = getattr(module, "OP_KIND", None)
-    if not isinstance(op_kind, str) or not op_kind:
-        raise CapabilityRunnerError(
-            f"`{capability_id}` does not declare what kind of operation it performs, "
-            "so it cannot be run safely -- it needs to be rebuilt")
+    op_kind = declared_capability_op_kind(root, capability_id)
 
     try:
         dispatch = get_dispatch(op_kind)

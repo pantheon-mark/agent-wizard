@@ -1563,15 +1563,16 @@ def run_trial_for_capability(capability_id: str, *,
     the proposal step was given was built for that op_kind, so an operation naming
     another one would trial a surface this capability never declared.
     """
-    # The private importer is REUSED rather than reimplemented (the same
-    # discipline the acceptance record's own existence check is shared under): it
-    # resolves the capability module by the identity invariant, and reading the
-    # op_kind the module DECLARES off it is what makes the check below a
-    # comparison against a declared value rather than against a guess.
+    # The declared op_kind is READ THROUGH THE SHARED RESOLVER rather than
+    # re-derived here (the same discipline the acceptance record's own existence
+    # check is shared under): the identity selects the capability module and the
+    # resolver reads what that module DECLARES off it, which is what makes the
+    # check below a comparison against a declared value rather than against a
+    # guess. Its sibling reads the declared surface off the same module.
     from external_write.broker import ApprovalBroker
     from external_write.capability_runner import (
         CAPABILITIES_DIR_REL, CAPABILITY_MODULE_SUFFIX,
-        _import_capability_module, declared_capability_surface,
+        declared_capability_op_kind, declared_capability_surface,
         run_capability_proposal,
     )
     from external_write.write_gate import InvocationLedger
@@ -1590,8 +1591,7 @@ def run_trial_for_capability(capability_id: str, *,
             "putting it back; with nothing proposed there is nothing to carry. "
             "Nothing was changed and nothing was written.")
 
-    declared_op_kind = getattr(
-        _import_capability_module(Path(project_root), cid), "OP_KIND", None)
+    declared_op_kind = declared_capability_op_kind(project_root, cid)
     for candidate in operations:
         if candidate.op_kind != declared_op_kind:
             raise TrialExecutorError(

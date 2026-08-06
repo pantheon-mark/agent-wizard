@@ -130,6 +130,10 @@ RUN_CONSENT_RECEIPT_SCHEMA = "run_consent_receipt-v1"
 # a reversible bulk run (which the gate does not cap) is still bounded.
 AGGREGATE_LEDGER_KEY = "__run_envelope_aggregate__"
 
+# The gate tag every refusal from the envelope-to-operation identity binding
+# carries. Named once and imported, never re-spelled at a call site or in a test.
+OPERATION_IDENTITY_GATE = "run_envelope_operation_identity"
+
 # ---------------------------------------------------------------------------
 # reviewed_set schema versioning (Task 8, A3 / F-48 — v0.13.0 Slice 2)
 # ---------------------------------------------------------------------------
@@ -1437,6 +1441,166 @@ def _tranche_from_result(result: Result) -> Tranche:
                    verification_status=status, restore_verified=None)
 
 
+def _identity_refusal(reason: str, binding: str, **extra: Any) -> Result:
+    """One shape for every refusal the identity binding produces: the operator
+    sentence, the gate tag, and a MACHINE-READABLE ``binding`` naming which of the
+    binding's conditions failed.
+
+    ``binding`` is not decoration. A test that pinned one of these refusals by
+    matching a fragment of its prose would pass on ANY refusal whose sentence
+    happened to contain that fragment -- including one raised earlier, by a
+    different check, for a different reason -- and this branch has already shipped
+    three tests that passed while establishing nothing in exactly that way. A
+    typed field pins a refusal to the condition that produced it."""
+    detail: Dict[str, Any] = {
+        "reason": reason,
+        "gate": OPERATION_IDENTITY_GATE,
+        "binding": binding,
+    }
+    detail.update(extra)
+    return Result(status="refused", detail=detail)
+
+
+def _refuse_unbound_operation(envelope: RunEnvelope, op: Any,
+                              project_root: Any) -> Optional[Result]:
+    """Bind the approval record's own identity to the operation about to run, or
+    return the refusal. ``None`` means the two are bound and the run may continue.
+
+    An approval record names ONE capability and ONE kind of change. Both are inputs
+    to the derived window the blast-radius count is kept under, so both are
+    tamper-evident ON THE RECORD -- but neither was ever compared against the
+    operation the run actually carried out.
+
+    TWO CHECKS, because they close two different holes.
+
+    (1) THE KIND OF CHANGE, against the record reloaded FROM DISK. Everything
+    downstream classifies off the operation's own ``op_kind`` -- which contract
+    applies, which risk class, whether the write is gated at all -- while the
+    budget, the window and the operator's consent sentence all come from the
+    record. Without this check an approval given for one kind of change could
+    carry out a different, harsher one on the very units the operator reviewed
+    (the frozen-set membership check binds WHICH items, never WHAT is done to
+    them), and spend the budget granted for the first. The comparison is against
+    the DISK record because the caller's in-memory copy is not evidence of
+    anything; the disk reload at the top of the run path has already replaced it.
+
+    (2) THE RECORDED CAPABILITY, against what that capability's own module
+    DECLARES it does. The write gate selects the descriptor that authorizes a live
+    write by capability identity, so a run recorded in a more permissive
+    capability's name borrows that capability's acceptance and its limit -- and
+    the surface binding does not catch it, because a surface is a plain string on
+    the operation that the same code can set to match. An operation carries no
+    capability identity of its own, so there is nothing to compare an identity
+    against directly; what it does carry is the kind of change, and the recorded
+    capability declares which kind of change IT makes. WHICH MODULE ANSWERS IS
+    CHOSEN BY THE RECORD ON DISK, never by the operation -- that is what stops
+    this being a value compared against itself.
+
+    WHAT (2) DOES NOT ESTABLISH, said plainly: two capabilities that genuinely
+    declare the same kind of change are not told apart by it. It binds the record
+    to "a capability that makes this kind of change", not to a unique one.
+
+    SCOPE OF (2), and it is a scoping decision rather than an omission. It is
+    quantified over the capabilities THIS PROJECT DECLARES. A record naming a
+    capability that is not in this project has no declaration to compare against,
+    so no comparison is made -- while a capability that IS here and is silent
+    about what it does REFUSES, because silence inside the declared set is exactly
+    what must not pass. Nothing a live write needs is thereby permitted: the same
+    module is where the write gate reads the running capability's declared surface
+    from, so the live and live-bounded branches refuse there instead. Refusing
+    HERE for a capability that is not in the project would instead fire on every
+    preview and every ungated operation -- which consult no identity at all -- for
+    want of a value they never read.
+
+    Ordering is part of the contract: this runs BEFORE the aggregate reservation.
+    Refusing after it would still be fail-safe, but it would spend budget on an
+    operation that was never going to run."""
+    # Deferred, matching every other cross-module reach in this module: the run
+    # path stays free of import-order coupling at package load. Deliberately
+    # OUTSIDE the try below -- a kernel module that will not import is not "this
+    # project has no such capability", and swallowing it there would silently
+    # disable the binding.
+    from external_write.capability_runner import (
+        CapabilityDeclarationError, CapabilityRunnerError,
+        declared_capability_op_kind)
+
+    approved_op_kind = getattr(envelope, "op_kind", None)
+    capability_id = getattr(envelope, "capability_id", None)
+    running_op_kind = getattr(op, "op_kind", None)
+
+    # The record's own identity fields must be POSITIVELY present. `is_spendable`
+    # does not require either of them to be non-empty -- it checks that the stored
+    # window id equals the derived one, and a blank field derives a perfectly
+    # consistent window -- so an empty identity is a shape a spendable record can
+    # actually have, and it must refuse rather than compare against nothing.
+    if not (isinstance(approved_op_kind, str) and approved_op_kind.strip()):
+        return _identity_refusal(
+            "run refused: the approval record for this run does not say which "
+            "kind of change it covers, so there is nothing to check this "
+            "operation against. Fix step: this run needs to be approved again "
+            "through the normal approval step, which records the change being "
+            "approved. Nothing was changed.",
+            "record_op_kind_absent")
+    if not (isinstance(capability_id, str) and capability_id.strip()):
+        return _identity_refusal(
+            "run refused: the approval record for this run does not say which "
+            "capability it belongs to, so this operation cannot be checked "
+            "against the capability that is running. Fix step: this run needs to "
+            "be approved again through the normal approval step, which records "
+            "the capability being approved. Nothing was changed.",
+            "record_capability_absent")
+    if not (isinstance(running_op_kind, str) and running_op_kind.strip()):
+        return _identity_refusal(
+            "run refused: this operation does not say what kind of change it "
+            "makes, so it cannot be matched to what this run was approved for. "
+            "Fix step: this capability needs to be rebuilt so that what it "
+            "proposes says what it is. Nothing was changed.",
+            "operation_op_kind_absent", approved_op_kind=approved_op_kind)
+
+    if running_op_kind != approved_op_kind:
+        return _identity_refusal(
+            f"run refused: this run was approved for {approved_op_kind!r}, but "
+            f"the change being carried out is {running_op_kind!r}. An approval "
+            "covers the change the operator was actually shown, not a different "
+            "one applied to the same items. Fix step: carry out the change this "
+            "approval covers, or go back to the operator for a fresh approval of "
+            "the change you mean to make. Nothing was changed.",
+            "op_kind_mismatch",
+            approved_op_kind=approved_op_kind, running_op_kind=running_op_kind)
+
+    try:
+        declared_op_kind = declared_capability_op_kind(project_root, capability_id)
+    except CapabilityDeclarationError as exc:
+        # The capability IS here and says nothing about what it does. Its own
+        # plain-language sentence names the repair, so it is CARRIED rather than
+        # replaced by a generic one -- an operator handed a vaguer message than
+        # the one already available has been given less to act on for no reason.
+        return _identity_refusal(
+            f"run refused: {exc}", "capability_declares_no_op_kind",
+            capability_id=capability_id, running_op_kind=running_op_kind)
+    except CapabilityRunnerError:
+        # No capability of that name in this project. Out of the declared set --
+        # see the SCOPE paragraph above for why this does not refuse here and what
+        # refuses instead on the branches that consult an identity at all.
+        return None
+
+    if running_op_kind != declared_op_kind:
+        return _identity_refusal(
+            f"run refused: this run is recorded as `{capability_id}`'s, but "
+            f"`{capability_id}` says it works on {declared_op_kind!r} and this "
+            f"change is {running_op_kind!r}. A run is authorized against the "
+            "record of the capability that is running, so a run recorded under "
+            "one capability may not carry out another's change. Fix step: run "
+            f"this change under the capability that declares it, or rebuild "
+            f"`{capability_id}` so that what it does matches what it declares. "
+            "Nothing was changed.",
+            "capability_op_kind_mismatch",
+            capability_id=capability_id, declared_op_kind=declared_op_kind,
+            running_op_kind=running_op_kind)
+
+    return None
+
+
 def run_enveloped_operation(
     envelope: RunEnvelope,
     op: Any,
@@ -1494,12 +1658,23 @@ def run_enveloped_operation(
     of the reviewed subset) refuses with a CONCRETE diff, never silently and
     never a full-population diff.
 
-    ``project_root``: where this project's capabilities live. Used for ONE thing --
-    resolving the surface the running capability DECLARES, by loading the module the
-    envelope's own ``capability_id`` names and reading the constant off it. The gate
-    needs that value because the blast-radius count is kept per surface and the
+    IDENTITY BINDING: the envelope names ONE capability and ONE op_kind, and until
+    this check existed neither was ever compared against the operation being run --
+    so a run could carry out a different kind of change from the one approved, on
+    the very units the operator reviewed (the frozen-set membership check binds
+    WHICH items, never WHAT is done to them), or run under a more permissive
+    capability's record. Both are bound HERE, before the aggregate reservation
+    below, so a refusal spends none of the approved budget.
+    ``_refuse_unbound_operation`` carries the full rationale, the scope of the
+    capability half, and what it does NOT establish.
+
+    ``project_root``: where this project's capabilities live. Used for one purpose --
+    reading what the capability the envelope's own ``capability_id`` names DECLARES,
+    by loading that module and reading its constants off it: the surface it works on
+    (which the gate needs, because the blast-radius count is kept per surface and the
     operation's own surface is a plain caller-supplied string, so an operation could
-    otherwise start a fresh count by naming a different one; the value has to come from
+    otherwise start a fresh count by naming a different one) and the kind of change it
+    makes (which the identity binding above needs). Both values have to come from
     somewhere the code that built the operation does not choose. Defaults to the current
     directory, which is the project root every agent runs from -- the same convention
     the descriptor set and the ledger directory resolve against. A caller that must not
@@ -1536,6 +1711,18 @@ def run_enveloped_operation(
         return envelope, Result(
             status="refused",
             detail={"reason": receipt_reason, "gate": "run_envelope_consent_receipt"})
+
+    # THE RECORD'S IDENTITY, BOUND TO THE OPERATION IT IS ABOUT TO RUN. Placed
+    # here deliberately: after the DISK reload (so the record being compared is the
+    # ceremony-minted one, never the caller's in-memory copy) and BEFORE the
+    # aggregate reservation below, so an operation this record never approved
+    # spends none of the budget it was approved for. Refusing after the reservation
+    # would still be fail-safe, but it would consume budget for an operation that
+    # was never going to run. See `_refuse_unbound_operation` for what each half
+    # establishes and, just as important, what neither of them does.
+    identity_refusal = _refuse_unbound_operation(envelope, op, project_root)
+    if identity_refusal is not None:
+        return envelope, identity_refusal
 
     ledger = cap_ledger if cap_ledger is not None else PersistentInvocationLedger(
         envelope.ledger_window_id,
