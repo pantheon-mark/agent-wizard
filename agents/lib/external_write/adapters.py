@@ -510,12 +510,33 @@ def run_operation(op: Operation, receipt: Any, client: Any,
              passes the DISK-RELOADED run envelope's `capability_id`, and
              `standing_automation.run_standing_automation` passes its `canonical_id` (the same
              value that module already trusts to revoke a stale acceptance).
-             Optional in the SIGNATURE only, and not optional in effect: the gate REFUSES a
-             live or live-bounded write when it is absent, and no per-capability cap override
-             can be selected without it. There is no fallback arm. The parameter is optional so
-             that the paths which decide BEFORE any descriptor is consulted — `dry_run`, an
-             isolated `copy`, and every ungated op_kind — keep working unchanged rather than
-             being blocked for want of a value they never read.
+             Optional in the SIGNATURE. What its ABSENCE means differs between the two
+             consumers, and they do not give the same guarantee — so both are stated:
+
+               * AUTHORIZATION — the gate's accepted/declared descriptor lookups, reached
+                 only for a live or live-bounded target. Absence REFUSES, at the point a
+                 descriptor would be selected, before either lookup runs. Not optional in
+                 effect here, and no fallback arm: no entry is selected without an identity
+                 and nothing is derived from the operation.
+               * THE BLAST-RADIUS CAP — `resolve_effective_cap`, reached from
+                 `_run_adapter_operation` for ANY op_kind that has a registered adapter,
+                 GATED OR NOT, at every target except `dry_run` (which returns before
+                 dispatch). Absence does NOT refuse here. It selects no per-capability
+                 override, so the contract's own default stands — which may be LOOSER than a
+                 descriptor entry would have made it. That is deliberate, not an oversight: a
+                 cap is not an authorization decision, and refusing there is not expressible
+                 without raising out of a function whose contract is to return a Result.
+                 So an UNGATED op_kind with a registered adapter DOES read this parameter,
+                 and omitting it widens that operation's cap to the contract default. It can
+                 never permit something the gate would have refused — the gate has already
+                 run — but "absence refuses" is NOT true of this consumer.
+
+             Measured, so the list is not a guess: the paths that read it at all are an
+             op_kind with a registered adapter at any non-`dry_run` target (cap), and a
+             live/live-bounded target (authorization). An isolated `copy` with a registered
+             adapter DOES reach the cap resolution. The paths that read it NOWHERE are
+             `dry_run`, and any op_kind with no registered adapter that is not live or
+             live-bounded — which is why the parameter is optional rather than required.
 
     n_units / plan-once: when op.op_kind has a
              registered adapter AND target is not 'dry_run', the authorization step this
