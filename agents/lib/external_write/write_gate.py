@@ -908,10 +908,11 @@ def _covering_entry(descriptor_set: Sequence[Dict[str, Any]], capability_id: Opt
 
 
 def _declared_entry(descriptor_set: Sequence[Dict[str, Any]], capability_id: Optional[str],
-                    risk_class: str, target: str) -> Optional[Dict[str, Any]]:
+                    risk_class: str, target: str) -> _EntrySelection:
     """Return the DECLARED descriptor entry covering this capability for a LIVE_BOUNDED test
-    `target`, or None. Distinct from `_covering_entry`: a separate lookup, not a conditional
-    weakening of it — leaking the accepted-live path would be a drift risk.
+    `target`, or which condition stopped one being selected. Distinct from `_covering_entry`:
+    a separate lookup, not a conditional weakening of it — leaking the accepted-live path
+    would be a drift risk.
 
     Same shared identity+risk_class join as `_covering_entry` (`_select_capability_entry`),
     but:

@@ -378,7 +378,8 @@ class TestBlastRadiusCap(unittest.TestCase):
                           target=LIVE_TARGET, descriptor_set=ds, cap_ledger=led, capability_id=CAPABILITY_ID,
                           bound_surface=BOUND_SURFACE)
         self.assertEqual(r.status, "refused")
-        self.assertIn("cap", r.detail["reason"].lower())
+        self.assertEqual(r.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_BLAST_RADIUS_CAP_REACHED)
 
     def test_descriptor_cap_overrides_contract_cap_downward(self):
         ds = [_accepted_entry(risk_class="irreversible_external", blast_radius_cap=2)]
@@ -418,11 +419,14 @@ class TestBlastRadiusCap(unittest.TestCase):
 
 class TestResolveEffectiveCapMultipleMatchingEntries(unittest.TestCase):
     """Review fix: resolve_effective_cap must be fail-safe when MULTIPLE descriptor
-    entries match the same surface + risk_class — it must take the SMALLEST cap
-    across every matching entry (never the first match), matching the same
-    "smallest cap wins" convention `_effective_cap` already establishes. A
+    entries match the same capability identity + risk_class — it must take the
+    SMALLEST cap across every matching entry (never the first match), matching the
+    same "smallest cap wins" convention `_effective_cap` already establishes. A
     too-permissive blast-radius cap picked by first-match order is a security-
-    relevant correctness bug."""
+    relevant correctness bug.
+
+    (The join read "surface + risk_class" until the descriptor lookup became
+    identity-selected; the operation's surface is not consulted by it any more.)"""
 
     OP_KIND = "_multi_descriptor_cap_probe"
 
@@ -447,8 +451,8 @@ class TestResolveEffectiveCapMultipleMatchingEntries(unittest.TestCase):
                           batch_id="b1")
 
     def test_multiple_matching_entries_resolve_to_the_smallest_cap(self):
-        # Two entries match the SAME surface + risk_class, in an order where the
-        # FIRST entry has the LARGER cap. First-match behavior would wrongly
+        # Two entries match the SAME capability identity + risk_class, in an order
+        # where the FIRST entry has the LARGER cap. First-match behavior would wrongly
         # return 15 (min(contract=20, first=15)); the fail-safe fix must return 7
         # -- the smallest cap across ALL matching entries (contract=20, 15, 7).
         ds = [
@@ -675,7 +679,8 @@ class TestLiveBoundedSampleGating(unittest.TestCase):
                           target="bounded_sample", descriptor_set=ds, cap_ledger=led, capability_id=CAPABILITY_ID,
                           bound_surface=BOUND_SURFACE)
         self.assertEqual(r.status, "refused")
-        self.assertIn("cap", r.detail["reason"].lower())
+        self.assertEqual(r.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_BLAST_RADIUS_CAP_REACHED)
 
     def test_permits_even_when_entry_is_not_accepted(self):
         # The whole point of LIVE_BOUNDED: it needs a DECLARATION, not acceptance.
@@ -730,7 +735,8 @@ class TestLiveBoundedSampleGating(unittest.TestCase):
                               cap_ledger=InvocationLedger(), capability_id=CAPABILITY_ID,
                           bound_surface=BOUND_SURFACE)
             self.assertEqual(r.status, "refused")
-            self.assertIn("cap", r.detail["reason"].lower())
+            self.assertEqual(r.detail[write_gate.REFUSAL_CONDITION_KEY],
+                             write_gate.CONDITION_BLAST_RADIUS_CAP_UNKNOWN)
         finally:
             contracts_mod.OPERATION_CONTRACTS.pop("_bounded_probe", None)
 
@@ -1011,7 +1017,8 @@ class TestR5MandatoryCapAllGatedClasses(unittest.TestCase):
                           cap_ledger=InvocationLedger(), capability_id=CAPABILITY_ID,
                           bound_surface=BOUND_SURFACE)
         self.assertEqual(r.status, "refused")
-        self.assertIn("cap", r.detail["reason"].lower())
+        self.assertEqual(r.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_BLAST_RADIUS_CAP_UNKNOWN)
 
     def test_sensitive_data_live_with_cap_permits(self):
         op = _op("_sensitive_probe", field="Field")
@@ -1032,7 +1039,8 @@ class TestR5MandatoryCapAllGatedClasses(unittest.TestCase):
                           cap_ledger=InvocationLedger(), capability_id=CAPABILITY_ID,
                           bound_surface=BOUND_SURFACE)
         self.assertEqual(r.status, "refused")
-        self.assertIn("cap", r.detail["reason"].lower())
+        self.assertEqual(r.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_BLAST_RADIUS_CAP_UNKNOWN)
 
     def test_standing_automation_live_with_cap_permits(self):
         op = _op("_standing_cap_probe", field="Field")
@@ -1883,7 +1891,17 @@ class TestLedgerKeyIsBoundToTheRunningCapabilitysSurface(unittest.TestCase):
                                    bound_surface=BOUND_SURFACE).permitted)
         second = self._gate(target="live", ds=entry, led=led, bound_surface=BOUND_SURFACE)
         self.assertFalse(second.permitted)
-        self.assertIn("cap", second.refusal.detail["reason"].lower())
+        # Pin the CONDITION token, not a substring of the refusal prose. Measured: "cap"
+        # is a substring of "capability", and EVERY ONE of the eight sibling refusals
+        # this same helper can produce instead -- bound surface absent, bound surface
+        # mismatched, descriptor not accepted, ledger absent, identity absent, capability
+        # not in the descriptor set, test target not declared, descriptor recorded at
+        # another risk class -- satisfies `"cap" in reason.lower()`. A pin 8 of 8 wrong
+        # answers also satisfy establishes nothing about WHICH refusal fired. The token
+        # does: `TestEveryRefusalIdentifiesItself` pins each token to exactly one refusal
+        # site, so pinning the token selects the outcome this test is named for.
+        self.assertEqual(second.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_BLAST_RADIUS_CAP_REACHED)
 
     # -- no fallback arm -----------------------------------------------------------
 

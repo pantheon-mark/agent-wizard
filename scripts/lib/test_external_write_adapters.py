@@ -27,7 +27,12 @@ from external_write.adapter_registry import (                # noqa: E402
     register_adapter,
     unregister_adapter,
 )
-from external_write.write_gate import InvocationLedger, LIVE_TARGET  # noqa: E402
+from external_write.write_gate import (                      # noqa: E402
+    InvocationLedger,
+    LIVE_TARGET,
+    REFUSAL_CONDITION_KEY,
+    CONDITION_BLAST_RADIUS_CAP_REACHED,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -880,7 +885,8 @@ class TestUnitAwareBlastRadiusWindow(unittest.TestCase):
             "third 10-unit op must be refused: 20 units already consumed + "
             "10 more = 30 > cap of 25 -- a session of 25-unit invocations "
             "must be bounded by TOTAL UNITS, not invocation count")
-        self.assertIn("cap", r3.detail["reason"].lower())
+        self.assertEqual(r3.detail[REFUSAL_CONDITION_KEY],
+                         CONDITION_BLAST_RADIUS_CAP_REACHED)
         # The refused op recorded NOTHING to the ledger and applied nothing.
         self.assertEqual(led.count(key), 20)
         self.assertEqual(len(adapter.applied), 20,

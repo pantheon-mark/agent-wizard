@@ -968,9 +968,14 @@ class TestIdentityTwinWithStateIsConflict(IdentityTwinTestBase):
         self.assertEqual(real["health"], "green")
 
     def test_never_accepted_twin_with_ledger_run_attributed_by_name_is_identity_conflict(self):
-        # The write-gate's own op->capability join matches op.surface against a descriptor
-        # entry's `id` OR `name` -- a ledger key attributed via the entry's `name` (rather than
-        # its `id`) must be caught too, not just an exact-id match.
+        # `_ledger_run_history_for_twin` matches a ledger key's SURFACE component against the
+        # twin entry's `id` OR its `name` -- so a run attributed via the entry's `name` (rather
+        # than its `id`) must be caught too, not just an exact-id match. (This comment used to
+        # read "the write-gate's own op->capability join matches op.surface against a descriptor
+        # entry's `id` OR `name`". That join is now identity-selected and reads neither the
+        # surface nor the name; the LEDGER is still surface-keyed, which is what this heuristic
+        # -- and the disclosed bound on it in `_ledger_run_history_for_twin`'s docstring --
+        # actually rest on.)
         self._write_capability(
             "cap_alpha", _CLEAN_CAPABILITY_SOURCE.format(display_name="Cap Alpha"))
         self._write_descriptor_set([

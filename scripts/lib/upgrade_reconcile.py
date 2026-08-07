@@ -1164,16 +1164,36 @@ def resolve_paused_op_kinds(
     DESIGN NOTE -- a disclosed resolution of a real schema gap, not a
     pre-existing pinned mapping: the descriptor-entry schema
     (capability_registration.REGISTERED_ENTRY_KEYS /
-    capability_descriptor_registry.ENTRY_KEYS) carries id / name / risk_class /
-    recovery_profile_ref / declared_test_target / blast_radius_cap / accepted /
-    phase_id -- NEVER an op_kind field. op_kind is not part of a descriptor
-    entry anywhere in this codebase (confirmed: OperationContract itself
+    capability_descriptor_registry.ENTRY_KEYS) carries id / name /
+    action_class / risk_class / recovery_profile_ref / declared_test_target /
+    blast_radius_cap / accepted / phase_id -- NEVER an op_kind field. A
+    descriptor entry therefore cannot answer "which op_kind" directly.
+
+    Nor is it resolved indirectly through the contract registry -- but the
+    REASON has changed, and this note used to state the old reason as
+    verified fact. Its superseded wording, quoted so the correction is
+    legible rather than silent: "(confirmed: OperationContract itself
     carries no capability/descriptor id either -- the two are joined only by
-    an Operation instance's own surface/op_kind pair, and the add-capability
-    convention that a declared descriptor's id equals the capability_id /
-    mechanism_id, never by a stored op_kind field). So "resolved from the
-    capability's descriptor entry" is implemented here as a two-part,
-    fail-closed lookup:
+    an Operation instance's own surface/op_kind pair ...)". Both halves are
+    false now. OperationContract carries a `capability_id`, and the
+    capability -> descriptor join is spelled once, in
+    external_write/write_gate.py's `_matching_entries`, as
+    `entry["id"] == capability_id` AND `entry["risk_class"] == risk_class`;
+    an Operation's `surface` is not read by that join at all. A sentence
+    prefixed "confirmed:" is precisely the one a later reader will not
+    re-check, so the two bodies -- `OperationContract` in
+    external_write/contracts.py and `_matching_entries` in
+    external_write/write_gate.py, each stating its own rule in its own
+    docstring -- are what is authoritative here. If they and this paragraph
+    ever disagree again, they are right and this paragraph is stale.
+
+    What that leaves unchanged is the behavior below. A contract's
+    `capability_id` is an owner claim declared by the capability's OWN code
+    and used only as corroboration -- never as a trusted selector -- and it
+    defaults to None, so routing descriptor -> contract -> op_kind through it
+    would mean reading an untrusted and usually-absent field. So "resolved
+    from the capability's descriptor entry" stays a two-part, fail-closed
+    lookup:
       1. a descriptor entry with ``id == mechanism_id`` must EXIST -- the
          documented add-capability convention (descriptor id == capability_id
          == mechanism_id/file-stem; see wizard/skills/add-capability.md).
