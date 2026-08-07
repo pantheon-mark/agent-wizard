@@ -2353,6 +2353,23 @@ class TestTheEnvelopesIdentityIsBoundToTheOperationItRuns(unittest.TestCase):
         the running capability's declared surface from, so the live and
         live-bounded branches refuse there instead. This test exists so that
         second refusal is a pinned property rather than a coincidence.
+
+        HOW IT IS PINNED, AND WHY IT TAKES TWO HALVES. Status + gate + absent
+        `binding` establish only that SOME write-gate refusal fired: `gate` is
+        one hardcoded literal shared by every refusal this module emits, so it
+        carries no discriminating power at all, and an unrelated refusal -- an
+        emptied descriptor set, say -- satisfies all three of those assertions
+        just as well. A typed field is not automatically a discriminator; what
+        matters is how many outcomes could have produced the value asserted.
+        So the refusal is anchored to the one condition claimed above, AND the
+        control below differs from it in exactly one respect -- the capability
+        module is on disk -- and writes. The module's presence is therefore what
+        flips the outcome, which is the claim being made.
+
+        The reason-text anchor is INTERIM and is marked so deliberately: no
+        typed key tells these two refusals apart today (both carry exactly
+        `gate`/`op_kind`/`reason`/`risk_class`), and it should be replaced by a
+        typed one once refusals carry which condition produced them.
         """
         with tempfile.TemporaryDirectory() as d:
             env = self._mint(d, capability_id="absent_from_this_project",
@@ -2365,7 +2382,26 @@ class TestTheEnvelopesIdentityIsBoundToTheOperationItRuns(unittest.TestCase):
                               "this refusal is the write gate's, not the "
                               "identity binding's")
             self.assertEqual(result.detail["gate"], "write_gate_v1")
+            self.assertIn("nothing said which outside system",
+                          result.detail["reason"],
+                          "must be the refusal caused by the missing capability "
+                          "module, not any other write-gate refusal")
             self.assertEqual(client.write_calls, [])
+
+        # Control: the identical call with the capability module PRESENT. It
+        # differs in exactly one respect and it writes, so the refusal above is
+        # produced by the module's absence and by nothing else in this setup.
+        with tempfile.TemporaryDirectory() as d2:
+            self._capability_module(d2,
+                                    capability_id="absent_from_this_project",
+                                    op_kind=self.OP_KIND)
+            env2 = self._mint(d2, capability_id="absent_from_this_project",
+                              op_kind=self.OP_KIND)
+            _u2, control, client2 = self._run(
+                d2, env2, self._op(self.OP_KIND),
+                [self._entry("absent_from_this_project")])
+            self.assertEqual(control.status, "written", control.detail)
+            self.assertEqual(len(client2.write_calls), 2)
 
 
 if __name__ == "__main__":
