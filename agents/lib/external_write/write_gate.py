@@ -223,8 +223,10 @@ def load_descriptor_set(path: Optional[str] = None) -> List[Dict[str, Any]]:
     """Load the machine-readable descriptor set (the render_descriptor_registry_json shape: a
     JSON array of entries with id/name/action_class/risk_class/recovery_profile_ref/
     declared_test_target/blast_radius_cap/accepted). Holds the FULL set — every declared
-    descriptor, `accepted` flags varying; write_gate filters on `accepted: true` (+ surface
-    match) below, the build-time coverage gate ignores `accepted` entirely.
+    descriptor, `accepted` flags varying; write_gate filters on `accepted: true` plus the join
+    below — an entry's own `id` equal to the RUNNING capability's identity, at the op's effective
+    risk class, never the operation's surface; the build-time coverage gate ignores `accepted`
+    entirely.
 
     FAIL-SAFE by construction: any missing input — no path configured, absent file, unreadable
     file, malformed JSON, or a non-array payload — returns [] (nothing accepted/declared), so a

@@ -2,7 +2,12 @@
 ``security/capability_descriptors.json``.
 
 The runtime ``write_gate`` authorizes a LIVE external write only for a descriptor whose
-``accepted`` is exactly ``True`` and whose surface + risk class cover the operation. A descriptor
+``accepted`` is exactly ``True`` and which the gate's own join selects: the entry whose ``id``
+equals the RUNNING capability's identity, supplied by the trusted caller, at the operation's
+effective risk class — never the operation's surface, which the descriptor schema does not carry
+as a field at all. That join is the GATE's, not this module's: the ceremony below finds its
+target by ``id`` alone, then checks that target's ``risk_class`` against the authoritative one
+its hash-bound contract supplies (invariant 2 below). A descriptor
 is ALWAYS emitted ``accepted: false`` (``capability_descriptor_registry.build_descriptor_entries``
 and ``base_declared_descriptors`` never emit ``true``; the add-capability cascade only ever ADDS
 ``accepted: false`` entries). This module is the ONE legitimate mechanism that flips a specific
