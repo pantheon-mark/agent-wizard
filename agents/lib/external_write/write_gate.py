@@ -692,6 +692,15 @@ def _contract_disputes_owner(contract: Optional[OperationContract],
     `_is_supplied_string` — the one spelling of "supplied" this module uses everywhere — so
     there is no second, differently-worded notion of "malformed" to drift away from it.
 
+    RETURNING THE DISPUTING CLAIM RATHER THAN A BOOL IS LOAD-BEARING, not a convenience for
+    the refusal's wording — it is what makes the dangerous widening of the rule above
+    self-neutralising. A widened form ("refuse unless the contract names an owner") returns
+    `contract_owner`, and for the unowned baseline contract that widening would wrongly catch,
+    `contract_owner` is `None`, which the call site already reads as *no dispute*. Change this
+    to a bool or to a sentinel and that property is gone: the widened predicate then returns
+    True on every freshly built system and refuses 10 of 10 shipped contracts. Nothing in this
+    repo type-checks the return, so this sentence is where a later refactor is warned.
+
     It lives OUTSIDE `evaluate_write_gate` on purpose, and that is load-bearing rather than
     tidy: the structural guard that keeps the identity comparison spelled once reads the
     FUNCTION a comparison sits in, so a decision written inline in the gate body forces that
@@ -1382,12 +1391,18 @@ def evaluate_write_gate(op: Operation, *, target: Optional[str] = None,
         #
         # WHAT KEEPS A BLANKED CLAIM FROM BEING FREE, named precisely, because the
         # mechanism that carries it is not the one a reader would assume. Blanking a claim
-        # moves the contract hash, and that is picked up at RECONCILE time, not at write
-        # time: `lifecycle_state.acceptance_hash_is_stale` recomputes the hash and finds it
-        # no longer matches the one in the capability's own acceptance record, and
+        # moves the contract canon, and that is picked up at RECONCILE time, not at write
+        # time. NAME THE COMPARED FIELD EXACTLY, because the obvious guess is wrong and
+        # sends whoever repairs this next looking for a comparator that does not exist:
+        # `lifecycle_state.acceptance_hash_is_stale` reads no contract hash at all. It
+        # recomputes the `implementation_hash` — the digest that
+        # `proof_hash.compute_implementation_hash` folds the contract canon into, under
+        # its own `contract` separator — and finds it no longer matches the
+        # `implementation_hash` recorded in the capability's own acceptance record;
         # `revoke_stale_acceptance` then sets `accepted` back to False and queues a
-        # re-trial; the acceptance ceremony recomputes it again and refuses a proof minted
-        # under the old value. So the cost is a revoked acceptance on the next reconcile or
+        # re-trial. The acceptance ceremony is the one that does compare a contract hash
+        # proper, recomputing the canon and refusing a proof minted under the old value.
+        # So the cost is a revoked acceptance on the next reconcile or
         # completion check — NOT a per-write detection. Nothing on this enveloped path
         # notices the edit as it happens, and this comment does not claim otherwise.
         #

@@ -2501,6 +2501,17 @@ class TestContractOwnerCorroboration(unittest.TestCase):
         # could tell the two apart.
         scaffold = Path(__file__).resolve().parent / "capability_code_scaffold.py"
         self.assertTrue(scaffold.is_file(), scaffold)
+        # The DIRECTORY is part of what the operator types, and the assertions above
+        # cannot see it: they pin the basename and the flags, so moving this script out
+        # of scripts/ lib/ would leave the refusal naming a path that does not exist
+        # with every one of them still green -- the same "named repair the operator
+        # cannot run" shape this test exists to prevent, one level up. Pinned on BOTH
+        # sides, content-anchored rather than by position: the segment the sentence
+        # tells them to type, and the segment of the script this test actually ran. The
+        # two can now only be wrong together.
+        toolkit_segment = "/scripts/lib/capability_code_scaffold.py"
+        self.assertIn(toolkit_segment, reason)
+        self.assertTrue(str(scaffold).endswith(toolkit_segment), scaffold)
         out = subprocess.run([sys.executable, "-B", str(scaffold)],
                              capture_output=True, text=True)
         self.assertEqual(out.returncode, 2, out.stdout + out.stderr)

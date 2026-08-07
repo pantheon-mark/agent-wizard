@@ -1956,7 +1956,23 @@ if __name__ == "__main__":  # pragma: no cover
         print(f"REFUSED: could not build a valid capability spec: {_e}", file=_sys.stderr)
         _sys.exit(1)
 
-    _written = emit_capability_code_scaffold(_spec, Path(_opts["--project-root"]))
+    # Same treatment the spec-parse call above gets, for the same reason: the reader
+    # of this surface is non-technical, and a raw Python traceback is not something
+    # they can act on. Deliberately NARROWER than the handler above -- that one is
+    # broad because a malformed JSON spec has many shapes, whereas emission refuses
+    # through exactly one typed error. Anything else is a genuine bug and must still
+    # crash loudly rather than be dressed up as a refusal the operator could repair.
+    #
+    # This converts the surface only. It does NOT make every refusal that arrives
+    # here repairable by the fix step it carries -- notably a duplicate-op_kind
+    # refusal against an adapter whose module stem is not `adapters_<capability_id>`,
+    # whose fix step would change the operation's identity.
+    try:
+        _written = emit_capability_code_scaffold(_spec, Path(_opts["--project-root"]))
+    except CapabilityCodeScaffoldError as _e:
+        print(f"REFUSED: {_e}", file=_sys.stderr)
+        _sys.exit(1)
+
     print("EMITTED (gate-wired by construction):")
     for _p in _written:
         print(f"  {_p}")

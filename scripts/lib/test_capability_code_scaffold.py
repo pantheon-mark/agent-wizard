@@ -47,6 +47,7 @@ import ast
 import importlib.util
 import json
 import shutil
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -941,6 +942,123 @@ class TestRegistryIdempotency(unittest.TestCase):
             msg = str(ctx.exception)
             self.assertIn("gmail.message.trash", msg)
             self.assertIn("adapters_gmail.py", msg)
+
+
+class TestCliRefusalIsPlainLanguageNeverATraceback(unittest.TestCase):
+    """The CLI wrapper is this emitter's operator-facing surface, and its reader is
+    non-technical. When emission refuses, what reaches them must be ONE plain line —
+    the same treatment the spec-parse call two statements above it already gets —
+    never a Python traceback.
+
+    EXERCISED BY RUNNING THE CLI, not by reading it. The `__main__` block is
+    `pragma: no cover` and nothing imports it, so a subprocess is the only thing that
+    can establish what an operator actually sees; an in-process call of
+    `emit_capability_code_scaffold` would prove the exception and prove nothing about
+    the surface.
+
+    THE CASE CHOSEN IS THE ONE A REAL PROJECT REACHES. The guard's
+    "same capability re-emitting" exemption is keyed on the module STEM, so it misses
+    whenever a capability's adapter module is not named `adapters_<capability_id>` —
+    the shape left behind by any capability whose identity was renamed after its code
+    was emitted. Nothing here fixes that; this pins only that the operator reads a
+    sentence instead of a stack trace. The fix step the refusal carries is the guard's
+    own and is recorded elsewhere as still wrong for this population."""
+
+    OP_KIND = "ledger.record.archive"
+    # ONE spec, used verbatim by both runs below, so "identical in every respect but
+    # the pre-existing module's stem" is structural rather than asserted.
+    SPEC_PAYLOAD = {
+        "capability_id": "ledger_management",
+        "display_name": "Ledger record archive",
+        "op_kind": OP_KIND,
+        "surface": "ledger",
+        "read_only_scope": "ledger.readonly",
+        "blast_radius_cap": 10,
+        "read_methods": ["list_records", "get_record"],
+    }
+
+    def _scaffold(self) -> Path:
+        return Path(__file__).resolve().parent / "capability_code_scaffold.py"
+
+    def _project_with_existing_adapter(self, td: str, owner_capability_id: str) -> Path:
+        """A project whose only pre-existing adapter registers `OP_KIND`, under the
+        module stem `owner_capability_id` produces. That id is the single respect in
+        which the two runs below differ."""
+        root = Path(td)
+        kwargs = dict(self.SPEC_PAYLOAD)
+        kwargs["capability_id"] = owner_capability_id
+        kwargs["read_methods"] = tuple(kwargs["read_methods"])
+        emit_capability_code_scaffold(CapabilityCodeSpec(**kwargs), root)
+        return root
+
+    def _run_cli(self, root: Path, spec_path: Path):
+        return subprocess.run(
+            [sys.executable, "-B", str(self._scaffold()),
+             "--spec", str(spec_path), "--project-root", str(root)],
+            capture_output=True, text=True)
+
+    def _write_spec(self, root: Path) -> Path:
+        spec_path = root / "spec.json"
+        spec_path.write_text(json.dumps(self.SPEC_PAYLOAD), encoding="utf-8")
+        return spec_path
+
+    def test_a_refused_emit_reaches_the_operator_as_a_plain_line(self):
+        with TemporaryDirectory() as td:
+            # Pre-existing adapter stem `adapters_ledger` — diverges from the
+            # `adapters_ledger_management` the spec below would write.
+            root = self._project_with_existing_adapter(td, "ledger")
+            out = self._run_cli(root, self._write_spec(root))
+
+            self.assertNotIn("Traceback (most recent call last)", out.stderr)
+            self.assertNotIn("Traceback (most recent call last)", out.stdout)
+            # A traceback is inherently multi-line, so this is the same property read
+            # a second way — and it is also the paste hazard in its own right.
+            self.assertEqual(out.stderr.strip().count("\n"), 0, out.stderr)
+            self.assertIn("REFUSED:", out.stderr)
+            # The plain line still has to SAY something: the refusal's own substance
+            # must survive the wrapping, or "plain" has been bought with silence.
+            self.assertIn(self.OP_KIND, out.stderr)
+            self.assertIn("adapters_ledger.py", out.stderr)
+            # Non-zero, matching this CLI's own refusal convention.
+            self.assertEqual(out.returncode, 1, out.stdout + out.stderr)
+            self.assertNotIn("EMITTED", out.stdout)
+            # The guard runs before any write, so a refused run leaves nothing behind.
+            ew = root / "agents" / "lib" / "external_write"
+            self.assertFalse((ew / "adapters_ledger_management.py").exists())
+
+    def test_the_same_spec_and_command_still_emit_when_the_stem_matches(self):
+        """The positive control, differing from the refusal above in EXACTLY one
+        respect: the pre-existing adapter's module stem. Same spec object, same
+        command, same interpreter. Without it, the refusal test above would pass just
+        as well against a CLI that refused everything."""
+        with TemporaryDirectory() as td:
+            root = self._project_with_existing_adapter(td, "ledger_management")
+            out = self._run_cli(root, self._write_spec(root))
+
+            self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+            self.assertIn("EMITTED", out.stdout)
+            self.assertNotIn("REFUSED:", out.stderr)
+            self.assertNotIn("Traceback (most recent call last)", out.stderr)
+
+    def test_a_failure_that_is_not_a_refusal_still_crashes_loudly(self):
+        """The handler is typed on purpose, and this is what the typing buys. A
+        genuine bug is not a condition an operator can repair, so dressing one up as
+        a `REFUSED:` line would hand them a sentence implying there is something to
+        fix and hide the stack trace whoever CAN fix it needs. Widening the handler
+        to a bare `except Exception` is the cheap edit that breaks this, and nothing
+        else in this class would notice it."""
+        with TemporaryDirectory() as td:
+            root = self._project_with_existing_adapter(td, "ledger_management")
+            spec_path = self._write_spec(root)
+            # A project root that cannot be created: its parent is a regular file, so
+            # the emitter's own mkdir raises an OSError, not a scaffold refusal.
+            blocker = root / "not_a_directory"
+            blocker.write_text("", encoding="utf-8")
+            out = self._run_cli(blocker / "sub", spec_path)
+
+            self.assertNotEqual(out.returncode, 0)
+            self.assertNotIn("REFUSED:", out.stderr)
+            self.assertIn("Traceback (most recent call last)", out.stderr)
 
 
 class TestRegisteredAdaptersBaselineMatchesShippedFile(unittest.TestCase):
