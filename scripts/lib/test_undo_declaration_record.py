@@ -238,9 +238,22 @@ class RefusesRatherThanGuessingTest(unittest.TestCase):
             self._pin_diagnosis(outcome.reason, expected)
 
     def test_a_non_literal_declaration_is_left_exactly_as_it_is(self):
+        # Anchored on the phrase that belongs to THIS branch only. "Repair:" is in 9 of
+        # this module's 16 distinct refusal texts (measured with `ast`), so it says a
+        # refusal fired and nothing about which; the sibling phrases below are asserted
+        # absent so a swapped branch condition fails rather than passing quietly.
         src = _module(declaration="    UNDO_IS_ABSOLUTE_STATE_RESTORE = _decide()\n")
         res = self._unchanged(src)
         self.assertIn("Repair:", res.reason)
+        # MEASURED, not assumed: a call-valued assignment is still a plain `Assign`, so it
+        # reaches the "holds a value this does not replace" branch and NOT the "not a
+        # plain assignment" one this test's name suggests. The weak anchor could not tell
+        # those apart; pinning it revealed which branch actually answers.
+        self.assertIn("not the safe value this expects to replace", res.reason)
+        self.assertIn("<not a literal>", res.reason)
+        self.assertNotIn("no place to record this yet", res.reason)
+        self.assertNotIn("overrides the undo step", res.reason)
+        self.assertNotIn("not a plain assignment", res.reason)
 
     def test_a_module_that_registers_no_adapter_refuses(self):
         self._unchanged(_module(registers=False))
@@ -276,6 +289,15 @@ class RefusesRatherThanGuessingTest(unittest.TestCase):
         self.assertIn("InboxLabelsAdapter", res.reason)
         self.assertIn("EstateUpkeepAdapter", res.reason)
         self.assertIn("Repair:", res.reason)
+        # ...and it is THIS branch's refusal, not the sibling that also names both
+        # classes: the ambiguous-module one, which fires when no class is named at all.
+        # Naming both classes is common to the two, so it cannot separate them.
+        self.assertIn("no uniquely-resolved registered adapter class named", res.reason)
+        self.assertNotIn("cannot be decided here", res.reason)
+        ambiguous = self._unchanged(_module(second_class=True))
+        self.assertIn("cannot be decided here", ambiguous.reason)
+        self.assertNotIn("no uniquely-resolved registered adapter class named",
+                         ambiguous.reason)
 
 
 class RecordCliTest(unittest.TestCase):

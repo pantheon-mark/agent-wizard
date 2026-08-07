@@ -368,7 +368,7 @@ class BaseDeclaredDescriptorsIdentityJoinSafetyTest(unittest.TestCase):
     by forcing accepted=True on a copy for the probe.
 
     The write gate selects a covering descriptor entry by the identity of the capability that
-    is RUNNING — `_covering_entry(descriptor_set, capability_id, risk_class)`. The operation's
+    is RUNNING — `_covering_entry(descriptor_set, capability_id, risk_class).entry`. The operation's
     surface is not read by that lookup at all, so the question this class must ask is whether a
     real capability's declared IDENTITY can select a base entry, not whether a surface can. The
     invariant is a property of the reserved prefix, and the second test below is what proves it
@@ -384,7 +384,7 @@ class BaseDeclaredDescriptorsIdentityJoinSafetyTest(unittest.TestCase):
             for capability_id in self.REAL_CAPABILITY_IDS:
                 covering = _covering_entry([forced], capability_id, base_entry["risk_class"])
                 self.assertIsNone(
-                    covering,
+                    covering.entry,
                     f"base entry {base_entry['id']!r} must never cover real capability "
                     f"{capability_id!r}")
 
@@ -397,7 +397,8 @@ class BaseDeclaredDescriptorsIdentityJoinSafetyTest(unittest.TestCase):
         for base_entry in cdr.base_declared_descriptors():
             forced = dict(base_entry, accepted=True)
             self.assertIsNotNone(
-                _covering_entry([forced], base_entry["id"], base_entry["risk_class"]),
+                _covering_entry([forced], base_entry["id"],
+                                base_entry["risk_class"]).entry,
                 "a base entry's own reserved id must select it — otherwise the non-matches "
                 "above prove nothing")
             self.assertTrue(base_entry["id"].startswith(cdr.BASE_DESCRIPTOR_ID_PREFIX))

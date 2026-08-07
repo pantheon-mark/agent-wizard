@@ -658,11 +658,61 @@ class RecordTrialDeclarationTest(unittest.TestCase):
 
     # -- selection: join on the declared id, refuse on zero and on ambiguity -------------
 
+    #: The three refusals below, and the phrase that belongs to ONE of them only.
+    #:
+    #: Why this shape. All three used to be pinned by `assertIn("Repair:", …)` alone.
+    #: Measured over this module's own refusal population with `ast`: 25 distinct refusal
+    #: texts, 4 of which contain "Repair:" — so the assertion established "one of four
+    #: refusals fired", never which. The question to ask of an assertion is how many of
+    #: the outcomes it could have received would satisfy it; for that anchor the answer
+    #: was four, and three of those four are the very branches these tests separate.
+    #:
+    #: Each phrase is asserted present in its own branch AND absent from the other two,
+    #: so a swap of two branch conditions fails in two directions rather than none.
+    _DIAGNOSIS = {
+        "unknown_id": "no descriptor entry has id",
+        "ambiguous": "the set cannot say which one",
+        "foreign_value": "is not a value this command writes",
+    }
+
+    def _pin_diagnosis(self, reason, expected):
+        self.assertIn("Repair:", reason)
+        self.assertIn(self._DIAGNOSIS[expected], reason,
+                      f"this branch must give the {expected!r} diagnosis")
+        for other, phrase in self._DIAGNOSIS.items():
+            if other != expected:
+                self.assertNotIn(
+                    phrase, reason,
+                    f"the {expected!r} branch must not give the {other!r} diagnosis")
+
+    def test_the_three_diagnoses_share_no_anchor(self):
+        """The anchors above are only worth their cost if they are disjoint over the
+        three outcomes. Measured here rather than assumed."""
+        reasons = {}
+        before = self.p.set_bytes()
+        reasons["unknown_id"] = self._record("not_a_capability").reason
+        entries = self.p.entries()
+        entries.append(dict(self._entry()))
+        self.p.set_path.write_text(
+            json.dumps(entries, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        reasons["ambiguous"] = self._record().reason
+        entries = [e for e in self.p.entries() if e["id"] != "inbox_management"]
+        foreign = dict(self._entry())
+        foreign[write_gate.TRIAL_DECLARATION_KEY] = "bounded_sample"
+        entries.append(foreign)
+        self.p.set_path.write_text(
+            json.dumps(entries, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        reasons["foreign_value"] = self._record().reason
+        self.assertEqual(len(set(reasons.values())), 3, reasons)
+        for name, reason in reasons.items():
+            self._pin_diagnosis(reason, name)
+        del before
+
     def test_an_unknown_id_refuses_and_names_a_repair(self):
         before = self.p.set_bytes()
         res = self._record("not_a_capability")
         self.assertFalse(res.registered)
-        self.assertIn("Repair:", res.reason)
+        self._pin_diagnosis(res.reason, "unknown_id")
         self.assertEqual(self.p.set_bytes(), before)
 
     def test_a_surface_is_not_an_id(self):
@@ -680,7 +730,7 @@ class RecordTrialDeclarationTest(unittest.TestCase):
         before = self.p.set_bytes()
         res = self._record()
         self.assertFalse(res.registered)
-        self.assertIn("Repair:", res.reason)
+        self._pin_diagnosis(res.reason, "ambiguous")
         self.assertEqual(self.p.set_bytes(), before)
 
     def test_a_builtin_placeholder_is_never_declarable_for_a_trial(self):
@@ -727,7 +777,7 @@ class RecordTrialDeclarationTest(unittest.TestCase):
         before = self.p.set_bytes()
         res = self._record()
         self.assertFalse(res.registered)
-        self.assertIn("Repair:", res.reason)
+        self._pin_diagnosis(res.reason, "foreign_value")
         self.assertEqual(self.p.set_bytes(), before)
         self.assertEqual(self._entry()[write_gate.TRIAL_DECLARATION_KEY], "bounded_sample")
 

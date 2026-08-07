@@ -555,8 +555,53 @@ class GateDecision:
 _PERMIT = GateDecision(permitted=True)
 
 
-def _refuse(reason: str, **extra: Any) -> GateDecision:
-    detail: Dict[str, Any] = {"reason": reason, "gate": "write_gate_v1"}
+# ---------------------------------------------------------------------------
+# WHICH CONDITION REFUSED, as a typed value rather than a sentence
+#
+# Every refusal this gate emits carries `detail[REFUSAL_CONDITION_KEY]`: a stable token
+# naming the ONE condition that produced it. It exists because `detail["gate"]` is a
+# single hardcoded literal shared by every refusal here, so it has cardinality 1 over the
+# whole refusal population and tells two refusals apart no better than prose does.
+#
+# WHO READS IT. A caller that has to act differently on different refusals — and a test
+# that means to pin ONE of them — reads this key instead of matching a substring of the
+# reason. That is the difference between an assertion satisfied by one outcome and one
+# satisfied by most of them, and it is why the tokens below are one-per-site rather than
+# one-per-family: a token that covered several sites would reintroduce exactly the
+# cardinality problem it exists to remove.
+#
+# WHAT IT IS NOT. It is not an authorization input and nothing branches on it to decide
+# whether a write may proceed — it is emitted only on a decision already made. The
+# enforcement ceiling is unchanged: build-time plus operator-as-approver, never a runtime
+# sandbox.
+REFUSAL_CONDITION_KEY = "condition"
+
+CONDITION_PAUSED_MARKER_UNREADABLE = "paused_marker_unreadable"
+CONDITION_OP_KIND_PAUSED = "op_kind_paused"
+CONDITION_TARGET_ABSENT = "target_absent"
+CONDITION_TARGET_UNRECOGNIZED = "target_unrecognized"
+CONDITION_COPY_TARGET_ON_LIVE_SURFACE = "copy_target_on_live_surface"
+CONDITION_CAPABILITY_IDENTITY_ABSENT = "capability_identity_absent"
+CONDITION_CAPABILITY_NOT_IN_DESCRIPTOR_SET = "capability_not_in_descriptor_set"
+CONDITION_DESCRIPTOR_RISK_CLASS_MISMATCH = "descriptor_risk_class_mismatch"
+CONDITION_DESCRIPTOR_AMBIGUOUS = "descriptor_ambiguous"
+CONDITION_CAPABILITY_NOT_ACCEPTED = "capability_not_accepted"
+CONDITION_TEST_TARGET_NOT_DECLARED = "test_target_not_declared"
+CONDITION_BOUND_SURFACE_ABSENT = "bound_surface_absent"
+CONDITION_BOUND_SURFACE_MISMATCH = "bound_surface_mismatch"
+CONDITION_RECOVERY_PROFILE_ABSENT = "recovery_profile_absent"
+CONDITION_BLAST_RADIUS_CAP_UNKNOWN = "blast_radius_cap_unknown"
+CONDITION_LEDGER_ABSENT = "ledger_absent"
+CONDITION_LEDGER_LOCK_UNAVAILABLE = "ledger_lock_unavailable"
+CONDITION_BLAST_RADIUS_CAP_REACHED = "blast_radius_cap_reached"
+
+
+def _refuse(reason: str, *, condition: str, **extra: Any) -> GateDecision:
+    """Build the refusal. `condition` is KEYWORD-REQUIRED on purpose: a refusal added
+    without one would be a refusal no caller and no test can identify, and making it
+    optional is how that happens quietly. There is no default."""
+    detail: Dict[str, Any] = {"reason": reason, "gate": "write_gate_v1",
+                              REFUSAL_CONDITION_KEY: condition}
     detail.update(extra)
     return GateDecision(permitted=False, refusal=Result(status="refused", detail=detail))
 
@@ -650,50 +695,165 @@ def _matching_entries(descriptor_set: Sequence[Dict[str, Any]], capability_id: O
 
     An absent, blank or non-string identity matches NOTHING: there is no fallback arm and
     no derivation from the operation. Callers refuse on the empty result."""
+    return [e for e in _entries_claiming_identity(descriptor_set, capability_id)
+            if e.get("risk_class") == risk_class]
+
+
+def _entries_claiming_identity(descriptor_set: Sequence[Dict[str, Any]],
+                               capability_id: Optional[str]) -> List[Dict[str, Any]]:
+    """The IDENTITY leg of the join above, on its own and spelled exactly once.
+
+    It is a leg, never a selection: nothing authorizes on this list, and the only caller
+    that reads it without the risk_class leg is the DIAGNOSIS in
+    `_select_capability_entry`, which uses it to say which risk classes an id is recorded
+    at. It is factored out precisely so the id comparison keeps living in one function --
+    a second spelling of an authorization join's own comparison is the defect shape this
+    package pays for most often, and writing the diagnosis inline would have created one.
+
+    An absent, blank or non-string identity claims NOTHING."""
     if not _is_capability_identity(capability_id):
         return []
-    matches: List[Dict[str, Any]] = []
-    for e in descriptor_set or ():
-        if not isinstance(e, dict):
-            continue
-        if e.get("id") != capability_id:
-            continue
-        if e.get("risk_class") != risk_class:
-            continue
-        matches.append(e)
-    return matches
+    return [e for e in descriptor_set or ()
+            if isinstance(e, dict) and e.get("id") == capability_id]
+
+
+@dataclass(frozen=True)
+class _EntrySelection:
+    """A descriptor lookup's answer: the entry, or WHICH condition refused it.
+
+    The lookups below used to return `Optional[dict]`, so four different situations — no
+    descriptor for this capability at all, one recorded at a different risk class, two
+    claiming the same identity, and one that matched but declares something else — all
+    arrived at the caller as the same `None` and were rendered as one sentence. An
+    operator who made the single change that sentence named re-ran and read the same
+    sentence back, with nothing in it to say the change had had any effect. This carries
+    the answer instead of discarding it, so the caller re-derives no predicate of its own.
+
+    entry:     the selected entry, or None. `entry is None` is the refuse condition and it
+               is decided in exactly the same place, on exactly the same rule, as before.
+    condition: the token naming which condition refused (None when `entry` is set).
+    diagnosis: the operator-facing sentence saying what was found INSTEAD.
+    repair:    the operator-facing sentence saying what to do about it — and it must be a
+               step that, performed as written, actually clears this refusal.
+    facts:     typed values for the refusal's `detail`, so a caller reads them rather than
+               parsing them back out of the prose.
+    """
+    entry: Optional[Dict[str, Any]] = None
+    condition: Optional[str] = None
+    diagnosis: str = ""
+    repair: str = ""
+    facts: Optional[Dict[str, Any]] = None
+
+    def detail_facts(self) -> Dict[str, Any]:
+        return dict(self.facts or {})
 
 
 def _select_capability_entry(descriptor_set: Sequence[Dict[str, Any]],
                              capability_id: Optional[str],
-                             risk_class: str) -> Optional[Dict[str, Any]]:
-    """The ONE descriptor entry a capability is authorized against, or None.
+                             risk_class: str) -> _EntrySelection:
+    """The ONE descriptor entry a capability is authorized against, or which condition
+    stopped one being selected.
 
     Zero matches select nothing. TWO OR MORE select nothing — never a first-wins pick: if
     two entries claim one identity at one risk class the descriptor set cannot say which is
     authoritative, so nothing is selected and the caller refuses. Silence refuses; it never
-    resolves to whichever entry happens to be listed first."""
+    resolves to whichever entry happens to be listed first.
+
+    The SELECTION RULE is unchanged and still lives only in `_matching_entries`: exactly
+    one match selects, anything else does not. What is new is that the not-selected cases
+    say which one they are. Zero matches is split in two — the id appears nowhere in the
+    descriptor set, versus it appears but only at other risk classes — because those two
+    have different repairs and telling an operator the wrong one strands them."""
     matches = _matching_entries(descriptor_set, capability_id, risk_class)
-    return matches[0] if len(matches) == 1 else None
+    if len(matches) == 1:
+        return _EntrySelection(entry=matches[0])
+    if len(matches) > 1:
+        return _EntrySelection(
+            condition=CONDITION_DESCRIPTOR_AMBIGUOUS,
+            diagnosis=(
+                f"{len(matches)} descriptor entries claim the id {capability_id!r} at "
+                f"risk_class {risk_class!r}, so the descriptor set cannot say which one "
+                "authorizes this write, and nothing is selected rather than the first "
+                "one being picked."),
+            repair=(
+                "Repair: remove entries from the descriptor set until exactly one carries "
+                f"this id at risk_class {risk_class!r}."),
+            facts={"matching_entry_count": len(matches),
+                   "capability_id": capability_id})
+    # Zero matched on the id+risk_class pair. Look at the id leg ALONE to tell the two
+    # zero-match situations apart. This is a DIAGNOSIS, never a second selection rule:
+    # nothing below can select an entry, and the id-only list is used only to say what
+    # risk classes this id is recorded at.
+    if not _is_capability_identity(capability_id):
+        # The identity itself was absent/blank/non-string. The gate refuses on that before
+        # any lookup runs, so this arm is only reachable by a direct caller of the lookup.
+        return _EntrySelection(
+            condition=CONDITION_CAPABILITY_IDENTITY_ABSENT,
+            diagnosis=("no capability identity was supplied, so no descriptor entry can "
+                       "be selected."),
+            repair=("Repair: the trusted caller must pass the running capability's "
+                    "identity; it is never derived from the operation."))
+    by_id = _entries_claiming_identity(descriptor_set, capability_id)
+    if not by_id:
+        return _EntrySelection(
+            condition=CONDITION_CAPABILITY_NOT_IN_DESCRIPTOR_SET,
+            diagnosis=(
+                f"no capability descriptor in this project carries the id "
+                f"{capability_id!r} at all, so there is nothing recording what this "
+                "capability is allowed to do."),
+            repair=(
+                "Repair: this capability has to be registered before it can write "
+                "anything. Registration lands its descriptor through the capability-"
+                "registration step, which is the only thing that writes that file — it "
+                "is never hand-edited."),
+            facts={"capability_id": capability_id})
+    recorded = sorted({str(e.get("risk_class")) for e in by_id})
+    return _EntrySelection(
+        condition=CONDITION_DESCRIPTOR_RISK_CLASS_MISMATCH,
+        diagnosis=(
+            f"this project's descriptor for {capability_id!r} is recorded at risk_class "
+            f"{', '.join(repr(r) for r in recorded)}, and this operation is classified "
+            f"{risk_class!r}. A descriptor authorizes only the risk class it was recorded "
+            "at; one recorded at a different level does not carry over."),
+        repair=(
+            f"Repair: either re-declare this capability at {risk_class!r} — the class the "
+            "operation's own contract gives it — or, if the recorded class is the right "
+            "one, correct that contract. The two have to name the same class."),
+        facts={"capability_id": capability_id,
+               "required_risk_class": risk_class,
+               "recorded_risk_classes": recorded})
 
 
 def _covering_entry(descriptor_set: Sequence[Dict[str, Any]], capability_id: Optional[str],
-                    risk_class: str) -> Optional[Dict[str, Any]]:
-    """Return the accepted descriptor entry that COVERS this capability, or None.
+                    risk_class: str) -> _EntrySelection:
+    """Return the accepted descriptor entry that COVERS this capability, or which
+    condition stopped one being selected.
 
     Covering requires all of: the shared identity+risk_class join selects exactly one entry
     (`_select_capability_entry`); and that entry's `accepted` is exactly True (an entry that
     is merely declared does not cover a live write). Anything short of a full match => not
-    covered => refuse live.
+    covered => refuse live. The rule is unchanged; only the not-covered answer now says
+    WHICH of the four conditions produced it.
 
     Takes the capability identity, never the Operation: this lookup answers a question about
     a CAPABILITY, and the operation carries no capability identity of its own."""
-    entry = _select_capability_entry(descriptor_set, capability_id, risk_class)
-    if entry is None:
-        return None
-    if entry.get("accepted") is not True:
-        return None
-    return entry
+    selection = _select_capability_entry(descriptor_set, capability_id, risk_class)
+    if selection.entry is None:
+        return selection
+    if selection.entry.get("accepted") is not True:
+        return _EntrySelection(
+            condition=CONDITION_CAPABILITY_NOT_ACCEPTED,
+            diagnosis=(
+                f"this project's descriptor for {capability_id!r} at risk_class "
+                f"{risk_class!r} is DECLARED but has not been accepted, and only an "
+                "accepted phase authorizes a live write."),
+            repair=(
+                "Repair: keep running against the declared test target until a covering "
+                "phase is accepted through the acceptance ceremony. An accepted phase "
+                "authorizes only the declared bounded-test actions, never blanket live "
+                "mutation."),
+            facts={"capability_id": capability_id})
+    return selection
 
 
 def _declared_entry(descriptor_set: Sequence[Dict[str, Any]], capability_id: Optional[str],
@@ -724,15 +884,51 @@ def _declared_entry(descriptor_set: Sequence[Dict[str, Any]], capability_id: Opt
 
       ABSENCE REFUSES on both legs. A descriptor written before the trial declaration existed
       carries neither key, matches on `declared_test_target` alone exactly as it always did,
-      and CANNOT thereby acquire a trial intent it never declared."""
-    entry = _select_capability_entry(descriptor_set, capability_id, risk_class)
-    if entry is None:
-        return None
+      and CANNOT thereby acquire a trial intent it never declared.
+
+    Returns an `_EntrySelection`: the entry, or which of the four conditions refused it.
+    The declaration leg is the one this task exists for — an operator told only that the
+    capability "is not declared for this target" cannot tell whether the entry is missing,
+    recorded at another risk class, duplicated, or simply declaring something else, and the
+    repair is different in every case."""
+    selection = _select_capability_entry(descriptor_set, capability_id, risk_class)
+    if selection.entry is None:
+        return selection
+    entry = selection.entry
     if entry.get("declared_test_target") == target:
-        return entry
+        return selection
     if target == TRIAL_TARGET and entry.get(TRIAL_DECLARATION_KEY) == TRIAL_TARGET:
-        return entry
-    return None
+        return selection
+    declared = entry.get("declared_test_target")
+    if isinstance(declared, str) and declared:
+        found = f"declares its test target as {declared!r}"
+    else:
+        found = "declares no test target at all"
+    return _EntrySelection(
+        condition=CONDITION_TEST_TARGET_NOT_DECLARED,
+        diagnosis=(
+            f"this project's descriptor for {capability_id!r} at risk_class "
+            f"{risk_class!r} {found}, and this operation asks for {target!r}. A "
+            "live-bounded write runs only against a target the capability itself "
+            "declares."),
+        repair=(
+            f"Repair: declare {target!r} for this capability, or run it against the "
+            "target it already declares."),
+        facts={"capability_id": capability_id,
+               "declared_test_target": declared,
+               "requested_test_target": target})
+
+
+def _recorder_can_repair(condition: Optional[str]) -> bool:
+    """True when the trial-declaration recorder would actually clear this condition.
+
+    The recorder joins on the descriptor entry's `id` alone, so it can add a declaration
+    to any entry that exists — whatever risk class it is recorded at, and however many
+    there are. It has nothing to add to when NO entry carries the id, and refuses. Naming
+    a command that will turn the operator away is a worse dead end than the one this whole
+    change exists to close, so the sentence is withheld in exactly that case and rendered
+    in every other."""
+    return condition != CONDITION_CAPABILITY_NOT_IN_DESCRIPTOR_SET
 
 
 def _effective_cap(contract: Optional[OperationContract],
@@ -855,6 +1051,7 @@ def _enforce_live_funnel(op: Operation, risk_class: str, contract: Optional[Oper
             "caller must pass the running capability's own declared surface; it is "
             "never taken from the operation, because the code that builds an operation "
             "would then be checking its own answer.",
+            condition=CONDITION_BOUND_SURFACE_ABSENT,
             op_kind=op.op_kind, risk_class=risk_class)
     if op.surface != bound_surface:
         return _refuse(
@@ -865,6 +1062,7 @@ def _enforce_live_funnel(op: Operation, risk_class: str, contract: Optional[Oper
             "reached. Fix step: this capability needs to be rebuilt so that what it "
             "proposes names the outside system it declares — or, if it genuinely works "
             "on that other system, so that it declares that one. Nothing was changed.",
+            condition=CONDITION_BOUND_SURFACE_MISMATCH,
             op_kind=op.op_kind, risk_class=risk_class, surface=op.surface,
             bound_surface=bound_surface)
 
@@ -878,6 +1076,7 @@ def _enforce_live_funnel(op: Operation, risk_class: str, contract: Optional[Oper
                 "live standing_automation refused: the non-graduating recovery floor is not "
                 "satisfied — the entry declares no recovery_profile_ref (a backup/recover "
                 "path). Maturity graduates supervision, never this safety net.",
+                condition=CONDITION_RECOVERY_PROFILE_ABSENT,
                 op_kind=op.op_kind, risk_class=risk_class)
 
     # Blast-radius cap — deterministic, outside the LLM. MANDATORY for every
@@ -889,12 +1088,14 @@ def _enforce_live_funnel(op: Operation, risk_class: str, contract: Optional[Oper
             "live gated op refused: no blast-radius cap could be determined (neither a "
             "contract default nor a per-capability descriptor cap). An unbounded gated live "
             "write is never permitted.",
+            condition=CONDITION_BLAST_RADIUS_CAP_UNKNOWN,
             op_kind=op.op_kind, risk_class=risk_class)
     if cap_ledger is None:
         return _refuse(
             "live gated op refused: no invocation ledger supplied, so the blast-radius cap "
             f"({effective_cap}) cannot be enforced. Refusing rather than running an untracked "
             "gated action.",
+            condition=CONDITION_LEDGER_ABSENT,
             op_kind=op.op_kind, risk_class=risk_class, blast_radius_cap=effective_cap)
     key = _ledger_key(op)
     # I-1: the cap CHECK and the consume are ONE atomic reserve-under-cap — never
@@ -910,6 +1111,7 @@ def _enforce_live_funnel(op: Operation, risk_class: str, contract: Optional[Oper
                 "unavailable on this platform, so an atomic reserve-under-cap cannot be "
                 "guaranteed. Refusing rather than risking a double-spend of the cap "
                 f"({effective_cap}) through an unlocked consume.",
+                condition=CONDITION_LEDGER_LOCK_UNAVAILABLE,
                 op_kind=op.op_kind, risk_class=risk_class, blast_radius_cap=effective_cap)
         consumed = outcome.consumed_before
         return _refuse(
@@ -918,6 +1120,7 @@ def _enforce_live_funnel(op: Operation, risk_class: str, contract: Optional[Oper
             f"invocations: {consumed} unit(s) already consumed in this window, this operation "
             f"plans {n_units} more, which would bring the total to {consumed + n_units}, "
             f"exceeding the cap of {effective_cap}.",
+            condition=CONDITION_BLAST_RADIUS_CAP_REACHED,
             op_kind=op.op_kind, risk_class=risk_class, blast_radius_cap=effective_cap,
             n_units=n_units, units_consumed_before=consumed)
     units_consumed_after = outcome.consumed_before + n_units
@@ -1057,12 +1260,14 @@ def evaluate_write_gate(op: Operation, *, target: Optional[str] = None,
             "(unreadable, malformed JSON, or the wrong shape) — the true set of paused op_kinds "
             "cannot be computed, so this write is refused rather than risk missing an active "
             "pause",
+            condition=CONDITION_PAUSED_MARKER_UNREADABLE,
             op_kind=op.op_kind)
     if op.op_kind in paused_op_kinds:
         return _refuse(
             f"gated operation refused: op_kind {op.op_kind!r} is paused pending migration "
             "(run the rebuild-paused-capability flow to repair and re-accept it before it "
             "runs live again)",
+            condition=CONDITION_OP_KIND_PAUSED,
             op_kind=op.op_kind, paused=True)
 
     # (3) Is this op gated at all?  Unknown/uncovered writer (no contract) is gated;
@@ -1082,6 +1287,7 @@ def evaluate_write_gate(op: Operation, *, target: Optional[str] = None,
             "gated operation refused: no target signal — a high-risk op must declare its "
             "target (a declared test target, or an affirmative live target); it never "
             "defaults to live",
+            condition=CONDITION_TARGET_ABSENT,
             op_kind=op.op_kind, risk_class=risk_class)
 
     if resolved in ISOLATED_TEST_TARGETS:
@@ -1098,6 +1304,7 @@ def evaluate_write_gate(op: Operation, *, target: Optional[str] = None,
                     "test-target claim on a live surface is never honored (the write would hit "
                     "the live record). Route the operation to a copy/bounded test surface, or "
                     "declare the affirmative live target and satisfy the accepted-phase gate.",
+                    condition=CONDITION_COPY_TARGET_ON_LIVE_SURFACE,
                     op_kind=op.op_kind, risk_class=risk_class, surface=op.surface)
             # Copy against a recognized test/copy surface — always allowed, acceptance-
             # independent, no live blast radius, so no cap and no ledger required.
@@ -1126,6 +1333,7 @@ def evaluate_write_gate(op: Operation, *, target: Optional[str] = None,
                 "caller-supplied string that several capabilities may legitimately share. "
                 "Repair: the trusted caller must pass the running capability's identity; it "
                 "is never derived from the operation.",
+                condition=CONDITION_CAPABILITY_IDENTITY_ABSENT,
                 op_kind=op.op_kind, risk_class=risk_class)
 
     if resolved in LIVE_BOUNDED_TEST_TARGETS:
@@ -1136,9 +1344,9 @@ def evaluate_write_gate(op: Operation, *, target: Optional[str] = None,
         # declared_test_target exactly matches `resolved` suffices (accepted not required).
         ds = load_descriptor_set() if descriptor_set is None else descriptor_set
         declared = _declared_entry(ds, capability_id, risk_class, resolved)
-        if declared is None:
-            repair = ""
-            if resolved == TRIAL_TARGET:
+        if declared.entry is None:
+            trial_repair = ""
+            if resolved == TRIAL_TARGET and _recorder_can_repair(declared.condition):
                 # A refusal that names no repair is a state the operator cannot leave. The
                 # trial declaration is ADDITIVE, so the repair never asks anyone to give up
                 # the test target they already chose. It runs only on the operator's own
@@ -1149,8 +1357,12 @@ def evaluate_write_gate(op: Operation, *, target: Optional[str] = None,
                 # this module's own text into a declaration as if an operator had written it.
                 # The command's own usage text is where a blank belongs, next to the parser
                 # that refuses it.
-                repair = (
-                    " Repair: a capability may declare that it may be trialled IN ADDITION to "
+                # "And to declare the trial itself:" rather than a second "Repair:" --
+                # the condition's own repair is already labelled that, and two clauses
+                # under one label read as alternatives when they are in fact both needed.
+                trial_repair = (
+                    " And to declare the trial itself: a capability may declare that it "
+                    "may be trialled IN ADDITION to "
                     "the test target it already declares — the existing declaration is kept, "
                     "not replaced. Record that declaration by running "
                     "'python3 agents/lib/external_write/capability_registration.py "
@@ -1160,27 +1372,30 @@ def evaluate_write_gate(op: Operation, *, target: Optional[str] = None,
                 f"gated operation refused: capability not DECLARED for test target {resolved!r} "
                 "— a LIVE_BOUNDED write requires a descriptor entry whose declared_test_target "
                 f"exactly matches {resolved!r} at risk_class {risk_class!r} (acceptance is NOT "
-                f"required pre-acceptance, but a DECLARATION is).{repair}",
-                op_kind=op.op_kind, risk_class=risk_class)
-        return _enforce_live_funnel(op, risk_class, contract, declared, cap_ledger, clock,
-                                    n_units=n_units, bound_surface=bound_surface)
+                f"required pre-acceptance, but a DECLARATION is). What is on disk instead: "
+                f"{declared.diagnosis} {declared.repair}{trial_repair}",
+                condition=declared.condition,
+                op_kind=op.op_kind, risk_class=risk_class, **declared.detail_facts())
+        return _enforce_live_funnel(op, risk_class, contract, declared.entry, cap_ledger,
+                                    clock, n_units=n_units, bound_surface=bound_surface)
 
     if resolved != LIVE_TARGET:
         return _refuse(
             f"gated operation refused: unrecognized target {resolved!r}; must be {LIVE_TARGET!r} "
             f"or a declared test target ({sorted(TEST_TARGETS)})",
+            condition=CONDITION_TARGET_UNRECOGNIZED,
             op_kind=op.op_kind)
 
     # resolved == LIVE_TARGET — require a covering ACCEPTED descriptor phase.
     ds = load_descriptor_set() if descriptor_set is None else descriptor_set
     covering = _covering_entry(ds, capability_id, risk_class)
-    if covering is None:
+    if covering.entry is None:
         return _refuse(
             "live target refused: no covering ACCEPTED descriptor phase for this capability at "
-            f"risk_class {risk_class!r} — run against the declared test target until a covering "
-            "phase is accepted; an accepted phase authorizes only the declared bounded-test "
-            "actions, never blanket live mutation",
-            op_kind=op.op_kind, risk_class=risk_class)
+            f"risk_class {risk_class!r}. What is on disk instead: {covering.diagnosis} "
+            f"{covering.repair}",
+            condition=covering.condition,
+            op_kind=op.op_kind, risk_class=risk_class, **covering.detail_facts())
 
-    return _enforce_live_funnel(op, risk_class, contract, covering, cap_ledger, clock,
+    return _enforce_live_funnel(op, risk_class, contract, covering.entry, cap_ledger, clock,
                                 n_units=n_units, bound_surface=bound_surface)

@@ -1461,6 +1461,42 @@ def _identity_refusal(reason: str, binding: str, **extra: Any) -> Result:
     return Result(status="refused", detail=detail)
 
 
+def _with_surface_diagnosis(result: Any, carried: Optional[str]) -> Any:
+    """Attach the reason the running capability's declared surface could not be read to
+    the ONE refusal that absence causes, and to nothing else.
+
+    WHY IT IS SAFE, and it is safe by construction rather than by care. It reads a Result
+    that is ALREADY ``status="refused"`` and returns a Result that is ``status="refused"``.
+    It can neither create a refusal nor clear one, so no operation's permit/refuse outcome
+    can differ by its presence -- only the sentence the operator reads.
+
+    HOW IT FINDS THE RIGHT ONE. On the gate's own typed condition
+    (``write_gate.CONDITION_BOUND_SURFACE_ABSENT``), never by matching a substring of the
+    refusal's prose and never by re-deriving the gate's predicate here. The gate decides;
+    this reads the decision. A second copy of that predicate is the defect shape this
+    package pays for most often.
+
+    The carried sentence REPLACES the gate's generic one rather than being appended to it:
+    the generic one's Fix step is addressed to the trusted caller, and an operator handed
+    two Fix steps, one of which they cannot perform, has been given a choice they should
+    never have been asked to make. The gate's own text is unchanged for every caller that
+    resolves its own surface -- it is this run path that knows better, because it is this
+    run path that tried and failed to resolve it."""
+    if carried is None or result is None:
+        return result
+    detail = getattr(result, "detail", None)
+    if getattr(result, "status", None) != "refused" or not isinstance(detail, dict):
+        return result
+    from external_write.write_gate import (
+        CONDITION_BOUND_SURFACE_ABSENT, REFUSAL_CONDITION_KEY)
+    if detail.get(REFUSAL_CONDITION_KEY) != CONDITION_BOUND_SURFACE_ABSENT:
+        return result
+    enriched = dict(detail)
+    enriched["reason"] = f"run refused: {carried}"
+    enriched["capability_surface_unavailable"] = carried
+    return Result(status="refused", detail=enriched)
+
+
 def _refuse_unbound_operation(envelope: RunEnvelope, op: Any,
                               project_root: Any) -> Optional[Result]:
     """Bind the approval record's own identity to the operation about to run, or
@@ -1752,12 +1788,31 @@ def run_enveloped_operation(
     # never reach that funnel (an ungated op_kind, a preview) and refusing those for
     # want of a value they never consult would deny writes that nothing about this
     # check makes unsafe.
+    #
+    # WHEN IT CANNOT BE RESOLVED, THE REASON IS KEPT rather than discarded. The two
+    # sentences `declared_capability_surface` raises name a repair an operator can act on
+    # -- "there is no capability called X in this project", and "X does not say which
+    # outside system it writes to ... it needs to be rebuilt so that it declares [it]".
+    # Throwing them away left the operator reading the gate's own generic sentence, whose
+    # Fix step is addressed to the trusted CALLER -- i.e. to code the operator cannot
+    # write. The message is carried verbatim, exactly as the identity binding above
+    # carries the declares-nothing sentence, and attached below to the one refusal this
+    # absence causes.
+    #
+    # The import is hoisted OUT of the try for the same reason it is in the identity
+    # binding: a kernel module that will not import is not "this capability declares no
+    # surface", and an unexpected exception PROPAGATES rather than being turned into a
+    # missing value. Only the module's own declared refusal type is caught, by name.
+    from external_write.capability_runner import (
+        CapabilityRunnerError, declared_capability_surface)
+
     bound_surface: Optional[str] = None
+    surface_unavailable_reason: Optional[str] = None
     try:
-        from external_write.capability_runner import declared_capability_surface
         bound_surface = declared_capability_surface(project_root, envelope.capability_id)
-    except Exception:
+    except CapabilityRunnerError as exc:
         bound_surface = None
+        surface_unavailable_reason = str(exc)
 
     # I-3: enforce the aggregate Knob B ceiling BEFORE applying. Size the
     # reservation by the same planned unit ids run_operation will use.
@@ -1772,7 +1827,7 @@ def run_enveloped_operation(
             op, receipt, client, target=target, descriptor_set=descriptor_set,
             cap_ledger=ledger, clock=clock, read_only_client=read_only_client,
             capability_id=envelope.capability_id, bound_surface=bound_surface)
-        return envelope, result
+        return envelope, _with_surface_diagnosis(result, surface_unavailable_reason)
 
     # APPLY-BY-ID (Task 5, design §4 — the core F-40 fix): the planned effect
     # units this op will apply must be addressed by their STABLE unit_id, and
@@ -1850,7 +1905,7 @@ def run_enveloped_operation(
     # refusal is the SAFE direction for a blast-radius cap — same convention the
     # write gate uses for its per-op ledger.)
     if result.status != "written":
-        return envelope, result
+        return envelope, _with_surface_diagnosis(result, surface_unavailable_reason)
 
     tranche = _tranche_from_result(result)
     updated = append_tranche(envelope, tranche, envelope_dir=envelope_dir)

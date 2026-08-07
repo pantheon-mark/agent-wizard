@@ -967,6 +967,56 @@ class ClauseCNamesAPerformableRepairTests(_Base):
         self.assertNotIn(Path(rec.__file__).name, no_adapter[0].reason)
         self.assertIn("register an adapter", no_adapter[0].reason)
 
+    def test_the_repair_is_withheld_when_undo_one_is_not_callable(self):
+        """The second of the two shapes the comment above names, and it was NOT covered:
+        the control only ever passed `dispatch is None`, which is the case its author had
+        in mind. A fixture written against the case you already hold cannot falsify it.
+
+        Measured shape. `_check_absolute_state_restore` APPENDS the not-callable refusal
+        and continues, so a dispatch whose `undo_one` is a plain class attribute AND whose
+        declaration is absent yields a composite of TWO refusals -- and the second one used
+        to carry the recorder sentence. Running the recorder in that state records True,
+        because it treats any `undo_one` binding as present: the operator is sent to the
+        wrong repair and their own words land on a declaration about an adapter whose undo
+        is broken. Nothing is authorized either way -- the callability clause still refuses
+        -- but a True safety declaration on a mis-routed operator is close enough to the
+        thing this family forbids to be worth closing."""
+        op = "fixture.repair.not_callable"
+
+        class _NonCallableAndSilent(InboxShapedAdapter):
+            undo_one = True  # not a method, and nothing declares the restore
+
+        rec = self._recorder()
+        adapter = self.register(op, _NonCallableAndSilent())
+        self.assertIs(get_dispatch(op).undo_one, True, "precondition")
+        refusals = te._check_absolute_state_restore(op, get_dispatch(op))
+        # Both refusals are still produced, in the same order, and neither is weakened:
+        # this changes which sentence is attached, never what is refused. (The second is
+        # the superseded diagnosis here, because the shaped base declares the restore and
+        # this subclass overrides undo_one below it -- which is the exact composite the
+        # finding was measured on against a real dispatch.)
+        self.assertEqual(len(refusals), 2, [r.reason for r in refusals])
+        self.assertIn("does not define undo_one as a callable method", refusals[0].reason)
+        self.assertIn("OVERRIDES undo_one", refusals[1].reason)
+        for r in refusals:
+            self.assertNotIn(Path(rec.__file__).name, r.reason)
+            self.assertNotIn(te.UNDO_DECLARATION_RECORDER_MODULE_FLAG, r.reason)
+        del adapter
+
+    def test_the_repair_is_still_named_when_the_recorder_can_repair(self):
+        """The other direction, and the one a narrowing breaks. Same silent declaration,
+        same missing-declaration refusal -- the ONLY difference is that `undo_one` is a
+        real method -- and the recorder sentence must be there, because in that state
+        running it records an answer about an adapter whose undo step actually runs."""
+        rec = self._recorder()
+        op = "fixture.repair.callable_and_silent"
+        adapter = self.register(op, _SilentAboutIdempotency())
+        self.assertTrue(callable(get_dispatch(op).undo_one), "precondition")
+        refusals = te._check_absolute_state_restore(op, get_dispatch(op))
+        self.assertEqual(len(refusals), 1, [r.reason for r in refusals])
+        self.assertIn(Path(rec.__file__).name, refusals[0].reason)
+        del adapter
+
     def test_the_command_does_not_tell_anyone_what_the_answer_is(self):
         # The judgment is the operator's, made after reading undo_one. A refusal that
         # supplied the answer would destroy the only thing that step establishes.

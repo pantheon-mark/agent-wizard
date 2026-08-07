@@ -41,6 +41,11 @@ sys.path.insert(0, str(_AGENTS_LIB))
 from external_write import contracts as contracts_mod  # noqa: E402
 from external_write import run_envelope  # noqa: E402
 from external_write import write_gate as write_gate_mod  # noqa: E402
+from external_write.write_gate import (  # noqa: E402
+    CONDITION_BOUND_SURFACE_ABSENT,
+    CONDITION_CAPABILITY_NOT_IN_DESCRIPTOR_SET,
+    REFUSAL_CONDITION_KEY,
+)
 from external_write.contracts import OperationContract  # noqa: E402
 from external_write.operations import Operation, EffectUnit, Result  # noqa: E402
 from external_write.adapter_registry import (  # noqa: E402
@@ -735,9 +740,14 @@ class TestTheEnvelopeSuppliesTheIdentityTheGateSelectsOn(unittest.TestCase):
                                            "intended_value": "Complete"}]})
 
     def _entry(self, entry_id):
+        # `blast_radius_cap` 2 is DELIBERATELY divergent from both the contract default
+        # (25) and the aggregate approval ceiling this risk class resolves to (5). A
+        # default that coincides with the correct answer masks the bug -- this cap used
+        # to be 5, equal to that ceiling, and a test meant to prove the descriptor's
+        # override reached the gate passed on the ceiling instead.
         return {"id": entry_id, "name": entry_id, "action_class": "delete",
                 "risk_class": "irreversible_external", "recovery_profile_ref": None,
-                "declared_test_target": "copy", "blast_radius_cap": 5,
+                "declared_test_target": "copy", "blast_radius_cap": 2,
                 "accepted": True}
 
     def _mint(self, d, capability_id):
@@ -809,33 +819,76 @@ class TestTheEnvelopeSuppliesTheIdentityTheGateSelectsOn(unittest.TestCase):
             _updated, result = self._run(d, tampered, [self._entry(self.CAP_ID)])
             self.assertEqual(result.status, "written", result.detail)
 
+    def _three_row_run(self, d, *, entry):
+        """One three-row run through the real path, with the capability module on disk so
+        the run reaches the gate rather than stopping before it.
+
+        Three rows against an aggregate approval ceiling of 5 (the absolute cap for this
+        risk class, and the bound the old version of this test was accidentally
+        measuring) -- so the aggregate check passes and the descriptor's cap of 2 is the
+        only thing left that can refuse."""
+        self._capability_module(d, capability_id=self.CAP_ID, surface=self.SURFACE)
+        env = mint_run_envelope(
+            run_id="run-ident-cap", capability_id=self.CAP_ID, op_kind=self.OP_KIND,
+            contract_hash="ch", implementation_hash="ih",
+            reviewed_set=[{"unit_id": f"row{i}", "prestate_digest": "d",
+                           "intended_mutation": {"value": "Complete"},
+                           "category": "status", "protected_status": False}
+                          for i in range(3)],
+            population_count=50, stratification_summary={},
+            operator_approval_verbatim="yes",
+            consent_sentence_shown="Apply 3 changes.",
+            approved_at="2026-07-19T22:45:48Z", envelope_dir=d).envelope
+        op = Operation(surface=self.SURFACE, op_kind=self.OP_KIND, batch_id="ident-3",
+                       params={"rows": [{"row_id": f"row{i}",
+                                         "intended_value": "Complete"}
+                                        for i in range(3)]})
+        store = {f"row{i}": {"value": "Open"} for i in range(3)}
+        _updated, result = run_enveloped_operation(
+            env, op, _receipt(op), _FieldWriteClient(store),
+            read_only_client=_FieldReadOnlyClient(store),
+            descriptor_set=[entry], envelope_dir=d, ledger_dir=d, project_root=d)
+        return result, store
+
     def test_the_descriptors_tighter_cap_reaches_the_adapter_through_this_path(self):
-        # The entry declares 5 against a contract default of 25. A four-row plan is
-        # under both; a six-row plan is over only the descriptor's — so a refusal here
-        # can only come from the per-capability override having been selected.
+        """The per-capability descriptor cap of 2 is what refuses a three-row plan,
+        against a contract default of 25.
+
+        REWRITTEN, and the old version is why this docstring is long. It asserted
+        `assertIn("5", result.detail["reason"])` and passed -- on the AGGREGATE APPROVAL
+        CEILING, which `run_enveloped_operation` enforces BEFORE the gate this test names
+        and which resolved to 5 for a population of 50. The run never reached the write
+        gate at all: no capability module was on disk and no `project_root` was passed,
+        so the surface could not be resolved either. A one-character anchor matched a
+        coincidence, and the test had established nothing about the descriptor cap since
+        the day it was written.
+
+        Three things fix it, and the first two are structural rather than textual. (1) The
+        plan is sized to pass the aggregate ceiling and cross only the descriptor's cap,
+        so the two bounds can no longer be confused -- and a coincidence between them was
+        the whole defect. (2) The control below differs in exactly one respect -- the
+        entry carries no cap of its own -- and WRITES under the contract's 25, so the
+        descriptor's cap is what flips the outcome. (3) The assertions are on the TYPED
+        `gate`/`condition`/`blast_radius_cap` fields rather than on a digit in prose."""
         with tempfile.TemporaryDirectory() as d:
-            env = mint_run_envelope(
-                run_id="run-ident-cap", capability_id=self.CAP_ID, op_kind=self.OP_KIND,
-                contract_hash="ch", implementation_hash="ih",
-                reviewed_set=[{"unit_id": f"row{i}", "prestate_digest": "d",
-                               "intended_mutation": {"value": "Complete"},
-                               "category": "status", "protected_status": False}
-                              for i in range(6)],
-                population_count=50, stratification_summary={},
-                operator_approval_verbatim="yes",
-                consent_sentence_shown="Apply 6 changes.",
-                approved_at="2026-07-19T22:45:48Z", envelope_dir=d).envelope
-            op = Operation(surface=self.SURFACE, op_kind=self.OP_KIND, batch_id="ident-6",
-                           params={"rows": [{"row_id": f"row{i}",
-                                             "intended_value": "Complete"}
-                                            for i in range(6)]})
-            store = {f"row{i}": {"value": "Open"} for i in range(6)}
-            _updated, result = run_enveloped_operation(
-                env, op, _receipt(op), _FieldWriteClient(store),
-                read_only_client=_FieldReadOnlyClient(store),
-                descriptor_set=[self._entry(self.CAP_ID)], envelope_dir=d, ledger_dir=d)
-            self.assertEqual(result.status, "refused")
-            self.assertIn("5", result.detail["reason"])
+            result, store = self._three_row_run(d, entry=self._entry(self.CAP_ID))
+            self.assertEqual(result.status, "refused", result.detail)
+            self.assertEqual(result.detail["gate"], "write_gate_v1")
+            self.assertEqual(result.detail[REFUSAL_CONDITION_KEY],
+                             write_gate_mod.CONDITION_BLAST_RADIUS_CAP_REACHED)
+            self.assertEqual(result.detail["blast_radius_cap"], 2)
+            self.assertEqual(result.detail["n_units"], 3)
+            self.assertEqual([v["value"] for v in store.values()], ["Open"] * 3)
+
+        # Control: the identical run with the per-capability cap removed. It differs in
+        # exactly one respect and it writes, so the refusal above is produced by the
+        # descriptor's cap and by nothing else in this setup.
+        with tempfile.TemporaryDirectory() as d2:
+            entry = dict(self._entry(self.CAP_ID))
+            entry.pop("blast_radius_cap")
+            control, store2 = self._three_row_run(d2, entry=entry)
+            self.assertEqual(control.status, "written", control.detail)
+            self.assertEqual([v["value"] for v in store2.values()], ["Complete"] * 3)
 
 
 class TestTheRunPathBindsTheLedgerKeyToTheDeclaredSurface(unittest.TestCase):
@@ -904,12 +957,14 @@ class TestTheRunPathBindsTheLedgerKeyToTheDeclaredSurface(unittest.TestCase):
             operator_approval_verbatim="yes", consent_sentence_shown="Apply.",
             approved_at="2026-07-19T22:45:48Z", envelope_dir=d).envelope
 
-    def _run(self, d, cap_id, op):
+    def _run(self, d, cap_id, op, descriptor_set=None):
         store = {"row1": {"value": "Open"}, "row2": {"value": "Open"}}
         return run_enveloped_operation(
             self._mint(d, cap_id), op, _receipt(op), _FieldWriteClient(store),
             read_only_client=_FieldReadOnlyClient(store),
-            descriptor_set=[self._entry(cap_id)], envelope_dir=d, ledger_dir=d,
+            descriptor_set=([self._entry(cap_id)] if descriptor_set is None
+                            else descriptor_set),
+            envelope_dir=d, ledger_dir=d,
             project_root=d)[1], store
 
     # -- ordinary envelope execution ------------------------------------------
@@ -951,27 +1006,110 @@ class TestTheRunPathBindsTheLedgerKeyToTheDeclaredSurface(unittest.TestCase):
             self.assertIn("what_the_module_says", result.detail["reason"])
             self.assertIn("what_the_op_says", result.detail["reason"])
 
+    def _silent_module_project(self, d, cap):
+        """A capability module that exists and declares no SURFACE -- the second of the
+        two ways the run path cannot resolve a bound surface."""
+        caps = Path(d) / "agents" / "capabilities"
+        caps.mkdir(parents=True, exist_ok=True)
+        stem = cap + "_capability"
+        (caps / (stem + ".py")).write_text(
+            'OP_KIND = "{0}"\n'.format(self.OP_KIND), encoding="utf-8")
+        self.addCleanup(sys.modules.pop, stem, None)
+        self.addCleanup(
+            lambda p=str(caps): sys.path.remove(p) if p in sys.path else None)
+
     def test_a_capability_with_no_module_on_disk_refuses_rather_than_guessing(self):
         with tempfile.TemporaryDirectory() as d:
             result, store = self._run(d, "bs_absent_cap", self._op())
             self.assertEqual(result.status, "refused")
-            self.assertIn("nothing said which outside system", result.detail["reason"])
+            self.assertEqual(result.detail[REFUSAL_CONDITION_KEY],
+                             CONDITION_BOUND_SURFACE_ABSENT)
+            # The capability module's OWN sentence, carried rather than discarded: it
+            # names the file this project would have had to contain. The gate's generic
+            # sentence -- whose Fix step is addressed to the trusted caller, i.e. to code
+            # an operator cannot write -- is what this replaced.
+            self.assertIn("no capability called", result.detail["reason"])
+            self.assertIn("bs_absent_cap", result.detail["reason"])
             self.assertEqual(store["row1"]["value"], "Open")
 
     def test_a_module_that_declares_no_surface_refuses(self):
         with tempfile.TemporaryDirectory() as d:
             cap = "bs_silent_cap"
-            caps = Path(d) / "agents" / "capabilities"
-            caps.mkdir(parents=True, exist_ok=True)
-            stem = cap + "_capability"
-            (caps / (stem + ".py")).write_text(
-                'OP_KIND = "{0}"\n'.format(self.OP_KIND), encoding="utf-8")
-            self.addCleanup(sys.modules.pop, stem, None)
-            self.addCleanup(
-                lambda p=str(caps): sys.path.remove(p) if p in sys.path else None)
+            self._silent_module_project(d, cap)
             result, store = self._run(d, cap, self._op())
             self.assertEqual(result.status, "refused")
-            self.assertIn("nothing said which outside system", result.detail["reason"])
+            self.assertEqual(result.detail[REFUSAL_CONDITION_KEY],
+                             CONDITION_BOUND_SURFACE_ABSENT)
+            self.assertIn("does not say which outside system it writes to",
+                          result.detail["reason"])
+            self.assertEqual(store["row1"]["value"], "Open")
+
+    def test_the_two_unresolvable_surfaces_do_not_read_the_same(self):
+        """The discrimination proof for the carried diagnosis, and the reason it was
+        worth carrying: these two refuse for different reasons and have different
+        repairs -- write the capability, versus declare a SURFACE on the one that is
+        already there -- and before the exception's message was kept they rendered the
+        SAME sentence, byte for byte, because both arrived at the gate as an absent
+        value with no record of why.
+
+        The outcome half is asserted too: both still refuse, and neither writes. This is
+        a diagnosis change, not an authorization change."""
+        reasons = {}
+        for name, cap, make in (("absent", "bs_diff_absent_cap", None),
+                                ("silent", "bs_diff_silent_cap",
+                                 self._silent_module_project)):
+            with tempfile.TemporaryDirectory() as d:
+                if make is not None:
+                    make(d, cap)
+                result, store = self._run(d, cap, self._op())
+                self.assertEqual(result.status, "refused", name)
+                self.assertEqual(result.detail[REFUSAL_CONDITION_KEY],
+                                 CONDITION_BOUND_SURFACE_ABSENT, name)
+                self.assertEqual(store["row1"]["value"], "Open", name)
+                reasons[name] = result.detail["reason"]
+        self.assertNotEqual(reasons["absent"], reasons["silent"])
+        # Each names the repair the OTHER one does not.
+        self.assertIn("no capability called", reasons["absent"])
+        self.assertNotIn("no capability called", reasons["silent"])
+        self.assertIn("needs to be rebuilt", reasons["silent"])
+        self.assertNotIn("needs to be rebuilt", reasons["absent"])
+
+    def test_the_carried_sentence_reaches_only_the_refusal_its_absence_caused(self):
+        """The bound on the enrichment. It is keyed on the gate's own typed condition, so
+        a run whose surface DID resolve, and a run refused by some other condition, are
+        untouched by it -- and it can neither create a refusal nor clear one, because it
+        only ever rewrites a Result that is already refused."""
+        with tempfile.TemporaryDirectory() as d:
+            cap = "bs_other_condition_cap"
+            self._capability_module(d, capability_id=cap, declares=self.SURFACE)
+            # The surface resolves fine; the descriptor set has no entry for this
+            # capability, so a DIFFERENT condition refuses.
+            result, store = self._run(d, cap, self._op(), descriptor_set=[])
+            self.assertEqual(result.status, "refused")
+            self.assertNotEqual(result.detail.get(REFUSAL_CONDITION_KEY),
+                                CONDITION_BOUND_SURFACE_ABSENT)
+            self.assertNotIn("capability_surface_unavailable", result.detail)
+            self.assertEqual(store["row1"]["value"], "Open")
+
+    def test_the_carried_sentence_is_withheld_when_another_condition_refuses_first(self):
+        """The state that makes the condition test load-bearing rather than decorative,
+        and it took a surviving mutation to find it: a run where the surface could NOT be
+        resolved -- so a sentence is carried -- but a DIFFERENT condition refuses before
+        the funnel is reached. Here the capability module is absent AND the descriptor set
+        is empty, so the gate refuses at the descriptor lookup.
+
+        Without the condition check the carried sentence would be pasted onto that
+        refusal, telling an operator to write a capability module when what is actually
+        missing is its descriptor entry -- a mis-route of exactly the kind this task
+        exists to stop."""
+        with tempfile.TemporaryDirectory() as d:
+            result, store = self._run(d, "bs_no_module_no_entry", self._op(),
+                                      descriptor_set=[])
+            self.assertEqual(result.status, "refused")
+            self.assertEqual(result.detail[REFUSAL_CONDITION_KEY],
+                             CONDITION_CAPABILITY_NOT_IN_DESCRIPTOR_SET)
+            self.assertNotIn("capability_surface_unavailable", result.detail)
+            self.assertNotIn("no capability called", result.detail["reason"])
             self.assertEqual(store["row1"]["value"], "Open")
 
     def test_an_ungated_op_kind_on_this_path_is_untouched_by_any_of_it(self):
@@ -2366,10 +2504,12 @@ class TestTheEnvelopesIdentityIsBoundToTheOperationItRuns(unittest.TestCase):
         module is on disk -- and writes. The module's presence is therefore what
         flips the outcome, which is the claim being made.
 
-        The reason-text anchor is INTERIM and is marked so deliberately: no
-        typed key tells these two refusals apart today (both carry exactly
-        `gate`/`op_kind`/`reason`/`risk_class`), and it should be replaced by a
-        typed one once refusals carry which condition produced them.
+        The anchor is the write gate's own typed condition key. It replaced a
+        reason-text one, which was marked INTERIM in place because at the time no
+        typed key told these two refusals apart -- both carried exactly
+        `gate`/`op_kind`/`reason`/`risk_class`, and `gate` is one hardcoded
+        literal. Every refusal the gate emits now names the condition that
+        produced it, so the pin is on that: one token, emitted at one site.
         """
         with tempfile.TemporaryDirectory() as d:
             env = self._mint(d, capability_id="absent_from_this_project",
@@ -2382,10 +2522,10 @@ class TestTheEnvelopesIdentityIsBoundToTheOperationItRuns(unittest.TestCase):
                               "this refusal is the write gate's, not the "
                               "identity binding's")
             self.assertEqual(result.detail["gate"], "write_gate_v1")
-            self.assertIn("nothing said which outside system",
-                          result.detail["reason"],
-                          "must be the refusal caused by the missing capability "
-                          "module, not any other write-gate refusal")
+            self.assertEqual(result.detail[REFUSAL_CONDITION_KEY],
+                             CONDITION_BOUND_SURFACE_ABSENT,
+                             "must be the refusal caused by the missing capability "
+                             "module, not any other write-gate refusal")
             self.assertEqual(client.write_calls, [])
 
         # Control: the identical call with the capability module PRESENT. It

@@ -10,6 +10,7 @@ set, unknown risk) must NEVER open the gate.
 Uses stub clients only; no network.
 """
 
+import ast
 import inspect
 import json
 import sys
@@ -276,7 +277,8 @@ class TestDeleteRecordGating(unittest.TestCase):
                                cap_ledger=InvocationLedger(), capability_id=CAPABILITY_ID,
                           bound_surface=BOUND_SURFACE)
         self.assertEqual(result.status, "refused")
-        self.assertIn("accepted", result.detail["reason"].lower())
+        self.assertEqual(result.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_CAPABILITY_NOT_IN_DESCRIPTOR_SET)
 
     def test_declared_test_target_allowed_without_acceptance(self):
         # A declared test target needs no acceptance — but it is honored only on a recognized
@@ -294,7 +296,8 @@ class TestDeleteRecordGating(unittest.TestCase):
         result = run_operation(op, _receipt(op), _AcceptingClient(),
                                target="copy", descriptor_set=[])
         self.assertEqual(result.status, "refused")
-        self.assertIn("surface", result.detail["reason"].lower())
+        self.assertEqual(result.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_COPY_TARGET_ON_LIVE_SURFACE)
 
     def test_every_test_target_on_live_surface_refused(self):
         # Every declared test target claimed on a live surface with NOTHING declared/accepted
@@ -691,7 +694,12 @@ class TestLiveBoundedSampleGating(unittest.TestCase):
                           cap_ledger=InvocationLedger(), capability_id=CAPABILITY_ID,
                           bound_surface=BOUND_SURFACE)
         self.assertEqual(r.status, "refused")
-        self.assertIn("declared", r.detail["reason"].lower())
+        # Pinned to the condition, not to the word: "declared" appears in 6 of the 16
+        # refusal texts this module can emit, so matching it establishes only that SOME
+        # refusal fired. The descriptor set is empty here, so the condition is the one
+        # that says so.
+        self.assertEqual(r.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_CAPABILITY_NOT_IN_DESCRIPTOR_SET)
 
     def test_declared_test_target_mismatch_refused(self):
         # The entry declares 'copy'; the op requests 'bounded_sample' — exact-match anchor,
@@ -758,7 +766,8 @@ class TestLiveNativeUndoGating(unittest.TestCase):
                           cap_ledger=InvocationLedger(), capability_id=CAPABILITY_ID,
                           bound_surface=BOUND_SURFACE)
         self.assertEqual(r.status, "refused")
-        self.assertIn("declared", r.detail["reason"].lower())
+        self.assertEqual(r.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_CAPABILITY_NOT_IN_DESCRIPTOR_SET)
 
 
 # ---------------------------------------------------------------------------
@@ -907,21 +916,27 @@ class TestAdditiveTrialDeclaration(unittest.TestCase):
         self.assertEqual(led_ok.count(f"{BOUND_SURFACE}::delete_record"), 1)
 
     def test_the_trial_refusal_names_a_repair_the_operator_can_perform(self):
-        # A gate must never create a state the operator cannot leave. INTERIM ANCHOR: this
-        # matches the refusal PROSE because the repair is prose — there is no typed key on a
-        # GateDecision carrying "what to do next" yet. The diagnosis-bearing refusal work is
-        # where that key belongs; when it exists, retarget this at it. The anchor is paired
-        # with a control (the ordinary-target refusal below carries NO repair), so it cannot
-        # pass by matching some other refusal that happens to contain the same words.
+        # A gate must never create a state the operator cannot leave. The condition is now
+        # pinned by its typed token; the flags are still asserted, because THEY are what
+        # the operator types and a rename on either side has to fail here rather than
+        # stranding them on a dead command. (The anchor was marked INTERIM while no typed
+        # key told two refusals apart; that key exists now and is the first assertion.)
         refused, _ = self._run(
             _trial_pair_entries(with_trial_key=False), write_gate.TRIAL_TARGET)
         self.assertEqual(refused.status, "refused")
+        self.assertEqual(refused.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_TEST_TARGET_NOT_DECLARED)
         reason = refused.detail["reason"]
         self.assertIn("--record-trial-declaration", reason)
         self.assertIn("--operator-approval", reason)
+        # Control, differing in exactly one respect -- the target asked for -- and it is
+        # a DIFFERENT condition is not what makes it differ: both are the same condition,
+        # so the trial sentence's presence is decided by the target alone.
         other, _ = self._run(
             _trial_pair_entries(with_trial_key=False, ordinary="copy"), "bounded_sample")
         self.assertEqual(other.status, "refused")
+        self.assertEqual(other.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_TEST_TARGET_NOT_DECLARED)
         self.assertNotIn("--record-trial-declaration", other.detail["reason"])
 
 
@@ -1632,8 +1647,14 @@ class TestTheJoinIsSpelledExactlyOnce(unittest.TestCase):
                        for c in ast.walk(node)):
                     holders.append(fn.name)
                     break
+        # Retargeted when the diagnosis was added: the identity comparison moved DOWN
+        # into `_entries_claiming_identity`, which `_matching_entries` calls for its own
+        # first leg and which the diagnosis calls to say which risk classes an id is
+        # recorded at. It is still exactly one function, and it is now the narrower one --
+        # writing the diagnosis's id filter inline would have made this list length two,
+        # which is what caught it.
         self.assertEqual(sorted(set(holders)),
-                         [write_gate._matching_entries.__name__])
+                         [write_gate._entries_claiming_identity.__name__])
 
 
 # ---------------------------------------------------------------------------
@@ -1919,3 +1940,300 @@ class TestLedgerKeyIsBoundToTheRunningCapabilitysSurface(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---------------------------------------------------------------------------
+# A3 -- the refusal says WHICH condition produced it
+#
+# The lookups that authorize a live or live-bounded write used to answer `None` for four
+# different situations and the gate rendered one sentence for all four. The measured
+# consequence: an operator who set `declared_test_target` to exactly the value the sentence
+# demanded, re-ran, and read the same sentence back, byte for byte, with nothing to say the
+# change had had any effect. These pin that each condition now identifies itself -- and,
+# first, that identifying itself changed NOTHING about what is permitted.
+# ---------------------------------------------------------------------------
+
+_A3_GATED_KIND = "delete_record"          # irreversible_external, contract cap 25
+_A3_RISK = "irreversible_external"
+_A3_OTHER_RISK = "sensitive_data"
+
+
+def _a3_entry(**kw):
+    kw.setdefault("id", CAPABILITY_ID)
+    kw.setdefault("risk_class", _A3_RISK)
+    kw.setdefault("blast_radius_cap", 2)
+    return _accepted_entry(**kw)
+
+
+#: The whole outcome grid, as (name, target, descriptor_set, capability_id, EXPECTED
+#: PERMITTED). The expected column is the rule as it stood BEFORE this change: exactly one
+#: entry matching id+risk_class, plus `accepted is True` for live / an exact
+#: `declared_test_target` match for live-bounded. Every not-selected case refused then and
+#: refuses now; nothing here is a new authorization decision.
+_A3_GRID = (
+    # -- LIVE ---------------------------------------------------------------------
+    ("live/covered",            "live", [_a3_entry()], CAPABILITY_ID, True),
+    ("live/not-accepted",       "live", [_a3_entry(accepted=False)], CAPABILITY_ID, False),
+    ("live/absent-from-set",    "live", [_a3_entry(id="someone_else")], CAPABILITY_ID, False),
+    ("live/empty-set",          "live", [], CAPABILITY_ID, False),
+    ("live/risk-mismatch",      "live", [_a3_entry(risk_class=_A3_OTHER_RISK)],
+     CAPABILITY_ID, False),
+    ("live/ambiguous",          "live", [_a3_entry(), _a3_entry()], CAPABILITY_ID, False),
+    ("live/no-identity",        "live", [_a3_entry()], None, False),
+    # -- LIVE_BOUNDED -------------------------------------------------------------
+    ("bounded/declared",        "bounded_sample",
+     [_a3_entry(accepted=False, declared_test_target="bounded_sample")],
+     CAPABILITY_ID, True),
+    ("bounded/declares-other",  "bounded_sample",
+     [_a3_entry(accepted=False, declared_test_target="copy")], CAPABILITY_ID, False),
+    ("bounded/absent-from-set", "bounded_sample",
+     [_a3_entry(id="someone_else")], CAPABILITY_ID, False),
+    ("bounded/empty-set",       "bounded_sample", [], CAPABILITY_ID, False),
+    ("bounded/risk-mismatch",   "bounded_sample",
+     [_a3_entry(accepted=False, risk_class=_A3_OTHER_RISK,
+                declared_test_target="bounded_sample")], CAPABILITY_ID, False),
+    ("bounded/ambiguous",       "bounded_sample",
+     [_a3_entry(accepted=False, declared_test_target="bounded_sample"),
+      _a3_entry(accepted=False, declared_test_target="bounded_sample")],
+     CAPABILITY_ID, False),
+    ("bounded/no-identity",     "bounded_sample",
+     [_a3_entry(accepted=False, declared_test_target="bounded_sample")], None, False),
+    # -- TRIAL --------------------------------------------------------------------
+    ("trial/declared",          write_gate.TRIAL_TARGET,
+     [_a3_entry(accepted=False, declared_test_target=write_gate.TRIAL_TARGET)],
+     CAPABILITY_ID, True),
+    ("trial/declares-other",    write_gate.TRIAL_TARGET,
+     [_a3_entry(accepted=False, declared_test_target="bounded_sample")],
+     CAPABILITY_ID, False),
+    ("trial/absent-from-set",   write_gate.TRIAL_TARGET,
+     [_a3_entry(id="someone_else")], CAPABILITY_ID, False),
+    ("trial/risk-mismatch",     write_gate.TRIAL_TARGET,
+     [_a3_entry(accepted=False, risk_class=_A3_OTHER_RISK,
+                declared_test_target=write_gate.TRIAL_TARGET)], CAPABILITY_ID, False),
+    ("trial/ambiguous",         write_gate.TRIAL_TARGET,
+     [_a3_entry(accepted=False, declared_test_target=write_gate.TRIAL_TARGET),
+      _a3_entry(accepted=False, declared_test_target=write_gate.TRIAL_TARGET)],
+     CAPABILITY_ID, False),
+    # -- ISOLATED (must be untouched by any of this) ------------------------------
+    ("copy/test-surface",       "copy", [], CAPABILITY_ID, True),
+    ("dry_run/no-set",          "dry_run", [], CAPABILITY_ID, True),
+    ("dry_run/no-identity",     "dry_run", [], None, True),
+)
+
+
+def _a3_gate(target, ds, capability_id, *, surface=BOUND_SURFACE, cap=25):
+    return evaluate_write_gate(
+        _op(_A3_GATED_KIND, surface=(COPY_SURFACE if target == "copy" else surface)),
+        target=target, descriptor_set=ds, cap_ledger=InvocationLedger(),
+        capability_id=capability_id,
+        bound_surface=(COPY_SURFACE if target == "copy" else surface))
+
+
+class TestTheDiagnosisChangesNoOutcome(unittest.TestCase):
+    """THE BOUND. A3 is a diagnosis change, not an authorization change: the permit/refuse
+    outcome of every case in the grid is exactly what the pre-change rule gave, while the
+    REASONS differentiate.
+
+    Written so it fails if a single outcome flips in either direction -- the assertion is
+    on the whole outcome VECTOR, compared in one go against the frozen expected vector, so
+    a permit that became a refusal and a refusal that became a permit are both a diff.
+    A row-at-a-time loop with a per-row assert would report the same failure, but this
+    shape also puts the two vectors side by side in the failure message, which is what
+    tells a reader WHICH way it moved."""
+
+    def test_the_permit_refuse_vector_is_the_pre_change_one(self):
+        expected = [(name, permitted) for name, _t, _d, _c, permitted in _A3_GRID]
+        actual = [(name, _a3_gate(t, d, c).permitted)
+                  for name, t, d, c, _p in _A3_GRID]
+        self.assertEqual(actual, expected)
+
+    def test_no_row_writes_and_no_row_consumes_the_ledger_when_refused(self):
+        # An outcome is not only permitted/refused: a refusal that consumed a ledger slot
+        # would have changed what the NEXT operation may do, which is an authorization
+        # change by a slower route.
+        for name, t, d, c, permitted in _A3_GRID:
+            if permitted:
+                continue
+            led = InvocationLedger()
+            decision = evaluate_write_gate(
+                _op(_A3_GATED_KIND,
+                    surface=(COPY_SURFACE if t == "copy" else BOUND_SURFACE)),
+                target=t, descriptor_set=d, cap_ledger=led, capability_id=c,
+                bound_surface=(COPY_SURFACE if t == "copy" else BOUND_SURFACE))
+            self.assertFalse(decision.permitted, name)
+            self.assertEqual(dict(led._counts), {}, name)
+
+    def test_the_refusals_differentiate_where_the_outcomes_do_not(self):
+        # The other half of the bound, and the half a failure list can never surface: the
+        # outcomes are all identical (refused), so only the reasons can carry the
+        # difference. Four descriptor conditions, four distinct typed tokens, four
+        # distinct sentences -- measured over the LIVE_BOUNDED branch, where the defect
+        # this task exists to close was found.
+        rows = {
+            "declares-other": [_a3_entry(accepted=False, declared_test_target="copy")],
+            "absent-from-set": [_a3_entry(id="someone_else")],
+            "risk-mismatch": [_a3_entry(accepted=False, risk_class=_A3_OTHER_RISK,
+                                        declared_test_target="bounded_sample")],
+            "ambiguous": [_a3_entry(accepted=False, declared_test_target="bounded_sample"),
+                          _a3_entry(accepted=False, declared_test_target="bounded_sample")],
+        }
+        conditions, reasons = {}, {}
+        for name, ds in rows.items():
+            decision = _a3_gate("bounded_sample", ds, CAPABILITY_ID)
+            self.assertFalse(decision.permitted, name)
+            conditions[name] = decision.refusal.detail[write_gate.REFUSAL_CONDITION_KEY]
+            reasons[name] = decision.refusal.detail["reason"]
+        self.assertEqual(len(set(conditions.values())), len(rows), conditions)
+        self.assertEqual(len(set(reasons.values())), len(rows), reasons)
+        self.assertEqual(conditions, {
+            "declares-other": write_gate.CONDITION_TEST_TARGET_NOT_DECLARED,
+            "absent-from-set": write_gate.CONDITION_CAPABILITY_NOT_IN_DESCRIPTOR_SET,
+            "risk-mismatch": write_gate.CONDITION_DESCRIPTOR_RISK_CLASS_MISMATCH,
+            "ambiguous": write_gate.CONDITION_DESCRIPTOR_AMBIGUOUS,
+        })
+
+    def test_making_the_change_the_refusal_names_changes_the_refusal(self):
+        # The closed loop, stated as a property. The old sentence named
+        # `declared_test_target` and nothing else, so setting it to the demanded value
+        # produced a byte-identical refusal and the operator had no next move. Here the
+        # capability is recorded at another risk class: making the named change moves the
+        # refusal to a DIFFERENT condition, which is the exit the loop lacked.
+        before = _a3_gate("bounded_sample",
+                          [_a3_entry(accepted=False, risk_class=_A3_OTHER_RISK,
+                                     declared_test_target="copy")], CAPABILITY_ID)
+        after = _a3_gate("bounded_sample",
+                         [_a3_entry(accepted=False, risk_class=_A3_OTHER_RISK,
+                                    declared_test_target="bounded_sample")],
+                         CAPABILITY_ID)
+        self.assertFalse(before.permitted)
+        self.assertFalse(after.permitted)
+        # Both refuse -- the outcome did not move, which is the point -- and BOTH name
+        # the risk class the entry is recorded at, which the old sentence never did.
+        self.assertEqual(before.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_DESCRIPTOR_RISK_CLASS_MISMATCH)
+        self.assertEqual(after.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_DESCRIPTOR_RISK_CLASS_MISMATCH)
+        self.assertEqual(after.refusal.detail["recorded_risk_classes"], [_A3_OTHER_RISK])
+        self.assertEqual(after.refusal.detail["required_risk_class"], _A3_RISK)
+        # ... and the operation's OWN classification is what the entry has to match, so
+        # correcting the entry's risk class is a repair that actually clears it.
+        cleared = _a3_gate("bounded_sample",
+                           [_a3_entry(accepted=False, declared_test_target="bounded_sample")],
+                           CAPABILITY_ID)
+        self.assertTrue(cleared.permitted, cleared.refusal and cleared.refusal.detail)
+
+    def test_each_condition_names_a_repair(self):
+        # A gate must never create a state the operator cannot leave. Every descriptor
+        # condition renders a "Repair:" clause, and no two of them render the same one.
+        seen = set()
+        for name, t, d, c, permitted in _A3_GRID:
+            if permitted or c is None or t in ("copy", "dry_run"):
+                continue
+            reason = _a3_gate(t, d, c).refusal.detail["reason"]
+            self.assertIn("Repair:", reason, name)
+            seen.add(reason[reason.index("Repair:"):])
+        self.assertGreaterEqual(len(seen), 4, seen)
+
+
+class TestTheTrialRecorderIsNamedOnlyWhereItRepairs(unittest.TestCase):
+    """The repair sentence points at the command that records a trial declaration. That
+    command joins on the descriptor entry's `id` alone, so it can add a declaration to an
+    entry recorded at any risk class, and to either of two entries claiming one id -- but
+    it has nothing to add to when no entry carries the id, and refuses.
+
+    Both directions are asserted, because a narrowing that went one step too far would
+    strand the operator this sentence was added for, and a narrowing that did nothing
+    would leave them pointed at a command that turns them away."""
+
+    _CMD = "--record-trial-declaration"
+
+    def _reason(self, ds):
+        d = _a3_gate(write_gate.TRIAL_TARGET, ds, CAPABILITY_ID)
+        self.assertFalse(d.permitted)
+        return d.refusal.detail["reason"]
+
+    def test_named_where_the_recorder_can_repair(self):
+        for name, ds in (
+            ("declares another target",
+             [_a3_entry(accepted=False, declared_test_target="bounded_sample")]),
+            ("recorded at another risk class",
+             [_a3_entry(accepted=False, risk_class=_A3_OTHER_RISK,
+                        declared_test_target="bounded_sample")]),
+            ("two entries claim the id",
+             [_a3_entry(accepted=False, declared_test_target="bounded_sample"),
+              _a3_entry(accepted=False, declared_test_target="bounded_sample")]),
+        ):
+            self.assertIn(self._CMD, self._reason(ds), name)
+
+    def test_absent_where_it_cannot(self):
+        for name, ds in (("no entry carries the id", [_a3_entry(id="someone_else")]),
+                         ("the descriptor set is empty", [])):
+            reason = self._reason(ds)
+            self.assertNotIn(self._CMD, reason, name)
+            # ... and the operator is not left with nothing: the refusal names the step
+            # that DOES clear this one.
+            self.assertIn("Repair:", reason, name)
+            self.assertIn("registered", reason, name)
+
+
+class TestEveryRefusalIdentifiesItself(unittest.TestCase):
+    """Structural, `ast`-derived, and independent of any test run: a refusal nothing can
+    identify is the defect this task closes, so the property is checked over the SOURCE
+    rather than over whichever refusals a suite happens to trigger.
+
+    A text tool cannot answer a question about code structure -- this walks the tree."""
+
+    @staticmethod
+    def _tree():
+        return ast.parse(
+            Path(inspect.getsourcefile(write_gate)).read_text(encoding="utf-8"))
+
+    def _refuse_calls(self):
+        calls = []
+        for node in ast.walk(self._tree()):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                    and node.func.id == "_refuse"):
+                calls.append(node)
+        return calls
+
+    def test_every_refusal_site_supplies_a_condition(self):
+        calls = self._refuse_calls()
+        self.assertGreaterEqual(len(calls), 14,
+                                "the sweep is empty -- this test found no refusal sites")
+        missing = [c.lineno for c in calls
+                   if not any(k.arg == "condition" for k in c.keywords)]
+        self.assertEqual(missing, [], f"_refuse sites with no condition: {missing}")
+
+    def test_each_condition_token_is_emitted_at_exactly_one_site(self):
+        # The property that makes a token worth pinning a test to. A token used at two
+        # sites has cardinality 2 over the refusal population and tells them apart no
+        # better than `detail["gate"]` does -- which is cardinality 1 and was measured
+        # satisfying three different refusals.
+        #
+        # Two sites are DELIBERATELY excluded and named rather than filtered by shape:
+        # the identity-absent token, which the gate's own branch and the shared selector
+        # both emit for one condition (the selector's arm is reachable only by a direct
+        # caller of the lookup, never through the gate); and the two sites that pass a
+        # condition computed by the lookup rather than a literal.
+        per_token = {}
+        for call in self._refuse_calls():
+            for kw in call.keywords:
+                if kw.arg != "condition":
+                    continue
+                if isinstance(kw.value, ast.Name):
+                    per_token.setdefault(kw.value.id, []).append(call.lineno)
+        duplicated = {t: lines for t, lines in per_token.items() if len(lines) > 1}
+        self.assertEqual(duplicated, {}, f"token(s) at more than one site: {duplicated}")
+
+    def test_the_declared_tokens_are_all_used(self):
+        # A zero-caller token is a name a test could pin to that no refusal ever carries.
+        declared = {n for n in dir(write_gate) if n.startswith("CONDITION_")}
+        self.assertGreaterEqual(len(declared), 14)
+        source = Path(inspect.getsourcefile(write_gate)).read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        used = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name) and node.id in declared \
+                    and isinstance(node.ctx, ast.Load):
+                used.add(node.id)
+        self.assertEqual(sorted(declared - used), [])

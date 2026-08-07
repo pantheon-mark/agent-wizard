@@ -388,7 +388,19 @@ def _recorder_repair_sentence(dispatch: Optional[AdapterDispatch]) -> str:
     the class was defined, not a filename inferred from a stem. Anything else and
     the sentence describes the file instead of naming a path that might be wrong.
     """
-    cls = type(dispatch.instance) if dispatch is not None else None
+    # WITHHELD when the recorder cannot repair what the operator is reading, and the
+    # non-callable `undo_one` is exactly that case. The clause that checks callability
+    # APPENDS its refusal and continues, so a dispatch whose `undo_one` is a plain class
+    # attribute AND whose declaration is absent produces a composite of two refusals --
+    # and the second one would carry this sentence. The recorder would then run and
+    # record True, because it treats any `undo_one` binding as present; the operator is
+    # pointed at the wrong repair and their own words land on a declaration about an
+    # adapter whose undo is broken. Nothing is authorized either way -- the trial still
+    # refuses on the callability clause -- but the first refusal in that composite names
+    # the real repair, and this one must not compete with it.
+    if dispatch is None or not callable(getattr(dispatch, "undo_one", None)):
+        return ""
+    cls = type(dispatch.instance)
     class_name = getattr(cls, "__name__", None)
     module_name = getattr(cls, "__module__", "") or ""
     prefix = f"{_EMITTED_LIB_PACKAGE}."
