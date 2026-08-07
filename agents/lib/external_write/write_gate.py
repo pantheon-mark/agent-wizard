@@ -29,8 +29,14 @@ Design points settled from the code:
     canonical_repr / digest is hash-bound (broker receipts key off it) and a target is an
     execution-context signal, not part of the operation's approved identity.
 
-  * Blast-radius counter — an injected in-memory InvocationLedger keyed on the capability
-    (surface::op_kind). The "window" is the ledger instance's lifetime, owned by the caller
+  * Blast-radius counter — an injected in-memory InvocationLedger keyed on `surface::op_kind`
+    (`_ledger_key`). That key is NOT the capability's identity: a capability is identified by
+    the trusted caller's `capability_id`, joined to a descriptor entry's own `id`
+    (`_matching_entries`), while a surface names only the external place a write lands and
+    several capabilities can legitimately write to one place. To keep an operation from
+    splitting that count, every op reaching the live-enforcement funnel must carry the surface
+    the RUNNING capability itself declares; one naming a different surface is refused there
+    rather than counted. The "window" is the ledger instance's lifetime, owned by the caller
     (per-session / per-batch). For a live irreversible op an ABSENT ledger fails safe to
     refuse (the cap cannot be enforced without a counter). Recording happens at gate-permit
     time; over-counting on a later refusal is the SAFE direction for a blast-radius cap.
@@ -181,12 +187,13 @@ def _iso_z(dt: datetime) -> str:
 # writes-back system carries (security/capability_descriptors.json). It holds the FULL
 # descriptor set — every declared descriptor, `accepted` flags varying — not only the accepted
 # ones; the prior name (ACCEPTED_DESCRIPTOR_SET_PATH) misled at a trust surface. BOTH gates read
-# this SAME file: this module (write_gate, runtime) filters on `accepted: true` + surface match;
-# the build-time coverage gate (coverage_gate.py) ignores `accepted` entirely and checks only
-# DECLARATION. The loader's `open(path)` resolves against cwd — both the coverage-gate CLI and
-# agent invocations run from the operator project root (see coverage_gate.py's CLI docstring and
-# the project's operating rule that agents run from project root), so this project-root-relative
-# path resolves correctly from either caller.
+# this SAME file: this module (write_gate, runtime) filters on `accepted: true` plus the join
+# below — an entry's own `id` equal to the RUNNING capability's identity, at the op's effective
+# risk class, never the operation's surface; the build-time coverage gate (coverage_gate.py)
+# ignores `accepted` entirely and checks only DECLARATION. The loader's `open(path)` resolves
+# against cwd — both the coverage-gate CLI and agent invocations run from the operator project
+# root (see coverage_gate.py's CLI docstring and the project's operating rule that agents run
+# from project root), so this project-root-relative path resolves correctly from either caller.
 DESCRIPTOR_SET_PATH: Optional[str] = "security/capability_descriptors.json"
 
 # The project-root-relative directory holding the persistent, per-run
@@ -346,7 +353,9 @@ class InvocationLedger:
     """A simple in-memory invocation counter — the deterministic blast-radius window.
 
     The window is this instance's lifetime: the caller owns it (a per-session or per-batch
-    ledger gives a per-session / per-batch window). Keyed on the capability (surface::op_kind).
+    ledger gives a per-session / per-batch window). Keyed on ``surface::op_kind`` (the gate's
+    ``_ledger_key``) — a surface-and-op_kind pair, NOT the capability's identity, which is the
+    trusted caller's ``capability_id`` joined to a descriptor entry's own ``id``.
     Deliberately below the LLM: no model text can move these counts."""
 
     def __init__(self) -> None:

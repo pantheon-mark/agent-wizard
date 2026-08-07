@@ -214,9 +214,9 @@ def base_declared_descriptors() -> List[Dict[str, Any]]:
     must carry: one per DISTINCT effective risk class among the built-in GUARDED op_kinds in
     external_write.contracts.OPERATION_CONTRACTS (today: exactly one, for delete_record's
     irreversible_external). Each entry has EXACTLY the ENTRY_KEYS schema, `accepted` ALWAYS
-    False, a reserved BASE_DESCRIPTOR_ID_PREFIX-prefixed id/name (never a real capability
-    surface), the covering risk_class, and an action_class reflecting the built-in op (delete
-    for delete_record; "mutate" for any op_kind this producer does not specifically recognize).
+    False, a reserved BASE_DESCRIPTOR_ID_PREFIX-prefixed id/name (never a real capability's own
+    declared identity), the covering risk_class, and an action_class reflecting the built-in op
+    (delete for delete_record; "mutate" for any op_kind this producer does not recognize).
     recovery_profile_ref / declared_test_target / blast_radius_cap are None — a base entry
     describes only that the built-in op EXISTS and is unaccepted, not any specific test-target or
     recovery commitment (those are the operator-declared capability's job).
@@ -286,14 +286,19 @@ def build_initial_descriptor_set(identity_json: str) -> List[Dict[str, Any]]:
 
     Deterministic order: base entries (base_declared_descriptors is sorted by risk_class) first,
     then the declared entries in input order. Deduped by id, first occurrence winning — a base
-    sentinel id (__builtin__:<risk_class>) can never collide with a real operator surface id, so
-    the dedup is defensive.
+    sentinel id (__builtin__:<risk_class>) can never collide with a real operator capability's
+    own declared id, so against THAT pairing the dedup is defensive.
 
     Two entries may legitimately share a risk_class (e.g. the base irreversible_external entry
     plus an operator-declared irreversible capability). That is NOT a duplicate and both are
-    kept: the build-time coverage gate joins on risk_class (the first covering entry suffices)
-    while the runtime write_gate joins on surface (id/name), so a second same-risk entry is
-    meaningful there. Only identical ids are deduped."""
+    kept: the build-time coverage gate joins on risk_class alone (the first covering entry
+    suffices), while the runtime write_gate selects on the RUNNING capability's identity —
+    entry id == that identity, at the op's effective risk class — so two entries sharing a
+    risk_class are told apart by their differing ids, and the operator-declared one is the
+    entry that selection returns for that capability. Two entries sharing BOTH id and
+    risk_class would leave that selection unable to say which is authoritative, and the write
+    gate refuses rather than picking one; deduping by id is what keeps that pair out of the set
+    this function produces. Only identical ids are deduped."""
     entries: List[Dict[str, Any]] = []
     seen_ids: set = set()
     for entry in base_declared_descriptors() + build_descriptor_entries(identity_json):
