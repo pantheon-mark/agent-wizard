@@ -582,6 +582,7 @@ CONDITION_TARGET_ABSENT = "target_absent"
 CONDITION_TARGET_UNRECOGNIZED = "target_unrecognized"
 CONDITION_COPY_TARGET_ON_LIVE_SURFACE = "copy_target_on_live_surface"
 CONDITION_CAPABILITY_IDENTITY_ABSENT = "capability_identity_absent"
+CONDITION_CONTRACT_OWNER_MISMATCH = "contract_owner_mismatch"
 CONDITION_CAPABILITY_NOT_IN_DESCRIPTOR_SET = "capability_not_in_descriptor_set"
 CONDITION_DESCRIPTOR_RISK_CLASS_MISMATCH = "descriptor_risk_class_mismatch"
 CONDITION_DESCRIPTOR_AMBIGUOUS = "descriptor_ambiguous"
@@ -1335,6 +1336,45 @@ def evaluate_write_gate(op: Operation, *, target: Optional[str] = None,
                 "is never derived from the operation.",
                 condition=CONDITION_CAPABILITY_IDENTITY_ABSENT,
                 op_kind=op.op_kind, risk_class=risk_class)
+
+        # CORROBORATION. The identity above is what SELECTS; this only cross-checks it.
+        # An op_kind's contract may name the capability it belongs to, and when it does,
+        # the capability the trusted caller says is running has to be that one. The
+        # contract can never be the selector: it is declared by the very code being
+        # authorized, and the registry is keyed by op_kind with last registration
+        # winning, so two capabilities sharing an op_kind would leave whichever
+        # registered later silently owning both.
+        #
+        # QUANTIFIED OVER THE CONTRACTS THAT DECLARE AN OWNER, never over every
+        # registered contract. Claiming no owner is the ordinary state of a baseline
+        # contract that belongs to no operator-built capability — every contract this
+        # toolkit ships is in it — so a check that demanded a claim would refuse on
+        # every freshly built system, including this gate's own fixtures. A blank claim
+        # reads as no claim, by the same spelling of "supplied" the rest of this module
+        # uses; it is not silently free, because the claim is inside the proof-hash
+        # canon, so blanking one moves the contract hash and drops the operation off
+        # any accepted-write list it was on.
+        #
+        # Placed here, before either descriptor lookup, so no entry is ever selected for
+        # a principal the operation's own contract disputes, and before anything is
+        # reserved against the blast-radius ledger. This is one site covering both live
+        # branches — the accepted-live lookup and the live-bounded one — because a
+        # second copy of one authorization decision is how the two drift apart.
+        contract_owner = contract.capability_id if contract is not None else None
+        if _is_supplied_string(contract_owner) and contract_owner != capability_id:
+            return _refuse(
+                f"gated operation refused: the capability that is running is "
+                f"{capability_id!r}, but this operation's own contract says it belongs "
+                f"to {contract_owner!r}. Authorization is granted to a capability, so "
+                "one capability's approval and one capability's limits must not cover "
+                "another's work. Fix step: this capability needs to be rebuilt so that "
+                "the operation it proposes is one of its own — or, if this work really "
+                "does belong to it, so that the operation's contract names it. Changing "
+                "which capability a contract names changes that operation's identity, "
+                "so it has to be approved again afterwards. Nothing was changed.",
+                condition=CONDITION_CONTRACT_OWNER_MISMATCH,
+                op_kind=op.op_kind, risk_class=risk_class,
+                capability_id=capability_id, contract_capability_id=contract_owner)
 
     if resolved in LIVE_BOUNDED_TEST_TARGETS:
         # A REAL live write to a bounded subset of the live resource (perform-then-revert for

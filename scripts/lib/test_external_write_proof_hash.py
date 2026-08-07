@@ -1,3 +1,4 @@
+import dataclasses
 import sys
 import unittest
 from pathlib import Path
@@ -183,6 +184,105 @@ class TestProofHash(unittest.TestCase):
         h_status_again = compute_contract_hash("set_status")
         self.assertEqual(h_status, h_status_again)
         self.assertNotEqual(h_status, compute_contract_hash("delete_record"))
+
+
+class TestContractOwnerIsHashBound(unittest.TestCase):
+    """The contract's corroborating owner claim (`capability_id`) enters the canon.
+
+    A hash test that only asserts "the digest moved" establishes almost nothing —
+    nearly any edit to a contract moves it. Every test here is therefore paired
+    against a control that differs in exactly ONE respect:
+
+      * rebuilding the contract with NOTHING changed must leave the digest EXACTLY
+        equal (so a later "it moved" is attributable to the field, not to the
+        rebuild), and
+      * changing `read_only_scope` — a real field of the same dataclass that is
+        deliberately NOT in the canon — must ALSO leave the digest exactly equal.
+
+    That second one is the load-bearing assertion: it is what distinguishes "the
+    canon enumerates its fields and this one was added to it" from "the canon
+    hashes the whole object, so of course it moved."
+    """
+
+    OP = "delete_record"
+
+    def setUp(self):
+        self._original = _contracts.OPERATION_CONTRACTS[self.OP]
+
+    def tearDown(self):
+        _contracts.OPERATION_CONTRACTS[self.OP] = self._original
+
+    def _hash_with(self, **overrides):
+        """contract_hash for OP with the registered contract replaced by a copy
+        carrying `overrides`. `dataclasses.replace` copies every other field
+        verbatim, so nothing here re-spells the contract's own values."""
+        _contracts.OPERATION_CONTRACTS[self.OP] = dataclasses.replace(
+            self._original, **overrides)
+        return compute_contract_hash(self.OP)
+
+    def _impl_hash_with(self, **overrides):
+        _contracts.OPERATION_CONTRACTS[self.OP] = dataclasses.replace(
+            self._original, **overrides)
+        return compute_implementation_hash(self.OP, lib_dir=_LIB_DIR)
+
+    def test_the_shipped_contract_declares_no_owner(self):
+        """The population the canon change lands on. Every contract this toolkit
+        ships is unowned, so the digest of a freshly built system is computed over
+        `capability_id: null` — a real value in the canon, not an absent key."""
+        self.assertIsNone(self._original.capability_id)
+
+    def test_rebuilding_the_contract_unchanged_leaves_the_hash_exactly_equal(self):
+        """The control that makes every "it moved" below mean something."""
+        base = compute_contract_hash(self.OP)
+        self.assertEqual(base, self._hash_with())
+
+    def test_a_field_outside_the_canon_leaves_the_hash_exactly_equal(self):
+        """THE NEGATIVE. `read_only_scope` is a field of the same dataclass,
+        set to a value it has never had, and the canon must not see it."""
+        base = compute_contract_hash(self.OP)
+        self.assertEqual(base, self._hash_with(read_only_scope="probe.readonly"))
+
+    def test_declaring_an_owner_moves_the_contract_hash(self):
+        base = compute_contract_hash(self.OP)
+        self.assertNotEqual(base, self._hash_with(capability_id="cap_alpha"))
+
+    def test_two_different_owners_hash_differently(self):
+        """Not just "declared vs not": which capability is claimed is in the digest."""
+        alpha = self._hash_with(capability_id="cap_alpha")
+        beta = self._hash_with(capability_id="cap_beta")
+        self.assertNotEqual(alpha, beta)
+
+    def test_blanking_a_declared_owner_is_tamper_evident(self):
+        """The gate treats a blank claim as no claim, so blanking one turns the
+        cross-check off. That is exactly why the field is hash-bound: the three
+        states must be three digests, or turning the check off would be free."""
+        declared = self._hash_with(capability_id="cap_alpha")
+        blanked = self._hash_with(capability_id="")
+        undeclared = self._hash_with(capability_id=None)
+        self.assertEqual(3, len({declared, blanked, undeclared}))
+
+    def test_the_owner_claim_reaches_the_implementation_hash_too(self):
+        """compute_implementation_hash folds the same canon in under its
+        "contract" section, so both halves of the accepted-write key move —
+        paired against the same non-canon control."""
+        base = compute_implementation_hash(self.OP, lib_dir=_LIB_DIR)
+        self.assertEqual(base, self._impl_hash_with(read_only_scope="probe.readonly"))
+        self.assertNotEqual(base, self._impl_hash_with(capability_id="cap_alpha"))
+
+    def test_a_proof_accepted_under_the_old_owner_no_longer_matches(self):
+        """The point of binding it: a previously-accepted key does not carry over
+        a change of declared owner."""
+        accepted_under_alpha = AcceptedWriteKey(
+            implementation_hash=self._impl_hash_with(capability_id="cap_alpha"),
+            contract_hash=self._hash_with(capability_id="cap_alpha"),
+        )
+        registry = (accepted_under_alpha,)
+        self.assertTrue(is_accepted(accepted_under_alpha, registry))
+        now_beta = AcceptedWriteKey(
+            implementation_hash=self._impl_hash_with(capability_id="cap_beta"),
+            contract_hash=self._hash_with(capability_id="cap_beta"),
+        )
+        self.assertFalse(is_accepted(now_beta, registry))
 
 
 if __name__ == "__main__":

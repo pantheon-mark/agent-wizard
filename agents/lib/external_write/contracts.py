@@ -39,10 +39,19 @@ Each named operation declares, up front and machine-readably:
                         descriptor cap overrides this at enforcement time).
                         Defaults to None.
 
-  LOCKED: risk_class / requires_accepted_phase / blast_radius_cap are
+  * capability_id     — CORROBORATION ONLY: the canonical id of the capability this
+                        op_kind's contract claims to belong to. Cross-checked by the
+                        write gate against the identity a trusted caller supplied for
+                        the capability that is RUNNING; it never selects that identity,
+                        because a contract is declared by the very code being authorized.
+                        Defaults to None — no owner claimed, which is the ordinary state
+                        for a baseline contract belonging to no operator-built capability
+                        and the state in which the gate's cross-check does not run.
+
+  LOCKED: risk_class / requires_accepted_phase / blast_radius_cap / capability_id are
   hash-bound — they enter proof_hash._contract_canon so a post-hoc risk-class
-  downgrade (or any change to these fields) changes the contract hash and
-  invalidates a previously-accepted proof. Fail-safe by construction.
+  downgrade, or a change to the declared owner (including blanking it), changes the
+  contract hash and invalidates a previously-accepted proof. Fail-safe by construction.
 
 A verifier declares its source lineage so the post-write validator can reject a
 verification whose declared source overlaps the operation's forbidden inputs (the
@@ -107,6 +116,27 @@ class OperationContract:
     # does not itself change write behavior, so it is deliberately left out
     # of proof_hash._contract_canon.
     read_only_scope: Optional[str] = None
+    # CORROBORATION ONLY. The canonical id of the capability this op_kind's
+    # contract claims to belong to. It NEVER selects the principal: the write
+    # gate is told which capability is running by a trusted caller (the
+    # disk-reloaded run envelope, or the standing-automation runner's own
+    # canonical id), and THAT is what selects the descriptor an operation is
+    # authorized against. This field is only cross-checked against it, because
+    # a contract is declared by the very code being authorized and so can
+    # corroborate a claim but can never establish one.
+    # None (the default, and the value every contract shipped with this
+    # toolkit carries) means this op_kind claims NO owning capability — the
+    # valid, ordinary state for a baseline contract that belongs to no
+    # operator-built capability, and the state in which the gate's
+    # cross-check has nothing to compare and does not run. The cross-check is
+    # therefore quantified over the contracts that DECLARE an owner, never
+    # over every registered contract: the wider form would refuse on every
+    # freshly built system, where no contract declares one.
+    # Hash-bound, unlike read_only_scope above: it enters
+    # proof_hash._contract_canon, so changing, adding or blanking an owner
+    # claim after the fact moves both the contract hash and the
+    # implementation hash and invalidates a previously-accepted proof.
+    capability_id: Optional[str] = None
 
 
 # The risk-class vocabulary, mirrored VERBATIM from wizard/scripts/lib/

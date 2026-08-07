@@ -17,8 +17,13 @@ by the model:
     (closing a gap where this hash used to cover only a fixed shared-module
     tuple and structurally excluded a capability's own adapter code).
   * contract_hash — sha256 over the declared surface (writes/produces/dependency_set/
-    verifier_set/binding flag) + resolved verifier defs. Schema/contract identity,
-    independent of code bytes.
+    verifier_set/binding flag), the hash-bound risk fields (risk_class/
+    requires_accepted_phase/blast_radius_cap), the contract's corroborating owner
+    claim (capability_id), and the resolved verifier defs. Schema/contract identity,
+    independent of code bytes. The canon `_contract_canon` builds ENUMERATES its
+    fields, so a field added to OperationContract enters neither hash unless it is
+    added there too — that is a deliberate choice per field, not a consequence
+    (read_only_scope is deliberately outside it).
 
 Enforcement ceiling: build-time + operator-as-approver, NOT a runtime/OS guarantee.
 
@@ -80,6 +85,17 @@ def _contract_canon(op_kind: str) -> dict:
         "risk_class": c.risk_class,
         "requires_accepted_phase": c.requires_accepted_phase,
         "blast_radius_cap": c.blast_radius_cap,
+        # LOCKED, and the same argument as the three risk fields above: the
+        # contract's corroborating owner claim is an authorization INPUT — the
+        # write gate refuses a live or live-bounded operation whose contract
+        # names a capability other than the one the trusted caller says is
+        # running — so a post-hoc change to it (naming a different capability,
+        # or blanking the claim so the cross-check no longer has anything to
+        # compare) must invalidate a previously-accepted proof rather than
+        # ride along on one. Unconditional: the key is present for every
+        # contract, carrying null for the unowned ones, so "declared then
+        # removed" is as visible in the digest as "declared then changed".
+        "capability_id": c.capability_id,
         "verifiers": [_verifier_canon(vid) for vid in sorted(c.verifier_set)],
     }
 

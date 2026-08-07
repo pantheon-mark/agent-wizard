@@ -13,6 +13,7 @@ Uses stub clients only; no network.
 import ast
 import inspect
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -1653,8 +1654,58 @@ class TestTheJoinIsSpelledExactlyOnce(unittest.TestCase):
         # recorded at. It is still exactly one function, and it is now the narrower one --
         # writing the diagnosis's id filter inline would have made this list length two,
         # which is what caught it.
+        #
+        # RETARGETED AGAIN when the contract's corroborating owner claim landed, and the
+        # list is enumerated rather than widened because these are two DIFFERENT
+        # decisions, not two copies of one:
+        #   _entries_claiming_identity -- THE JOIN. Which descriptor entry belongs to the
+        #     running capability. Selects the principal's record.
+        #   evaluate_write_gate -- the corroboration. Whether the operation's own
+        #     contract names some OTHER capability. Selects nothing; it compares the
+        #     already-selected identity against a contract field.
+        # A third name appearing here is the thing this test exists to catch, and the
+        # companion test below is the sharper half: it is the JOIN being re-spelled that
+        # must be impossible, whatever function it is written in.
         self.assertEqual(sorted(set(holders)),
-                         [write_gate._entries_claiming_identity.__name__])
+                         [write_gate._entries_claiming_identity.__name__,
+                          "evaluate_write_gate"])
+
+    def test_only_the_join_compares_an_identity_against_a_descriptor_entry(self):
+        """The invariant underneath the function-name list above, and strictly stronger:
+        a SECOND descriptor join written inline would trip this wherever it was put.
+        Reading an entry's field (`e.get("id")`, `entry["id"]`) on one side of a
+        comparison with `capability_id` on the other IS the join, and it is allowed in
+        exactly one function."""
+        import ast
+        tree, _ = self._tree()
+        offenders = []
+        for fn in self._functions(tree).values():
+            if fn.name == write_gate._entries_claiming_identity.__name__:
+                continue
+            for node in ast.walk(fn):
+                if not isinstance(node, ast.Compare):
+                    continue
+                if not any(isinstance(c, ast.Name) and c.id == "capability_id"
+                           for c in ast.walk(node)):
+                    continue
+                reads_entry = any(
+                    isinstance(c, ast.Subscript)
+                    or (isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)
+                        and c.func.attr == "get")
+                    for c in ast.walk(node))
+                if reads_entry:
+                    offenders.append((fn.name, node.lineno))
+        self.assertEqual(offenders, [])
+        # Non-vacuity: the one function that IS the join must itself match the shape this
+        # test looks for, or the query above proves nothing.
+        joiner = self._functions(tree)[write_gate._entries_claiming_identity.__name__]
+        joins = [n for n in ast.walk(joiner)
+                 if isinstance(n, ast.Compare)
+                 and any(isinstance(c, ast.Name) and c.id == "capability_id"
+                         for c in ast.walk(n))
+                 and any(isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)
+                         and c.func.attr == "get" for c in ast.walk(n))]
+        self.assertEqual(len(joins), 1)
 
 
 # ---------------------------------------------------------------------------
@@ -2237,3 +2288,160 @@ class TestEveryRefusalIdentifiesItself(unittest.TestCase):
                     and isinstance(node.ctx, ast.Load):
                 used.add(node.id)
         self.assertEqual(sorted(declared - used), [])
+
+
+# ---------------------------------------------------------------------------
+# The contract's corroborating owner claim
+# ---------------------------------------------------------------------------
+
+class TestContractOwnerCorroboration(unittest.TestCase):
+    """A contract may name the capability it belongs to. The gate cross-checks that
+    claim against the identity the TRUSTED caller supplied for the capability that is
+    running — it never reads the principal off the contract, because a contract is
+    declared by the very code being authorized.
+
+    The scope is the contracts that DECLARE an owner. A check quantified over every
+    registered contract would refuse on every freshly built system, where no contract
+    declares one; `test_no_contract_a_fresh_build_ships_declares_an_owner` measures
+    that population rather than asserting it.
+    """
+
+    OP = "_owner_probe"
+
+    def _register(self, capability_id):
+        contracts_mod.OPERATION_CONTRACTS[self.OP] = OperationContract(
+            op_kind=self.OP, writes=("__record__",), produces=(),
+            dependency_set=("adapters.py",), verifier_set=("prestate_snapshot_diff_v1",),
+            introduces_persistent_binding=False, risk_class="irreversible_external",
+            requires_accepted_phase=True, blast_radius_cap=5,
+            capability_id=capability_id)
+
+    def tearDown(self):
+        contracts_mod.OPERATION_CONTRACTS.pop(self.OP, None)
+
+    def _live(self, *, ledger=None, entry=None):
+        """One live, accepted, fully-satisfied evaluation. Everything about it is held
+        constant across the tests below; the ONLY thing any of them varies is the
+        contract's declared owner, so a difference in outcome has exactly one cause."""
+        op = _op(self.OP)
+        ds = [entry if entry is not None
+              else _accepted_entry(risk_class="irreversible_external", blast_radius_cap=5)]
+        return evaluate_write_gate(
+            op, target=LIVE_TARGET, descriptor_set=ds,
+            cap_ledger=ledger if ledger is not None else InvocationLedger(),
+            capability_id=CAPABILITY_ID, bound_surface=BOUND_SURFACE)
+
+    # -- the refusal, and the one-respect control ---------------------------
+
+    def test_a_contract_claiming_another_capability_refuses(self):
+        self._register("some_other_capability")
+        ledger = InvocationLedger()
+        decision = self._live(ledger=ledger)
+        self.assertFalse(decision.permitted)
+        detail = decision.refusal.detail
+        self.assertEqual(detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_CONTRACT_OWNER_MISMATCH)
+        # Both sides of the comparison are on the record, so the refusal names WHICH
+        # two identities disagreed rather than only that they did.
+        self.assertEqual(detail["capability_id"], CAPABILITY_ID)
+        self.assertEqual(detail["contract_capability_id"], "some_other_capability")
+        # Nothing was reserved: the refusal is before the ledger, not a rollback of it.
+        self.assertEqual(ledger.count(f"{BOUND_SURFACE}::{self.OP}"), 0)
+        self.assertEqual(ledger._counts, {})
+
+    def test_the_same_evaluation_permits_when_the_claim_matches(self):
+        """The positive control, differing from the refusal above in EXACTLY one
+        respect: the contract names the capability that is actually running."""
+        self._register(CAPABILITY_ID)
+        decision = self._live()
+        self.assertTrue(decision.permitted)
+
+    def test_an_unowned_contract_permits(self):
+        """The fresh-build population: a contract claiming no owner. The cross-check
+        has nothing to compare and must not refuse — the check-that-bricks-everything
+        direction."""
+        self._register(None)
+        decision = self._live()
+        self.assertTrue(decision.permitted)
+
+    def test_a_blank_claim_is_no_claim(self):
+        """A blank string is not a declaration. It is read as unowned — the same
+        spelling of "supplied" the rest of this gate uses — and it is not free to do
+        so silently: blanking a claim moves the contract hash (proof_hash's canon),
+        so an already-accepted operation does not survive it."""
+        for blank in ("", "   "):
+            with self.subTest(blank=blank):
+                self._register(blank)
+                self.assertTrue(self._live().permitted)
+
+    # -- the same control on the other live branch --------------------------
+
+    def test_the_mismatch_also_refuses_on_the_live_bounded_branch(self):
+        """The trial/bounded path runs the same live-enforcement funnel, so it must
+        not be a way around the cross-check."""
+        self._register("some_other_capability")
+        for tt in sorted(LIVE_BOUNDED_TEST_TARGETS):
+            with self.subTest(target=tt):
+                op = _op(self.OP)
+                ds = [_accepted_entry(risk_class="irreversible_external",
+                                      blast_radius_cap=5, declared_test_target=tt,
+                                      accepted=False)]
+                ledger = InvocationLedger()
+                decision = evaluate_write_gate(
+                    op, target=tt, descriptor_set=ds, cap_ledger=ledger,
+                    capability_id=CAPABILITY_ID, bound_surface=BOUND_SURFACE)
+                self.assertFalse(decision.permitted)
+                self.assertEqual(
+                    decision.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                    write_gate.CONDITION_CONTRACT_OWNER_MISMATCH)
+                self.assertEqual(ledger._counts, {})
+
+    def test_an_isolated_target_is_untouched_by_the_claim(self):
+        """copy and dry_run decide before any descriptor or identity is looked at, and
+        a trusted caller is not required to supply an identity for them. Refusing a
+        mismatch there would refuse a preview over a population that legitimately has
+        no identity to compare."""
+        self._register("some_other_capability")
+        for tt, surface in (("copy", COPY_SURFACE), ("dry_run", BOUND_SURFACE)):
+            with self.subTest(target=tt):
+                decision = evaluate_write_gate(
+                    _op(self.OP, surface=surface), target=tt, descriptor_set=[])
+                self.assertTrue(decision.permitted)
+
+    # -- the refusal does not reach a client through the real write path ----
+
+    def test_the_mismatch_refuses_the_real_write_path_and_writes_nothing(self):
+        self._register("some_other_capability")
+        op = _op(self.OP, field="Status", new_value="Done")
+        client = _AcceptingClient()
+        result = run_operation(op, _receipt(op), client, target=LIVE_TARGET,
+                               descriptor_set=[_accepted_entry(
+                                   risk_class="irreversible_external", blast_radius_cap=5)],
+                               cap_ledger=InvocationLedger(), capability_id=CAPABILITY_ID,
+                               bound_surface=BOUND_SURFACE)
+        self.assertEqual(result.status, "refused")
+        self.assertEqual(result.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_CONTRACT_OWNER_MISMATCH)
+        self.assertFalse(hasattr(client, "_store"))
+
+    # -- the quantification scope, measured, not asserted -------------------
+
+    def test_no_contract_a_fresh_build_ships_declares_an_owner(self):
+        """Measured in a FRESH interpreter, so nothing another test registered in this
+        process can be mistaken for shipped baseline. Every contract a freshly built
+        system starts with is unowned, which is why the cross-check cannot fire on one
+        — including on this suite's own fixtures."""
+        probe = (
+            "import sys, json;"
+            f"sys.path.insert(0, {str(_AGENTS_LIB)!r});"
+            "from external_write.contracts import OPERATION_CONTRACTS as C;"
+            "print(json.dumps({'total': len(C),"
+            " 'owned': sorted(k for k, v in C.items() if v.capability_id is not None)}))"
+        )
+        out = subprocess.run([sys.executable, "-B", "-c", probe],
+                             capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        measured = json.loads(out.stdout)
+        self.assertEqual(measured["owned"], [])
+        # Non-vacuity: an empty registry would also report zero owned.
+        self.assertGreaterEqual(measured["total"], 10)
