@@ -883,5 +883,100 @@ class SealedKernelZoneMembershipTests(unittest.TestCase):
                          scan._CAPABILITY_ALLOWED_EXTERNAL_WRITE_SUBMODULES)
 
 
+class ClauseCNamesAPerformableRepairTests(_Base):
+    """A refusal that names no performable exit is a state the operator cannot leave.
+
+    Clause (c) used to end at "declare UNDO_IS_ABSOLUTE_STATE_RESTORE = True on the
+    adapter class" -- an instruction addressed to code, naming no way to do it. These
+    tests pin that every clause-(c) refusal ABOUT THE DECLARATION now names the command
+    that performs it, and that the command it names is the real one.
+
+    Cross-tree, deliberately: this file may import both the emitted package and the
+    build-side toolkit, so the hand-spelled strings in the refusal are pinned against the
+    tool's OWN constants. A rename on either side fails here rather than stranding an
+    operator on a command that does not exist -- the same pin shape the descriptor half
+    uses for the write gate's repair text."""
+
+    def _recorder(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import undo_declaration_record as rec  # type: ignore
+        return rec
+
+    def _declaration_refusal(self, adapter, op):
+        verdict = self.verdict_for(op, adapter)
+        self.assertRefusedOn(verdict, te.CLAUSE_UNDO_ABSOLUTE_STATE_RESTORE)
+        return verdict.reason_text()
+
+    def test_the_named_recorder_command_agrees_with_the_real_tool(self):
+        rec = self._recorder()
+        self.assertIn(Path(rec.__file__).name, te.UNDO_DECLARATION_RECORDER_COMMAND)
+        self.assertEqual(te.UNDO_DECLARATION_RECORDER_MODULE_FLAG, rec.FLAG_MODULE)
+        self.assertEqual(te.UNDO_DECLARATION_RECORDER_CLASS_FLAG, rec.FLAG_CLASS)
+        self.assertEqual(te.UNDO_DECLARATION_RECORDER_APPROVAL_FLAG, rec.FLAG_APPROVAL)
+
+    def test_a_silent_declaration_refusal_names_the_command_and_the_class(self):
+        op = "fixture.repair.silent"
+        adapter = self.register(op, _SilentAboutIdempotency())
+        reason = self._declaration_refusal(adapter, op)
+        rec = self._recorder()
+        self.assertIn(Path(rec.__file__).name, reason)
+        self.assertIn(rec.FLAG_MODULE, reason)
+        self.assertIn(rec.FLAG_APPROVAL, reason)
+        # The class comes from the REGISTRY, not from a filename or a guess.
+        self.assertIn(rec.FLAG_CLASS, reason)
+        self.assertIn(type(adapter).__name__, reason)
+
+    def test_the_superseded_refusal_names_the_command_too(self):
+        # The other declaration-shaped refusal. Both must carry an exit; pinning only one
+        # would leave the operator stranded on whichever arm fired.
+        op = "fixture.repair.superseded"
+
+        class _RelativeSubclass(InboxShapedAdapter):
+            def undo_one(self, raw_client, unit):
+                raw_client.delete(unit.undo_ref["message_id"])
+
+        adapter = self.register(op, _RelativeSubclass())
+        reason = self._declaration_refusal(adapter, op)
+        rec = self._recorder()
+        self.assertIn("OVERRIDES undo_one", reason)          # still the right diagnosis
+        self.assertIn(Path(rec.__file__).name, reason)       # ... and now an exit
+        self.assertIn("_RelativeSubclass", reason)
+
+    def test_the_refusal_renders_no_fill_in_blank_for_the_operators_words(self):
+        # A blank printed in a refusal is a blank that can be pasted back unedited, which
+        # is the forged-consent shape in the one field that exists to prevent it. The
+        # command's own usage line is where a blank belongs, next to the parser that
+        # refuses it -- and the recorder's blank is refused there, which is tested in that
+        # module's own suite.
+        op = "fixture.repair.noblank"
+        adapter = self.register(op, _SilentAboutIdempotency())
+        reason = self._declaration_refusal(adapter, op)
+        rec = self._recorder()
+        self.assertNotIn(rec.APPROVAL_PLACEHOLDER, reason)
+        self.assertIn("followed by the operator's own words", reason)
+
+    def test_the_repair_is_not_pasted_onto_refusals_it_cannot_repair(self):
+        # DISCRIMINATION, not decoration. Clause (c) has two refusals the recorder cannot
+        # help with -- no registered adapter at all, and an undo_one that is not callable.
+        # Naming the recorder there would send someone to a command that will refuse them.
+        # This is the control that makes the three assertions above mean something: if the
+        # sentence were appended unconditionally, this test fails.
+        rec = self._recorder()
+        no_adapter = te._check_absolute_state_restore("fixture.repair.unregistered", None)
+        self.assertEqual(len(no_adapter), 1)
+        self.assertNotIn(Path(rec.__file__).name, no_adapter[0].reason)
+        self.assertIn("register an adapter", no_adapter[0].reason)
+
+    def test_the_command_does_not_tell_anyone_what_the_answer_is(self):
+        # The judgment is the operator's, made after reading undo_one. A refusal that
+        # supplied the answer would destroy the only thing that step establishes.
+        op = "fixture.repair.noanswer"
+        adapter = self.register(op, _SilentAboutIdempotency())
+        reason = self._declaration_refusal(adapter, op).lower()
+        self.assertIn("records the answer a person reached", reason)
+        for leading in ("your undo restores", "it does restore", "the answer is yes"):
+            self.assertNotIn(leading, reason)
+
+
 if __name__ == "__main__":
     unittest.main()

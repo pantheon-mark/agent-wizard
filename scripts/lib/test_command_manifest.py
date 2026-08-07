@@ -275,7 +275,11 @@ class TestEveryOperatorInvocableEntrypointIsAccountedFor(unittest.TestCase):
     _NOT_MANIFEST_CLASSIFIED = frozenset({
         "acceptance_ceremony.py",
         "adapters.py",
-        "capability_registration.py",
+        # capability_registration.py was here until its trial-declaration mode became
+        # operator-invocable: the write gate now renders that command to the operator in a
+        # refusal, so it is a way IN that a person is told to type. It is enrolled as
+        # `record-trial-declaration` (LIVE_WRITE) and removed from this list, which is the
+        # visible, deliberate diff this class exists to force.
         "capability_runner.py",
         "coverage_gate.py",
         "dependency_enrollment.py",

@@ -928,15 +928,40 @@ class TestAdditiveTrialDeclaration(unittest.TestCase):
 class TestTrialTargetHasOneSpelling(unittest.TestCase):
     def test_write_authorization_reads_the_gates_constant(self):
         # Single source, never re-spelled: `write_authorization` must not carry its own copy
-        # of the trial target's value. Identity, not equality — two equal string literals in
-        # two modules are exactly the drift this pins against, and short strings are interned
-        # so `is` on the VALUE would pass either way. Assert the MODULE ATTRIBUTE resolves to
-        # the same object the gate defines, and that write_authorization's own source contains
-        # no second assignment of it.
+        # of the trial target's value.
+        #
+        # `assertIs` on the VALUE cannot establish this on its own and is not relied on for
+        # it — short strings are interned, so two independent `TRIAL_TARGET = "native_undo"`
+        # literals would compare identical. It is kept only to catch the module attribute
+        # resolving somewhere else entirely.
+        #
+        # The re-spelling check is an AST walk, NOT a substring match. A text tool cannot
+        # answer a question about code structure: `assertNotIn("TRIAL_TARGET = ", source)`
+        # is defeated by `TRIAL_TARGET  = ` or `TRIAL_TARGET="native_undo"`, and it was the
+        # only guard here.
+        import ast
         import external_write.write_authorization as wa
         self.assertIs(wa.TRIAL_TARGET, write_gate.TRIAL_TARGET)
-        source = Path(inspect.getsourcefile(wa)).read_text(encoding="utf-8")
-        self.assertNotIn("TRIAL_TARGET = ", source)
+        tree = ast.parse(Path(inspect.getsourcefile(wa)).read_text(encoding="utf-8"))
+        bindings = []
+        for node in ast.walk(tree):
+            targets = ([node.target] if isinstance(node, ast.AnnAssign)
+                       else getattr(node, "targets", []))
+            for t in targets:
+                for name in ast.walk(t):
+                    if isinstance(name, ast.Name) and name.id == "TRIAL_TARGET":
+                        bindings.append(node.lineno)
+        self.assertEqual(
+            bindings, [],
+            "write_authorization must import TRIAL_TARGET, never bind it — a second "
+            f"assignment was found at line(s) {bindings}")
+        # ... and the gate is where the one binding lives.
+        gate_tree = ast.parse(Path(inspect.getsourcefile(write_gate)).read_text("utf-8"))
+        gate_bindings = [n.lineno for n in ast.walk(gate_tree)
+                         if isinstance(n, ast.Assign)
+                         and any(isinstance(t, ast.Name) and t.id == "TRIAL_TARGET"
+                                 for t in n.targets)]
+        self.assertEqual(len(gate_bindings), 1, gate_bindings)
 
     def test_the_trial_target_is_a_live_bounded_target(self):
         self.assertIn(write_gate.TRIAL_TARGET, LIVE_BOUNDED_TEST_TARGETS)

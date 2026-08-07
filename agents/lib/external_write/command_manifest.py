@@ -250,6 +250,25 @@ def is_allowlist_eligible(entry) -> bool:
 # of its behaviour is precisely the by-intent reasoning this manifest exists to
 # replace, and it is the same call already made for `trial-recovery`'s restore.
 #
+# `record-trial-declaration` is the operator saying a capability may be TRIALLED
+# (`capability_registration.py`'s trial-declaration mode): it records, on the operator's
+# own words, that a capability may undergo a real bounded write to the live record which
+# is then put back. LIVE_WRITE / writes_external=True.
+#
+# Same two reasons as `acknowledge-writer` and `repudiate-acceptance`, and stated rather
+# than inherited. Taken literally it performs no external write -- it adds a declaration to
+# a local descriptor file. It is classified live-write because it sits on the AUTHORIZATION
+# path (it is the declaration a bounded live write is authorized against, and without it
+# the gate refuses), and because what it records IS the operator's decision, in their own
+# words. An allow-eligible entry would let an agent declare a capability trialable without
+# ever asking them -- forged consent, at the surface that authorizes a real change to the
+# operator's own record.
+#
+# The prefix names the MODULE, not the mode, so it also covers that module's other
+# operator-invocable mode (landing a capability's first declaration), which writes the same
+# trust file and was previously unclassified. Over-stating risk costs a prompt; understating
+# it costs the operator's authority.
+#
 # The prefix is hand-spelled here, like the five above, rather than imported from
 # `trial_recovery.RECOVERY_ENTRYPOINT_REL`: this module is loaded by the
 # settings-allowlist build and the PreToolUse hook, and importing it from here
@@ -335,6 +354,13 @@ BASELINE_COMMANDS: Tuple[CommandEntry, ...] = (
     CommandEntry(
         name="repudiate-acceptance",
         command_prefix="python3 agents/lib/external_write/acceptance_repudiation.py",
+        command_class=LIVE_WRITE,
+        writes_external=True,
+        allowed_outputs=(),
+    ),
+    CommandEntry(
+        name="record-trial-declaration",
+        command_prefix="python3 agents/lib/external_write/capability_registration.py",
         command_class=LIVE_WRITE,
         writes_external=True,
         allowed_outputs=(),

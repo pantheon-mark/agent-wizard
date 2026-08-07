@@ -332,6 +332,83 @@ def _check_evidence_predicates(op_kind: str,
         "called.)")]
 
 
+# ---------------------------------------------------------------------------
+# The undo declaration's REPAIR — a command, not an instruction to write code
+# ---------------------------------------------------------------------------
+# Every clause-(c) refusal below used to end at "declare
+# UNDO_IS_ABSOLUTE_STATE_RESTORE = True on the adapter class" -- an instruction
+# addressed to code a non-technical operator cannot write, naming no way to
+# perform it. A refusal that names no performable exit is a state the operator
+# cannot leave, which is the failure this whole family of gates exists to close.
+#
+# There IS a way to perform it: a toolkit command that reads the answer a person
+# reached and records it at the class the kernel actually reads, refusing to
+# create the site, refusing to replace an answer already reviewed, and refusing
+# to run at all without the operator's own words. This module names it.
+#
+# It records; it does NOT decide. Nothing here, and nothing in that command,
+# tells anyone whether the undo restores the prior state -- that judgment is
+# made by a person who read `undo_one`, and the command carries their words to
+# disk beside the declaration. A machine may record an operator's token and must
+# never infer it.
+#
+# The command lives in the toolkit, not in this project, so its path follows the
+# `${WIZARD_HOME:-$HOME/agent-wizard}` convention the capability-scaffold command
+# already uses. Its name and flags are HAND-SPELLED here for the same reason the
+# command manifest hand-spells its prefixes: this module is imported on the
+# trial-eligibility path inside the operator's project and must not reach into
+# the toolkit tree for a string. The agreement is pinned at build time instead --
+# see test_external_write_trial_eligibility's
+# `test_the_named_recorder_command_agrees_with_the_real_tool`, which fails if the
+# two ever diverge.
+UNDO_DECLARATION_RECORDER_COMMAND = (
+    'python3 "${WIZARD_HOME:-$HOME/agent-wizard}/scripts/lib/undo_declaration_record.py"')
+UNDO_DECLARATION_RECORDER_MODULE_FLAG = "--adapter-module"
+UNDO_DECLARATION_RECORDER_CLASS_FLAG = "--adapter-class"
+UNDO_DECLARATION_RECORDER_APPROVAL_FLAG = "--operator-approval"
+
+#: The emitted package the operator's adapter modules live in, used only to turn
+#: a registered class's own ``__module__`` into a path a person can type. It is
+#: never used to decide anything.
+_EMITTED_LIB_PACKAGE = "external_write"
+_EMITTED_LIB_DIR = "agents/lib/external_write"
+
+
+def _recorder_repair_sentence(dispatch: Optional[AdapterDispatch]) -> str:
+    """The performable half of a clause-(c) refusal: the command that records the
+    answer, with the registered class named from the REGISTRY rather than guessed.
+
+    Renders no fill-in blank for the operator's words. A blank printed in a
+    refusal is a blank that can be pasted back unedited, and the words that
+    authorize a safety declaration must be the operator's own; the command's own
+    usage line is where a blank belongs, next to the parser that refuses it.
+
+    The module path is rendered only when the registered class's own
+    ``__module__`` is inside the emitted package -- Python's own record of where
+    the class was defined, not a filename inferred from a stem. Anything else and
+    the sentence describes the file instead of naming a path that might be wrong.
+    """
+    cls = type(dispatch.instance) if dispatch is not None else None
+    class_name = getattr(cls, "__name__", None)
+    module_name = getattr(cls, "__module__", "") or ""
+    prefix = f"{_EMITTED_LIB_PACKAGE}."
+    if module_name.startswith(prefix) and module_name.count(".") == 1:
+        where = f"{_EMITTED_LIB_DIR}/{module_name[len(prefix):]}.py"
+    else:
+        where = "the adapter module that defines it"
+    named_class = (f" {UNDO_DECLARATION_RECORDER_CLASS_FLAG} {class_name}"
+                   if class_name else "")
+    return (
+        " That answer can be recorded for you rather than hand-edited into the "
+        f"code: run {UNDO_DECLARATION_RECORDER_COMMAND} "
+        f"{UNDO_DECLARATION_RECORDER_MODULE_FLAG} {where}{named_class} "
+        f"{UNDO_DECLARATION_RECORDER_APPROVAL_FLAG} followed by the operator's "
+        "own words. It records the answer a person reached after reading "
+        "undo_one; it never decides that answer, it will not create the "
+        "declaration if it is missing, and it will not replace one already "
+        "reviewed.")
+
+
 def _check_absolute_state_restore(op_kind: str,
                                   dispatch: Optional[AdapterDispatch],
                                   ) -> List[ClauseRefusal]:
@@ -388,7 +465,7 @@ def _check_absolute_state_restore(op_kind: str,
             "not consent for replacement code. Fix step: if this class's own "
             "undo_one restores the recorded PRIOR state absolutely, declare "
             f"{UNDO_IDEMPOTENCY_DECLARATION_ATTR} = True on THIS class, next to "
-            "the undo_one it describes.")]
+            "the undo_one it describes." + _recorder_repair_sentence(dispatch))]
     if declared is None:
         observed = (f"the adapter class declares no "
                     f"{UNDO_IDEMPOTENCY_DECLARATION_ATTR} at all")
@@ -413,7 +490,7 @@ def _check_absolute_state_restore(op_kind: str,
         f"{UNDO_IDEMPOTENCY_DECLARATION_ATTR} = True on the adapter class. The "
         "kernel cannot check that claim, so declaring it for a compensating "
         "action is a false declaration that will surface as an unverifiable "
-        "restoration mid-trial.")]
+        "restoration mid-trial." + _recorder_repair_sentence(dispatch))]
 
 
 # Returned by `_first_non_string_mapping_key` to mean "every mapping key is a

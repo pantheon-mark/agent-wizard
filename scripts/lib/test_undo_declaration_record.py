@@ -151,10 +151,43 @@ class RefusesRatherThanGuessingTest(unittest.TestCase):
         self.assertIn("already records", res.reason)
         self.assertIs(_declared_value(res.source), True)
 
+    #: The two diagnoses, and the phrase that belongs to ONE of them only.
+    #:
+    #: Why this shape. Both branches used to be pinned by `assertIn("Repair:", …)` alone,
+    #: and a probe proved that swapping the two branch conditions — so a missing site gets
+    #: the superseded diagnosis and vice versa — left the whole suite green. `"Repair:"` has
+    #: cardinality >=5 over this function's refusal population and `"upgrade"` appears in
+    #: BOTH texts, so neither could tell the branches apart. The question to ask of any
+    #: assertion is how many of the outcomes it could have received would satisfy it; for
+    #: those two the answer was "most of them".
+    #:
+    #: These anchors are INTERIM and marked so in place: they are refusal PROSE, because
+    #: `RecordResult` carries no typed diagnosis field. When one exists, retarget both at it
+    #: and delete this table. Each phrase is asserted present in its own branch AND absent
+    #: from the other, so a swap fails in two directions rather than one.
+    _DIAGNOSIS = {
+        "missing": "no place to record this yet",
+        "superseded": "overrides the undo step",
+    }
+
+    def _pin_diagnosis(self, reason, expected):
+        self.assertIn(self._DIAGNOSIS[expected], reason,
+                      f"this branch must give the {expected!r} diagnosis")
+        for other, phrase in self._DIAGNOSIS.items():
+            if other != expected:
+                self.assertNotIn(
+                    phrase, reason,
+                    f"the {expected!r} branch must not give the {other!r} diagnosis — a "
+                    "swap of the two branch conditions is exactly what this catches")
+
     def test_a_missing_declaration_site_refuses_and_names_the_upgrade(self):
         res = self._unchanged(_module(declaration=""))
         self.assertIn("Repair:", res.reason)
         self.assertIn("upgrade", res.reason)
+        self._pin_diagnosis(res.reason, "missing")
+        # The class named must be the one that DEFINES undo_one — the class an operator
+        # would otherwise go looking at the wrong one of.
+        self.assertIn("InboxLabelsAdapter", res.reason)
 
     def test_a_superseded_declaration_refuses_rather_than_recording_where_it_is_not_read(self):
         # The declaration sits on a base; the registered class OVERRIDES undo_one below it, so
@@ -175,6 +208,34 @@ class RefusesRatherThanGuessingTest(unittest.TestCase):
         )
         res = self._unchanged(src)
         self.assertIn("Repair:", res.reason)
+        self._pin_diagnosis(res.reason, "superseded")
+        # Both classes are named, and in their own roles: the one carrying the stale claim
+        # and the one whose override makes it stale. Naming only one sends the reader to the
+        # wrong class, which is the entire point of separating these two diagnoses.
+        self.assertIn("BaseAdapter", res.reason)
+        self.assertIn("InboxLabelsAdapter", res.reason)
+
+    def test_the_two_diagnoses_share_no_anchor(self):
+        """The anchors above are only worth their cost if they are disjoint over the two
+        outcomes. Measured here rather than assumed: each branch's own phrase must appear in
+        its text and in no other branch's."""
+        missing = rec.plan_undo_declaration_record(
+            _module(declaration=""), operator_approval=APPROVAL)
+        superseded_src = (
+            "from external_write.adapter_registry import register_adapter\n"
+            "\n\nclass BaseAdapter:\n"
+            "    UNDO_IS_ABSOLUTE_STATE_RESTORE = False\n"
+            "    def undo_one(self, unit, undo_ref):\n        return None\n"
+            "\n\nclass InboxLabelsAdapter(BaseAdapter):\n"
+            "    def undo_one(self, unit, undo_ref):\n        return None\n"
+            "\n\nregister_adapter('label_change', InboxLabelsAdapter())\n")
+        superseded = rec.plan_undo_declaration_record(
+            superseded_src, operator_approval=APPROVAL)
+        self.assertFalse(missing.recorded)
+        self.assertFalse(superseded.recorded)
+        self.assertNotEqual(missing.reason, superseded.reason)
+        for outcome, expected in ((missing, "missing"), (superseded, "superseded")):
+            self._pin_diagnosis(outcome.reason, expected)
 
     def test_a_non_literal_declaration_is_left_exactly_as_it_is(self):
         src = _module(declaration="    UNDO_IS_ABSOLUTE_STATE_RESTORE = _decide()\n")
