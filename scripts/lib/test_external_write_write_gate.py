@@ -762,6 +762,188 @@ class TestLiveNativeUndoGating(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+# The ADDITIVE trial declaration — a capability may declare that it may be trialled
+# IN ADDITION to the ordinary test target its operator already chose
+# ---------------------------------------------------------------------------
+
+_TRIAL_VALUE_UNSET = object()  # distinct from None, which is itself a value under test
+
+
+def _trial_pair_entries(*, with_trial_key, ordinary="bounded_sample",
+                        trial_value=_TRIAL_VALUE_UNSET):
+    """Two descriptor sets that differ in EXACTLY ONE respect: whether the entry carries the
+    additive trial key (and, when it does, what value it holds). Everything else — id, risk
+    class, cap, acceptance, the ordinary declaration — is identical, so anything that refuses
+    one arm for an unrelated reason refuses BOTH and the paired assertion fails rather than
+    passing vacuously."""
+    entry = _accepted_entry(accepted=False, declared_test_target=ordinary,
+                            risk_class="irreversible_external", blast_radius_cap=2)
+    if with_trial_key:
+        entry[write_gate.TRIAL_DECLARATION_KEY] = (
+            write_gate.TRIAL_TARGET if trial_value is _TRIAL_VALUE_UNSET else trial_value)
+    return [entry]
+
+
+class TestAdditiveTrialDeclaration(unittest.TestCase):
+    """Every assertion here is one half of a PAIR whose two arms differ in exactly one respect.
+
+    The reason this shape and not a reason-text match: a live-bounded gate call has several
+    independent refusal sources (absent identity, no matching entry, ambiguous entries, the
+    recovery floor, the mandatory cap, the ledger, the bound-surface check). A single-arm
+    assertion that "it refused" cannot tell which of them fired, and a single-arm assertion
+    that some short string appears in the reason is satisfied by most of them. A pair pins the
+    claim structurally: the ONLY difference between the two runs is the field under test, so
+    the field under test is what flipped the outcome.
+
+    The permit arm additionally asserts the ledger CONSUMED a slot. That distinguishes the
+    live-enforcement funnel's permit from the isolated branch's `_PERMIT`, which reaches no
+    ledger at all — so "it was permitted" cannot be satisfied by the gate short-circuiting
+    somewhere earlier."""
+
+    def _run(self, ds, target, led=None):
+        led = InvocationLedger() if led is None else led
+        op = _op("delete_record")
+        r = run_operation(op, _receipt(op), _AcceptingClient(),
+                          target=target, descriptor_set=ds, cap_ledger=led,
+                          capability_id=CAPABILITY_ID, bound_surface=BOUND_SURFACE)
+        return r, led
+
+    def test_trial_key_is_what_flips_a_native_undo_refusal_into_a_funnelled_permit(self):
+        # Arm A: the descriptor declares only its ordinary test target (the shape every
+        # released bundle and both real operator descriptors hold). A trial is REFUSED and
+        # nothing is consumed.
+        without, led_without = self._run(
+            _trial_pair_entries(with_trial_key=False), write_gate.TRIAL_TARGET)
+        self.assertEqual(without.status, "refused")
+        self.assertEqual(led_without.count(f"{BOUND_SURFACE}::delete_record"), 0)
+
+        # Arm B: byte-for-byte the same descriptor plus the additive trial declaration. Now
+        # the trial runs THROUGH the live-enforcement funnel — proven by the ledger slot, not
+        # by the word "written" alone.
+        with_key, led_with = self._run(
+            _trial_pair_entries(with_trial_key=True), write_gate.TRIAL_TARGET)
+        self.assertEqual(with_key.status, "written", with_key.detail)
+        self.assertEqual(led_with.count(f"{BOUND_SURFACE}::delete_record"), 1)
+
+    def test_the_operators_existing_test_target_still_works_with_the_trial_key_present(self):
+        # ADDITIVE, not an overwrite: recording a trial declaration must not cost the
+        # capability the declaration it already had. Both arms request the ORDINARY target;
+        # both must be permitted through the funnel.
+        for with_trial_key in (False, True):
+            with self.subTest(with_trial_key=with_trial_key):
+                r, led = self._run(
+                    _trial_pair_entries(with_trial_key=with_trial_key), "bounded_sample")
+                self.assertEqual(r.status, "written", r.detail)
+                self.assertEqual(led.count(f"{BOUND_SURFACE}::delete_record"), 1)
+
+    def test_the_trial_key_grants_the_trial_target_and_no_other(self):
+        # The key names the trial and grants only the trial, and that has TWO independent
+        # halves. Both are tested, because a mutation battery showed that testing only the
+        # first leaves the second unfalsified.
+        #
+        # Half one — the VALUE must be the trial token. A descriptor carrying 'bounded_sample'
+        # in the trial key declares NOTHING; otherwise the key would be a second,
+        # differently-named `declared_test_target` and a hand edit could use it to widen a
+        # capability into an intent nobody recorded.
+        ds = _trial_pair_entries(with_trial_key=True, ordinary="copy",
+                                 trial_value="bounded_sample")
+        refused, led = self._run(ds, "bounded_sample")
+        self.assertEqual(refused.status, "refused")
+        self.assertEqual(led.count(f"{BOUND_SURFACE}::delete_record"), 0)
+
+        # Half two — the REQUESTED target must be the trial target. A capability declared for
+        # a trial has not thereby been declared for the OTHER live-bounded target: the entry
+        # below holds the real trial token, and a `bounded_sample` request must still refuse.
+        # Without this, "the key grants only the trial" is unfalsifiable on the requested-target
+        # side and the key would behave as a blanket live-bounded declaration.
+        ds_real_token = _trial_pair_entries(with_trial_key=True, ordinary="copy")
+        wrong_target, led_wrong = self._run(ds_real_token, "bounded_sample")
+        self.assertEqual(wrong_target.status, "refused")
+        self.assertEqual(led_wrong.count(f"{BOUND_SURFACE}::delete_record"), 0)
+
+        # Control differing in exactly one respect from the run directly above — the requested
+        # target — so the refusal is the key's narrowness, not the entry being unusable.
+        permitted, led2 = self._run(ds_real_token, write_gate.TRIAL_TARGET)
+        self.assertEqual(permitted.status, "written", permitted.detail)
+        self.assertEqual(led2.count(f"{BOUND_SURFACE}::delete_record"), 1)
+
+    def test_absent_blank_and_wrong_typed_trial_declarations_all_refuse(self):
+        # Silence is not permission, and neither is a truthy-looking non-token. Each arm is
+        # paired against the same entry holding the real token, which is permitted — so a
+        # refusal here can never be an unrelated gate condition refusing everything.
+        for bad in (None, "", "   ", True, 1, ["native_undo"], {"target": "native_undo"},
+                    "NATIVE_UNDO", "native undo", "live"):
+            with self.subTest(bad=bad):
+                ds = _trial_pair_entries(with_trial_key=True, trial_value=bad)
+                r, led = self._run(ds, write_gate.TRIAL_TARGET)
+                self.assertEqual(r.status, "refused")
+                self.assertEqual(led.count(f"{BOUND_SURFACE}::delete_record"), 0)
+        good, led_good = self._run(
+            _trial_pair_entries(with_trial_key=True), write_gate.TRIAL_TARGET)
+        self.assertEqual(good.status, "written", good.detail)
+        self.assertEqual(led_good.count(f"{BOUND_SURFACE}::delete_record"), 1)
+
+    def test_a_string_form_descriptor_cannot_acquire_trial_intent_by_upgrade(self):
+        # BACK-COMPAT, in the fail-CLOSED direction, on the exact shape that is on disk in
+        # every released bundle and in both real operator descriptors: `declared_test_target`
+        # a plain string, no trial key anywhere. It keeps working for the intent it declares
+        # and gains no other. Asserted on a REAL released-bundle-shaped entry rather than on
+        # this file's own helper, so the fixture cannot quietly acquire the new key.
+        released_shape = {
+            "id": CAPABILITY_ID, "name": "Dad's inbox — trash & file (reversible label moves)",
+            "action_class": "mutate (message label add/remove)",
+            "risk_class": "irreversible_external",
+            "recovery_profile_ref": "spec.md § Recovery Profile",
+            "declared_test_target": "bounded_sample", "blast_radius_cap": 2,
+            "accepted": False, "phase_id": "phase5",
+        }
+        self.assertNotIn(write_gate.TRIAL_DECLARATION_KEY, released_shape)
+        r, led = self._run([released_shape], write_gate.TRIAL_TARGET)
+        self.assertEqual(r.status, "refused")
+        self.assertEqual(led.count(f"{BOUND_SURFACE}::delete_record"), 0)
+        # ... and the intent it DOES declare is untouched.
+        ok, led_ok = self._run([released_shape], "bounded_sample")
+        self.assertEqual(ok.status, "written", ok.detail)
+        self.assertEqual(led_ok.count(f"{BOUND_SURFACE}::delete_record"), 1)
+
+    def test_the_trial_refusal_names_a_repair_the_operator_can_perform(self):
+        # A gate must never create a state the operator cannot leave. INTERIM ANCHOR: this
+        # matches the refusal PROSE because the repair is prose — there is no typed key on a
+        # GateDecision carrying "what to do next" yet. The diagnosis-bearing refusal work is
+        # where that key belongs; when it exists, retarget this at it. The anchor is paired
+        # with a control (the ordinary-target refusal below carries NO repair), so it cannot
+        # pass by matching some other refusal that happens to contain the same words.
+        refused, _ = self._run(
+            _trial_pair_entries(with_trial_key=False), write_gate.TRIAL_TARGET)
+        self.assertEqual(refused.status, "refused")
+        reason = refused.detail["reason"]
+        self.assertIn("--record-trial-declaration", reason)
+        self.assertIn("--operator-approval", reason)
+        other, _ = self._run(
+            _trial_pair_entries(with_trial_key=False, ordinary="copy"), "bounded_sample")
+        self.assertEqual(other.status, "refused")
+        self.assertNotIn("--record-trial-declaration", other.detail["reason"])
+
+
+class TestTrialTargetHasOneSpelling(unittest.TestCase):
+    def test_write_authorization_reads_the_gates_constant(self):
+        # Single source, never re-spelled: `write_authorization` must not carry its own copy
+        # of the trial target's value. Identity, not equality — two equal string literals in
+        # two modules are exactly the drift this pins against, and short strings are interned
+        # so `is` on the VALUE would pass either way. Assert the MODULE ATTRIBUTE resolves to
+        # the same object the gate defines, and that write_authorization's own source contains
+        # no second assignment of it.
+        import external_write.write_authorization as wa
+        self.assertIs(wa.TRIAL_TARGET, write_gate.TRIAL_TARGET)
+        source = Path(inspect.getsourcefile(wa)).read_text(encoding="utf-8")
+        self.assertNotIn("TRIAL_TARGET = ", source)
+
+    def test_the_trial_target_is_a_live_bounded_target(self):
+        self.assertIn(write_gate.TRIAL_TARGET, LIVE_BOUNDED_TEST_TARGETS)
+        self.assertNotIn(write_gate.TRIAL_TARGET, ISOLATED_TEST_TARGETS)
+
+
+# ---------------------------------------------------------------------------
 # T1 — R5: mandatory blast-radius cap for EVERY gated risk class on live/live-bounded
 # ---------------------------------------------------------------------------
 

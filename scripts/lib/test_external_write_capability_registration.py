@@ -33,6 +33,7 @@ from external_write.capability_registration import (  # noqa: E402
     REGISTERED_ENTRY_KEYS,
     CO_PROTECTED_RISK_CLASSES,
 )
+from external_write import write_gate  # noqa: E402
 from external_write.write_gate import (  # noqa: E402
     GATED_RISK_CLASSES,
     load_descriptor_set,
@@ -530,6 +531,312 @@ class CeremonyRoundTripTest(unittest.TestCase):
         # The ceremony flipped exactly this descriptor.
         flipped = {e["id"]: e for e in p.entries()}["google_sheets"]
         self.assertIs(flipped["accepted"], True)
+
+
+APPROVAL = "That's an exact restore. Record it as such."
+
+
+class RecordTrialDeclarationTest(unittest.TestCase):
+    """The RE-declaration path: a capability that is already registered gains the additional
+    declaration that it may be trialled, WITHOUT losing the test target its operator chose.
+
+    Byte assertions here read `read_bytes()`, not `read_text()`: a refusal that "wrote nothing"
+    is a claim about bytes, and text reads normalise line endings on both sides."""
+
+    def setUp(self):
+        self._td = TemporaryDirectory()
+        self.tmp = self._td.name
+        self.p = _Project(self.tmp, descriptors=_base())
+        reg = self.p.call(_declared(id="inbox_management", name="Dad's inbox",
+                                    risk_class="sensitive_data",
+                                    declared_test_target="bounded_sample",
+                                    blast_radius_cap=25))
+        self.assertTrue(reg.registered, reg.reason)
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    def _record(self, cap_id="inbox_management", *, approval=APPROVAL, **kw):
+        return cr.record_trial_declaration(
+            cap_id, operator_approval=approval,
+            descriptor_set_path=str(self.p.set_path),
+            co_protected_path=str(self.p.co_path), **kw)
+
+    def _entry(self, cap_id="inbox_management"):
+        return {e["id"]: e for e in self.p.entries()}[cap_id]
+
+    # -- the property the whole task exists for ---------------------------------------
+
+    def test_the_existing_choice_is_kept_and_the_trial_declaration_is_added_beside_it(self):
+        before = self._entry()
+        self.assertEqual(before["declared_test_target"], "bounded_sample")
+        res = self._record()
+        self.assertTrue(res.registered, res.reason)
+        after = self._entry()
+        # The operator's existing declaration is untouched — value AND the rest of the entry.
+        self.assertEqual(after["declared_test_target"], "bounded_sample")
+        for key in REGISTERED_ENTRY_KEYS:
+            self.assertEqual(after[key], before[key], f"{key} must be carried through unchanged")
+        # ... and the trial declaration now sits beside it, with the operator's own words.
+        self.assertEqual(after[write_gate.TRIAL_DECLARATION_KEY], write_gate.TRIAL_TARGET)
+        self.assertEqual(after[write_gate.TRIAL_DECLARATION_APPROVAL_KEY], APPROVAL)
+
+    def test_the_gate_refuses_the_trial_before_and_permits_it_after(self):
+        # The claim A2 makes, measured through the REAL gate rather than by inspecting a dict:
+        # the same call, on the same descriptor set, differing only in whether the declaration
+        # has been recorded. An unrelated refusal would refuse both arms and this would fail.
+        # The join is (declared id AND effective risk class), so the op_kind driving the gate
+        # must carry the descriptor's own risk class — recording a declaration does not, and
+        # must not, make a capability selectable at a risk level it never declared.
+        from external_write import contracts as contracts_mod
+        from external_write.contracts import OperationContract
+        contracts_mod.OPERATION_CONTRACTS["_trial_decl_probe"] = OperationContract(
+            op_kind="_trial_decl_probe", writes=("Labels",), produces=(),
+            dependency_set=("adapters.py",), verifier_set=("prestate_snapshot_diff_v1",),
+            introduces_persistent_binding=False, risk_class="sensitive_data",
+            blast_radius_cap=25)
+        self.addCleanup(contracts_mod.OPERATION_CONTRACTS.pop, "_trial_decl_probe", None)
+
+        def gate():
+            op = Operation(surface="inbox-labels", object_id="msg:1", field="__record__",
+                           new_value="<x>", op_kind="_trial_decl_probe", batch_id="b1")
+            return evaluate_write_gate(
+                op, target=write_gate.TRIAL_TARGET,
+                descriptor_set=load_descriptor_set(str(self.p.set_path)),
+                cap_ledger=InvocationLedger(), capability_id="inbox_management",
+                bound_surface="inbox-labels")
+
+        before = gate()
+        self.assertFalse(before.permitted)
+        self.assertTrue(self._record().registered)
+        after = gate()
+        self.assertTrue(after.permitted, after.refusal.detail if after.refusal else None)
+
+    def test_recording_is_never_a_path_to_accepted_true(self):
+        self.assertTrue(self._record().registered)
+        self.assertIs(self._entry()["accepted"], False)
+
+    def test_other_entries_are_carried_through_untouched(self):
+        before = [e for e in self.p.entries() if e["id"] != "inbox_management"]
+        self.assertTrue(self._record().registered)
+        after = [e for e in self.p.entries() if e["id"] != "inbox_management"]
+        self.assertEqual(before, after)
+
+    def test_a_gated_capability_regenerates_the_co_protected_table_in_the_same_operation(self):
+        res = self._record()
+        self.assertTrue(res.registered, res.reason)
+        self.assertTrue(res.co_protected_updated)
+        self.assertIn("Dad's inbox", self.p.co_path.read_text(encoding="utf-8"))
+
+    # -- the operator's token is the ONLY thing that authorizes the write ---------------
+
+    def test_no_operator_words_means_no_write(self):
+        # Paired against the accepted case below, so "it refused" cannot be some other
+        # condition refusing everything: the ONLY difference between the arms is the token.
+        for bad in (None, "", "   ", 0, True, ["yes"], {"words": "yes"},
+                    cr.TRIAL_APPROVAL_PLACEHOLDER,
+                    "  " + cr.TRIAL_APPROVAL_PLACEHOLDER + "  "):
+            with self.subTest(bad=bad):
+                set_before, co_before = self.p.set_bytes(), self.p.co_bytes()
+                res = self._record(approval=bad)
+                self.assertFalse(res.registered)
+                self.assertIsNotNone(res.reason)
+                self.assertEqual(self.p.set_bytes(), set_before, "refusal must write nothing")
+                self.assertEqual(self.p.co_bytes(), co_before, "refusal must write nothing")
+                self.assertNotIn(write_gate.TRIAL_DECLARATION_KEY, self._entry())
+        good = self._record(approval="I approve one trial label change, put straight back.")
+        self.assertTrue(good.registered, good.reason)
+        self.assertEqual(self._entry()[write_gate.TRIAL_DECLARATION_APPROVAL_KEY],
+                         "I approve one trial label change, put straight back.")
+
+    def test_operator_words_that_merely_contain_the_placeholder_are_accepted(self):
+        # Only the placeholder ITSELF is refused. An operator who quotes it while saying
+        # something real is not blocked — over-firing here would be a state they cannot leave.
+        words = f"Yes — replace {cr.TRIAL_APPROVAL_PLACEHOLDER} with mine: go."
+        self.assertTrue(self._record(approval=words).registered)
+        self.assertEqual(self._entry()[write_gate.TRIAL_DECLARATION_APPROVAL_KEY], words)
+
+    # -- selection: join on the declared id, refuse on zero and on ambiguity -------------
+
+    def test_an_unknown_id_refuses_and_names_a_repair(self):
+        before = self.p.set_bytes()
+        res = self._record("not_a_capability")
+        self.assertFalse(res.registered)
+        self.assertIn("Repair:", res.reason)
+        self.assertEqual(self.p.set_bytes(), before)
+
+    def test_a_surface_is_not_an_id(self):
+        # The real estate's inbox capability declares SURFACE "inbox-labels" and id
+        # "inbox_management". Naming the surface selects nothing — never a fuzzy match.
+        res = self._record("inbox-labels")
+        self.assertFalse(res.registered)
+
+    def test_two_entries_claiming_one_id_refuse_rather_than_picking_one(self):
+        entries = self.p.entries()
+        twin = dict(self._entry())
+        entries.append(twin)
+        self.p.set_path.write_text(json.dumps(entries, indent=2, ensure_ascii=False) + "\n",
+                                   encoding="utf-8")
+        before = self.p.set_bytes()
+        res = self._record()
+        self.assertFalse(res.registered)
+        self.assertIn("Repair:", res.reason)
+        self.assertEqual(self.p.set_bytes(), before)
+
+    def test_a_builtin_placeholder_is_never_declarable_for_a_trial(self):
+        base_id = [e["id"] for e in self.p.entries()
+                   if str(e["id"]).startswith(cr.BASE_DESCRIPTOR_ID_PREFIX)][0]
+        before = self.p.set_bytes()
+        res = self._record(base_id)
+        self.assertFalse(res.registered)
+        self.assertEqual(self.p.set_bytes(), before)
+
+    # -- idempotence and non-destruction ------------------------------------------------
+
+    def test_recording_twice_writes_nothing_the_second_time(self):
+        self.assertTrue(self._record().registered)
+        after_first = self.p.set_bytes()
+        second = self._record(approval="different words entirely")
+        self.assertTrue(second.registered, second.reason)
+        self.assertIsNotNone(second.note)
+        self.assertEqual(self.p.set_bytes(), after_first,
+                         "a re-run must not overwrite the approval already on file")
+        self.assertEqual(self._entry()[write_gate.TRIAL_DECLARATION_APPROVAL_KEY], APPROVAL)
+
+    def test_a_capability_already_declaring_the_trial_target_gains_no_second_key(self):
+        entries = self.p.entries()
+        for e in entries:
+            if e["id"] == "inbox_management":
+                e["declared_test_target"] = write_gate.TRIAL_TARGET
+        self.p.set_path.write_text(json.dumps(entries, indent=2, ensure_ascii=False) + "\n",
+                                   encoding="utf-8")
+        before = self.p.set_bytes()
+        res = self._record()
+        self.assertTrue(res.registered, res.reason)
+        self.assertIsNotNone(res.note)
+        self.assertEqual(self.p.set_bytes(), before)
+        self.assertNotIn(write_gate.TRIAL_DECLARATION_KEY, self._entry())
+
+    def test_a_foreign_value_in_the_declaration_slot_is_refused_not_overwritten(self):
+        entries = self.p.entries()
+        for e in entries:
+            if e["id"] == "inbox_management":
+                e[write_gate.TRIAL_DECLARATION_KEY] = "bounded_sample"
+        self.p.set_path.write_text(json.dumps(entries, indent=2, ensure_ascii=False) + "\n",
+                                   encoding="utf-8")
+        before = self.p.set_bytes()
+        res = self._record()
+        self.assertFalse(res.registered)
+        self.assertIn("Repair:", res.reason)
+        self.assertEqual(self.p.set_bytes(), before)
+        self.assertEqual(self._entry()[write_gate.TRIAL_DECLARATION_KEY], "bounded_sample")
+
+    # -- the fail-safe landing sequence is INHERITED, not re-implemented -----------------
+
+    def test_a_missing_co_protected_table_refuses_and_leaves_the_descriptor_set_alone(self):
+        self.p.co_path.unlink()
+        before = self.p.set_bytes()
+        res = self._record()
+        self.assertFalse(res.registered)
+        self.assertEqual(self.p.set_bytes(), before)
+        self.assertNotIn(write_gate.TRIAL_DECLARATION_KEY, self._entry())
+
+    def test_one_landing_sequence_serves_both_writers(self):
+        # Not a second copy: both entry points reach the descriptor set through the same
+        # function. Pinned structurally (the call graph), not by reading the code's shape.
+        import ast as _ast
+        source = Path(cr.__file__).read_text(encoding="utf-8")
+        tree = _ast.parse(source)
+        callers = set()
+        for node in _ast.walk(tree):
+            if not isinstance(node, _ast.FunctionDef):
+                continue
+            for sub in _ast.walk(node):
+                if (isinstance(sub, _ast.Call) and isinstance(sub.func, _ast.Name)
+                        and sub.func.id == "_land_descriptor_set"):
+                    callers.add(node.name)
+        self.assertEqual(callers, {"register_declared_capability", "record_trial_declaration"})
+        # And nothing else writes the descriptor set behind its back.
+        writers = set()
+        for node in _ast.walk(tree):
+            if not isinstance(node, _ast.FunctionDef):
+                continue
+            for sub in _ast.walk(node):
+                if (isinstance(sub, _ast.Call) and isinstance(sub.func, _ast.Name)
+                        and sub.func.id == "_atomic_write_text"):
+                    writers.add(node.name)
+        self.assertEqual(writers, {"_land_descriptor_set"})
+
+
+class RecordTrialDeclarationCliTest(unittest.TestCase):
+    """The command is the operator's reach. A mechanism nothing can invoke is not reachable, so
+    this drives the real CLI in a subprocess rather than the function behind it."""
+
+    def setUp(self):
+        self._td = TemporaryDirectory()
+        self.tmp = self._td.name
+        self.p = _Project(self.tmp, descriptors=_base())
+        self.assertTrue(self.p.call(_declared(id="inbox_management", name="Dad's inbox",
+                                              risk_class="sensitive_data",
+                                              declared_test_target="bounded_sample",
+                                              blast_radius_cap=25)).registered)
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    def _cli(self, *args):
+        import subprocess
+        return subprocess.run(
+            [sys.executable, str(Path(cr.__file__)), *args,
+             "--descriptor-set", str(self.p.set_path),
+             "--co-protected", str(self.p.co_path),
+             "--project-root", str(self.tmp)],
+            capture_output=True, text=True)
+
+    def test_the_command_in_the_gates_repair_text_records_the_declaration(self):
+        r = self._cli(cr.FLAG_RECORD_TRIAL_DECLARATION, "inbox_management",
+                      cr.FLAG_APPROVAL, APPROVAL)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        entry = {e["id"]: e for e in self.p.entries()}["inbox_management"]
+        self.assertEqual(entry[write_gate.TRIAL_DECLARATION_KEY], write_gate.TRIAL_TARGET)
+        self.assertEqual(entry["declared_test_target"], "bounded_sample")
+
+    def test_the_rendered_placeholder_is_refused_by_the_command_that_renders_it(self):
+        before = self.p.set_bytes()
+        r = self._cli(cr.FLAG_RECORD_TRIAL_DECLARATION, "inbox_management",
+                      cr.FLAG_APPROVAL,
+                      cr.TRIAL_APPROVAL_PLACEHOLDER)
+        # Exit 2 — the strict parser refuses before the writer is ever reached, the same shape
+        # the other three confirmation entrypoints use. Paired with the accepting case above,
+        # so this is the blank being refused and not the command being broken.
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("replace it with your own words", (r.stderr or "").lower())
+        self.assertEqual(self.p.set_bytes(), before)
+
+    def test_the_two_modes_are_mutually_exclusive(self):
+        before = self.p.set_bytes()
+        r = self._cli(cr.FLAG_RECORD_TRIAL_DECLARATION, "inbox_management",
+                      cr.FLAG_APPROVAL, APPROVAL, "--descriptor", "/nonexistent.json")
+        self.assertEqual(r.returncode, 2)
+        self.assertEqual(self.p.set_bytes(), before)
+
+    def test_the_gates_repair_text_names_this_exact_command(self):
+        # Pins the refusal's prose to the flags it tells an operator to type. A rename on
+        # either side fails here rather than stranding an operator on a dead command.
+        op = Operation(surface="inbox-labels", object_id="msg:1", field="__record__",
+                       new_value="<x>", op_kind="delete_record", batch_id="b1")
+        # (any gated op_kind reaches the trial branch; the descriptor need not match, because
+        # the refusal under test is the one that fires when NO entry is selected.)
+        decision = evaluate_write_gate(
+            op, target=write_gate.TRIAL_TARGET,
+            descriptor_set=load_descriptor_set(str(self.p.set_path)),
+            cap_ledger=InvocationLedger(), capability_id="inbox_management",
+            bound_surface="inbox-labels")
+        self.assertFalse(decision.permitted)
+        reason = decision.refusal.detail["reason"]
+        self.assertIn(cr.FLAG_RECORD_TRIAL_DECLARATION, reason)
+        self.assertIn(cr.FLAG_APPROVAL, reason)
+        self.assertIn(Path(cr.__file__).name, reason)
 
 
 if __name__ == "__main__":

@@ -1134,6 +1134,12 @@ class EveryConfirmationEntrypointRefusesItsOwnPlaceholderTests(unittest.TestCase
         "acceptance_repudiation": ("CONFIRMATION_PLACEHOLDER", "parse_repudiation_args"),
         "writer_acknowledgement": ("CONFIRMATION_PLACEHOLDER", "parse_acknowledgement_args"),
         "trial_executor": ("APPROVAL_PLACEHOLDER", "parse_trial_args"),
+        # The fourth: recording that a capability may be trialled at all. It renders a blank
+        # for the operator's words in its own usage line, so it carries the same obligation as
+        # the three above — and this population caught it the moment the blank appeared, which
+        # is the whole point of discovering on the value's SHAPE rather than on a name.
+        "capability_registration": ("TRIAL_APPROVAL_PLACEHOLDER",
+                                    "parse_trial_declaration_args"),
     }
 
     def _modules_rendering_a_blank(self):

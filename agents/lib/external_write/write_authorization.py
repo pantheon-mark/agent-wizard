@@ -223,8 +223,8 @@ from external_write import trial_eligibility
 from external_write.adapter_registry import get_dispatch
 from external_write.operations import Operation, Result
 from external_write.write_gate import (
-    LIVE_BOUNDED_TEST_TARGETS, InvocationLedger, evaluate_write_gate,
-    resolve_effective_target,
+    LIVE_BOUNDED_TEST_TARGETS, TRIAL_TARGET, InvocationLedger,
+    evaluate_write_gate, resolve_effective_target,
 )
 
 
@@ -242,8 +242,14 @@ EXECUTION_INTENTS: Tuple[str, ...] = (EXECUTION_INTENT_ORDINARY,
 # the convention `write_gate` already established with "write_gate_v1".
 AUTHORIZATION_GATE_NAME = "write_authorization_v1"
 
-# The ONE target a trial may run against — deliberately narrower than the gate's
-# `LIVE_BOUNDED_TEST_TARGETS`, which this does NOT redefine.
+# `TRIAL_TARGET` — the ONE target a trial may run against — is deliberately narrower
+# than the gate's `LIVE_BOUNDED_TEST_TARGETS`, which this does NOT redefine.
+#
+# The VALUE is defined once, in `write_gate` (imported above, never re-spelled here):
+# the gate now has to know it too, because a capability may declare that it may be
+# trialled as an ADDITIVE second declaration, and the gate honours that declaration
+# for this target only. The reasoning for the narrowing lives here, with the module
+# that enforces it.
 #
 # Why one and not both. The two live-bounded targets are not interchangeable:
 # the gate's own branch distinguishes them as perform-then-revert
@@ -261,7 +267,6 @@ AUTHORIZATION_GATE_NAME = "write_authorization_v1"
 # declaration is unaffected — only the TRIAL intent is narrowed). Widening this
 # later is a one-line, reviewable change; an over-wide enforcement vocabulary
 # shipped silently is not.
-TRIAL_TARGET = "native_undo"
 
 
 class AuthorizationRequiredError(Exception):

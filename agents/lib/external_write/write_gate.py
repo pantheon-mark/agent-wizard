@@ -104,6 +104,33 @@ TEST_TARGETS = frozenset({"copy", "bounded_sample", "dry_run", "native_undo"})
 ISOLATED_TEST_TARGETS = frozenset({"copy", "dry_run"})
 LIVE_BOUNDED_TEST_TARGETS = frozenset({"bounded_sample", "native_undo"})
 
+# The ONE live-bounded target a journaled trial (apply -> verify -> undo -> verify-restored) runs
+# against. Defined HERE, in the module that owns the target vocabulary, and imported by
+# `write_authorization` — which holds the reasoning for why a trial is narrowed to this one of the
+# two live-bounded targets, and is the module that enforces the narrowing. One definition, so the
+# gate's additive trial declaration below and the trial's own target check can never be spelled
+# differently.
+TRIAL_TARGET = "native_undo"
+
+# The ADDITIVE trial declaration on a descriptor entry. A capability declares ONE ordinary test
+# target in `declared_test_target`; this second, independent key declares that the capability may
+# ALSO be trialled. It is additive by construction — recording it never touches, rewrites or
+# reinterprets `declared_test_target`, which stays the single validated string it has always been,
+# so every descriptor written by an earlier bundle keeps meaning exactly what it meant.
+#
+# It grants the TRIAL target and nothing else (see _declared_entry): a value other than
+# TRIAL_TARGET in this key grants nothing, so it can never be used to widen a capability into some
+# other test target. ABSENCE REFUSES — silence is not a trial declaration, and there is no fallback
+# arm. The operator-reachable writer that records it is
+# `capability_registration.record_trial_declaration`, which writes only on the operator's own
+# words and never infers the declaration from anything in the code.
+TRIAL_DECLARATION_KEY = "declared_trial_target"
+
+# The operator's own words authorizing the trial declaration above, recorded alongside it as
+# provenance. Nothing in this module reads it: it exists so the declaration on disk names the
+# operator turn it came from, and so a reviewer can tell a recorded decision from an assumed one.
+TRIAL_DECLARATION_APPROVAL_KEY = "declared_trial_target_approval"
+
 # The explicit live-target signal. A gated op must carry target=LIVE_TARGET affirmatively to
 # even attempt a live write — it can never reach live by omission.
 LIVE_TARGET = "live"
@@ -679,15 +706,33 @@ def _declared_entry(descriptor_set: Sequence[Dict[str, Any]], capability_id: Opt
     but:
       (a) does NOT require `accepted` — a LIVE_BOUNDED write is exactly the PRE-acceptance
           mechanism (a declared capability, not an accepted one).
-      (b) additionally requires `entry.get("declared_test_target") == target` EXACTLY.
-          `declared_test_target` is a single validated string (not a collection) — an entry
-          declared for 'copy' does not cover a 'bounded_sample' request, and vice versa."""
+      (b) additionally requires that the entry DECLARE this exact `target`, through one of two
+          independent, positive declarations. Both are exact string equality against a single
+          validated string; neither is a collection, and neither is a fallback for the other:
+
+            * `declared_test_target == target` — the capability's ordinary declaration. An
+              entry declared for 'copy' does not cover a 'bounded_sample' request, and vice
+              versa.
+            * TRIAL_DECLARATION_KEY == TRIAL_TARGET, when `target` IS TRIAL_TARGET — the
+              ADDITIVE trial declaration. A capability may declare more than one intent: it
+              may be trialled AND keep whatever ordinary test target its operator already
+              chose. The second declaration never overwrites or reinterprets the first.
+
+          The trial key is honoured ONLY for TRIAL_TARGET and only when it holds exactly that
+          value, so it can never cover a different live-bounded target: a descriptor carrying
+          TRIAL_DECLARATION_KEY = 'bounded_sample' declares nothing at all.
+
+      ABSENCE REFUSES on both legs. A descriptor written before the trial declaration existed
+      carries neither key, matches on `declared_test_target` alone exactly as it always did,
+      and CANNOT thereby acquire a trial intent it never declared."""
     entry = _select_capability_entry(descriptor_set, capability_id, risk_class)
     if entry is None:
         return None
-    if entry.get("declared_test_target") != target:
-        return None
-    return entry
+    if entry.get("declared_test_target") == target:
+        return entry
+    if target == TRIAL_TARGET and entry.get(TRIAL_DECLARATION_KEY) == TRIAL_TARGET:
+        return entry
+    return None
 
 
 def _effective_cap(contract: Optional[OperationContract],
@@ -1092,11 +1137,30 @@ def evaluate_write_gate(op: Operation, *, target: Optional[str] = None,
         ds = load_descriptor_set() if descriptor_set is None else descriptor_set
         declared = _declared_entry(ds, capability_id, risk_class, resolved)
         if declared is None:
+            repair = ""
+            if resolved == TRIAL_TARGET:
+                # A refusal that names no repair is a state the operator cannot leave. The
+                # trial declaration is ADDITIVE, so the repair never asks anyone to give up
+                # the test target they already chose. It runs only on the operator's own
+                # words: nothing here, and nothing in that command, decides for them.
+                #
+                # Deliberately renders NO fill-in blank for the operator's words. A blank
+                # printed here is a blank that can be pasted back unedited, which would carry
+                # this module's own text into a declaration as if an operator had written it.
+                # The command's own usage text is where a blank belongs, next to the parser
+                # that refuses it.
+                repair = (
+                    " Repair: a capability may declare that it may be trialled IN ADDITION to "
+                    "the test target it already declares — the existing declaration is kept, "
+                    "not replaced. Record that declaration by running "
+                    "'python3 agents/lib/external_write/capability_registration.py "
+                    "--record-trial-declaration' with the capability's id, and "
+                    "'--operator-approval' followed by the operator's own words approving it.")
             return _refuse(
                 f"gated operation refused: capability not DECLARED for test target {resolved!r} "
                 "— a LIVE_BOUNDED write requires a descriptor entry whose declared_test_target "
                 f"exactly matches {resolved!r} at risk_class {risk_class!r} (acceptance is NOT "
-                "required pre-acceptance, but a DECLARATION is).",
+                f"required pre-acceptance, but a DECLARATION is).{repair}",
                 op_kind=op.op_kind, risk_class=risk_class)
         return _enforce_live_funnel(op, risk_class, contract, declared, cap_ledger, clock,
                                     n_units=n_units, bound_surface=bound_surface)

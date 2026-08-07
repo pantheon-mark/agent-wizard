@@ -98,6 +98,9 @@ from external_write.write_gate import (
     GATED_RISK_CLASSES,
     FAIL_SAFE_RISK_CLASS,
     DESCRIPTOR_SET_PATH,
+    TRIAL_TARGET,
+    TRIAL_DECLARATION_KEY,
+    TRIAL_DECLARATION_APPROVAL_KEY,
 )
 
 
@@ -152,6 +155,31 @@ _PROTECTION_NOTE = {
 }
 
 
+# The CLI flags the trial re-declaration is reached by. Named here, once, because the write
+# gate's own refusal renders this command as the repair for an undeclared trial and a test pins
+# the two together — a rename that only happened here would leave an operator following a
+# command that no longer exists.
+FLAG_RECORD_TRIAL_DECLARATION = "--record-trial-declaration"
+FLAG_APPROVAL = "--operator-approval"
+
+# The visible blank this module's own usage text renders for the operator's words. It is
+# refused verbatim by the parser below (trimmed), so a usage line copied and run unedited
+# cannot carry this module's own text into a declaration as if an operator had written it.
+# Only the blank ITSELF is refused: words that merely quote it still pass, because a guard
+# that over-fires here would block someone from saying what they actually mean.
+TRIAL_APPROVAL_PLACEHOLDER = "<your own words approving a trial of this capability>"
+
+TRIAL_DECLARATION_USAGE = (
+    f"Usage: capability_registration.py {FLAG_RECORD_TRIAL_DECLARATION} <capability id> "
+    f"{FLAG_APPROVAL} '{TRIAL_APPROVAL_PLACEHOLDER}' "
+    "[--descriptor-set <path>] [--co-protected <path>] [--project-root <path>]")
+
+# Distinguishes "the key is absent" from "the key is present and holds None". A descriptor that
+# was never declared for a trial and one that explicitly holds a null are different facts, and
+# only the first is silence.
+_ABSENT = object()
+
+
 class CapabilityRegistrationError(Exception):
     """Raised internally when the co-protected table cannot be located/regenerated. Callers turn
     it into a refusal (never a partial write)."""
@@ -169,6 +197,9 @@ class RegistrationResult:
                           True for a gated capability that registered; False for a non-gated one).
     descriptor_set_path:  The descriptor-set file written (None on refusal).
     co_protected_path:    The co-protected file written (None if not updated).
+    note:                 A non-refusal remark for the operator — set when the call succeeded
+                          because there was nothing to do (the declaration was already on
+                          file), so "succeeded" is never mistaken for "wrote something".
     """
     registered: bool
     reason: Optional[str] = None
@@ -176,10 +207,72 @@ class RegistrationResult:
     co_protected_updated: bool = False
     descriptor_set_path: Optional[str] = None
     co_protected_path: Optional[str] = None
+    note: Optional[str] = None
 
 
 def _refuse(reason: str, capability_id: Optional[str]) -> RegistrationResult:
     return RegistrationResult(registered=False, reason=reason, capability_id=capability_id)
+
+
+def _validated_operator_approval(approval: Any) -> Optional[str]:
+    """The operator's own words, or None.
+
+    Never defaulted, never generated, and blank is never accepted. The blank this module's own
+    usage text renders is refused verbatim (trimmed): copied unedited it would carry this
+    package's own words into a declaration as if an operator had written them, which is the
+    forged-consent shape in the one field that exists to prevent it. Only that exact string is
+    refused — an operator whose real words happen to contain it is not blocked.
+
+    Mirrors ``trial_executor._validated_operator_approval``'s rule deliberately: the two guard
+    the same thing (an approval a machine could have supplied) at the two moments it is given.
+    They differ in reporting shape only — this module refuses, that one raises."""
+    if not (isinstance(approval, str) and approval.strip()):
+        return None
+    if approval.strip() == TRIAL_APPROVAL_PLACEHOLDER:
+        return None
+    return approval
+
+
+def parse_trial_declaration_args(argv: Any) -> "tuple":
+    """Strict, fail-closed parse of a trial-declaration invocation's argv.
+
+    Returns ``(options, None)`` for a recognized shape, or ``(None, message)`` for ANY other
+    input. DENY BY DEFAULT: no branch ignores an argument it does not recognize and proceeds.
+
+    The operator's approval is REQUIRED here, never defaulted: recording that a capability may
+    be trialled is recording a decision a person made, and the one thing this command may not
+    do is supply the words that authorize it."""
+    args = list(argv or ())
+    options: Dict[str, Optional[str]] = {
+        FLAG_RECORD_TRIAL_DECLARATION: None, FLAG_APPROVAL: None,
+        "--descriptor-set": None, "--co-protected": None, "--project-root": None,
+    }
+    index = 0
+    while index < len(args):
+        flag = args[index]
+        if flag not in options:
+            return None, f"unrecognized argument {flag!r}.\n\n{TRIAL_DECLARATION_USAGE}"
+        if index + 1 >= len(args):
+            return None, f"{flag} needs a value.\n\n{TRIAL_DECLARATION_USAGE}"
+        options[flag] = args[index + 1]
+        index += 2
+    if not (options[FLAG_RECORD_TRIAL_DECLARATION] or "").strip():
+        return None, (f"missing required {FLAG_RECORD_TRIAL_DECLARATION}.\n\n"
+                      f"{TRIAL_DECLARATION_USAGE}")
+    if not (options[FLAG_APPROVAL] or "").strip():
+        return None, (
+            f"missing required {FLAG_APPROVAL} -- a trial makes a real change to your own "
+            "record and puts it back, so the declaration that one may run is recorded only on "
+            f"your own words.\n\n{TRIAL_DECLARATION_USAGE}")
+    if (options[FLAG_APPROVAL] or "").strip() == TRIAL_APPROVAL_PLACEHOLDER:
+        return None, (
+            f"the {FLAG_APPROVAL} is still the blank the command was printed with "
+            f"({TRIAL_APPROVAL_PLACEHOLDER}). Replace it with your own words -- what authorizes "
+            "a trial has to be what you said, not what was printed for you to fill in -- then "
+            "run it again. If you are not sure what to put there, ask your assistant to show "
+            f"you the command with your own wording already in it.\n\n"
+            f"{TRIAL_DECLARATION_USAGE}")
+    return options, None
 
 
 def _resolve_risk_class(value: Any) -> str:
@@ -453,8 +546,27 @@ def register_declared_capability(
 
     gated = risk_class in CO_PROTECTED_RISK_CLASSES
 
+    return _land_descriptor_set(
+        new_entries, gated=gated, descriptor_set_path=descriptor_set_path,
+        co_protected_path=co_protected_path, cap_id=cap_id)
+
+
+def _land_descriptor_set(new_entries: List[Any], *, gated: bool, descriptor_set_path: str,
+                         co_protected_path: str, cap_id: str) -> RegistrationResult:
+    """THE fail-safe landing sequence for a descriptor-set change, shared by every write this
+    module makes. One implementation, so a later write path cannot land a descriptor under
+    weaker crash semantics than the first one did.
+
+    Non-gated: the descriptor set is the only write.
+
+    GATED: regenerate the co-protected table from the FULL descriptor set (mandatory-by-
+    construction), then write it FIRST — before the descriptor set. See the module docstring for
+    why this order (not the reverse) is the fail-safe one: a crash between the two ``os.replace``
+    calls leaves at worst a harmless phantom guard row (never a blind guard on a live descriptor),
+    and a retry reconciles the phantom and lands the descriptor idempotently. If the descriptor
+    write then fails, the co-protected table is rolled back to its exact prior text — the pair is
+    all-or-nothing."""
     if not gated:
-        # No co-protected step for a non-gated capability — the descriptor set is the only write.
         try:
             _atomic_write_text(descriptor_set_path, _descriptor_set_text(new_entries))
         except Exception as e:
@@ -463,11 +575,6 @@ def register_declared_capability(
             registered=True, reason=None, capability_id=cap_id, co_protected_updated=False,
             descriptor_set_path=descriptor_set_path, co_protected_path=None)
 
-    # --- GATED: regenerate the co-protected table from the FULL descriptor set (mandatory-by-
-    # construction), then write it FIRST — before the descriptor set. See the module docstring for
-    # why this order (not the reverse) is the fail-safe one: a crash between the two ``os.replace``
-    # calls leaves at worst a harmless phantom guard row (never a blind guard on a live descriptor),
-    # and a retry reconciles the phantom and lands the descriptor idempotently.
     try:
         with open(co_protected_path, encoding="utf-8") as f:
             original_co_text = f.read()
@@ -511,6 +618,188 @@ def register_declared_capability(
 
 
 # ---------------------------------------------------------------------------
+# RE-declaration: recording that an ALREADY-registered capability may be trialled
+# ---------------------------------------------------------------------------
+
+def record_trial_declaration(
+    capability_id: Any,
+    *,
+    operator_approval: Any,
+    descriptor_set_path: Optional[str] = None,
+    co_protected_path: Optional[str] = None,
+    project_root: Optional[str] = None,
+) -> RegistrationResult:
+    """Record, on the operator's OWN WORDS, that an already-registered capability may also be
+    TRIALLED — a real bounded write to the live resource that is then reverted, and the only
+    thing that can produce the evidence acceptance needs.
+
+    Why this exists as a distinct entry point rather than a re-run of registration
+    ------------------------------------------------------------------------------
+    ``register_declared_capability`` lands a capability's FIRST declaration and refuses a
+    duplicate id (``assert_no_normalized_collision``) — correctly, because a second entry for
+    one capability is the twin defect. The consequence, though, is that once a capability is
+    registered there is no path by which its declaration can CHANGE. A capability that declared
+    a bounded live sample, or a copy, at the time it was defined could never afterwards declare
+    that it may be trialled: the operator would be told the trial needs a declaration and given
+    no way to make one. This closes that, through the SAME writer, so there is exactly one
+    validating writer of this file and one fail-safe landing sequence, not two.
+
+    ADDITIVE, never an overwrite
+    ----------------------------
+    ``declared_test_target`` is not read, not rewritten and not reinterpreted here. Whether the
+    target it holds was the right choice cannot be settled from the code, so nothing here
+    assumes it was wrong: the capability KEEPS it and gains a second, independent declaration
+    in ``write_gate.TRIAL_DECLARATION_KEY``. Every other key on the entry, and every other
+    entry in the set, is carried through unchanged.
+
+    THE OPERATOR'S WORDS, NEVER AN INFERENCE
+    ----------------------------------------
+    Nothing in this function looks at the capability's code, its adapter, or any declaration
+    the adapter carries about whether its undo restores the prior state. That declaration is a
+    separate fact about a different object and a machine must never derive one from the other:
+    an affirmative written at a gate that authorizes an external write, on evidence a machine
+    assembled for itself, is forged consent. What this records is a token the OPERATOR supplied
+    in an operator turn, stored verbatim next to the declaration it authorized. If there is no
+    such token there is no write.
+
+    DISCLOSED BOUND, because a guard whose value is overstated is worse than none: this
+    function cannot verify that the words it is handed are the operator's. Enforcement here is
+    build-time plus operator-as-approver — it refuses blanks and it refuses the placeholder the
+    repair command renders, so an unedited copy-paste cannot pass, and it puts the words on
+    disk where a reviewer can see what was claimed. It is not a runtime sandbox and does not
+    become one.
+
+    Fail-safe: on any missing / malformed / ambiguous input, refuse and write nothing.
+
+    Parameters
+    ----------
+    capability_id:       The id of the ALREADY-registered capability (exact match on the
+                        descriptor entry's ``id``; never a name, never a surface).
+    operator_approval:   The operator's own words approving the trial declaration.
+    descriptor_set_path: The descriptor-set file (default write_gate.DESCRIPTOR_SET_PATH).
+    co_protected_path:   The co-protected table file (default DEFAULT_CO_PROTECTED_PATH).
+    project_root:        As for ``register_declared_capability`` — the root the four-way
+                        identity coherence check resolves against.
+    """
+    cap_id = capability_id
+    if not (isinstance(cap_id, str) and cap_id.strip()):
+        return _refuse("no non-empty capability id was given", None)
+    cap_id = cap_id.strip()
+    if cap_id.startswith(BASE_DESCRIPTOR_ID_PREFIX):
+        return _refuse(
+            f"{cap_id!r} is a built-in placeholder, not a declarable capability; it can never "
+            "be trialled", cap_id)
+
+    approval = _validated_operator_approval(operator_approval)
+    if approval is None:
+        return _refuse(
+            "a trial makes a real change to the live record and then puts it back, so the "
+            "declaration that one may run is recorded only on the operator's own words "
+            f"approving it — and never on {TRIAL_APPROVAL_PLACEHOLDER!r}, which is the blank "
+            f"the command's own usage line shows. Nothing was changed. Repair: re-run with the "
+            f"operator's own words in {FLAG_APPROVAL}.", cap_id)
+
+    if descriptor_set_path is None:
+        descriptor_set_path = DESCRIPTOR_SET_PATH
+    if not descriptor_set_path:
+        return _refuse("no descriptor-set path configured", cap_id)
+    if co_protected_path is None:
+        co_protected_path = DEFAULT_CO_PROTECTED_PATH
+
+    try:
+        entries = _strict_load_descriptor_set(descriptor_set_path)
+    except Exception as e:
+        return _refuse(
+            f"descriptor set is unreadable / malformed / not a JSON array: {e}", cap_id)
+
+    # Join on the DECLARED value, exactly — never on a name, a surface or a normalized twin.
+    # Zero matches refuses and names the repair; two or more refuses rather than picking one,
+    # because a set that claims one id twice cannot say which entry is authoritative.
+    matches = [i for i, e in enumerate(entries)
+               if isinstance(e, dict) and e.get("id") == cap_id]
+    if not matches:
+        return _refuse(
+            f"no descriptor entry has id {cap_id!r}, so there is no declaration to add to. "
+            "Repair: register the capability first (the add-capability flow lands its "
+            "descriptor), then record the trial declaration; check the id you passed matches "
+            "the entry's own `id` exactly — a capability's external surface is not its id.",
+            cap_id)
+    if len(matches) > 1:
+        return _refuse(
+            f"{len(matches)} descriptor entries claim id {cap_id!r}; the set cannot say which "
+            "one a declaration would belong to, so nothing was changed. Repair: remove the "
+            "duplicate entry so exactly one remains, then re-run this.", cap_id)
+    index = matches[0]
+    entry = entries[index]
+
+    # Same four-way identity coherence check the first declaration runs, through the same
+    # primitive — a re-declaration must not be a way in for an id that resolves to a DIFFERENT
+    # capability than the one it names.
+    if project_root is None:
+        project_root = Path(descriptor_set_path).resolve().parent.parent
+    try:
+        identity = build_capability_index(str(project_root)).resolve(cap_id, "unknown")
+    except IdentityResolutionError as e:
+        if e.kind == "ambiguous":
+            return _refuse(
+                f"capability id {cap_id!r} cannot be declared for a trial: {e.operator_message}",
+                cap_id)
+        # kind == "unresolved" -- nothing else on disk claims this id; proceed normally.
+    else:
+        try:
+            assert_identity_coherent(
+                descriptor_id=cap_id,
+                capability_id=identity.canonical_id,
+                mechanism_id=identity.canonical_id,
+                module_stem=identity.canonical_id,
+            )
+        except IdentityCoherenceError as e:
+            return _refuse(
+                f"descriptor id {cap_id!r} does not match this capability's own identity -- it "
+                f"resolves instead to the already-emitted capability {identity.canonical_id!r}. "
+                f"{e}",
+                cap_id)
+
+    # Already declared for a trial by its ORDINARY declaration — the additive key would add
+    # nothing. Idempotent: report it and write nothing, rather than growing the entry.
+    if entry.get("declared_test_target") == TRIAL_TARGET:
+        return RegistrationResult(
+            registered=True, reason=None, capability_id=cap_id,
+            descriptor_set_path=descriptor_set_path,
+            note=(f"{cap_id!r} already declares {TRIAL_TARGET!r} as its test target, so it is "
+                  "already declared for a trial; nothing was changed."))
+
+    existing = entry.get(TRIAL_DECLARATION_KEY, _ABSENT)
+    if existing == TRIAL_TARGET:
+        return RegistrationResult(
+            registered=True, reason=None, capability_id=cap_id,
+            descriptor_set_path=descriptor_set_path,
+            note=(f"{cap_id!r} is already declared for a trial; nothing was changed. The "
+                  "declaration already on file was not overwritten."))
+    if existing is not _ABSENT:
+        # Some other value is sitting in the declaration slot. This writer never writes one, so
+        # it was hand-authored, and silently replacing it would destroy a record nobody here
+        # can read the intent of.
+        return _refuse(
+            f"the trial declaration on {cap_id!r} already holds {existing!r}, which is not "
+            f"{TRIAL_TARGET!r} and is not a value this command writes; it was left exactly as "
+            "it is. Repair: remove that value from the capability's descriptor entry by hand "
+            "if it is not wanted, then re-run this.", cap_id)
+
+    updated = dict(entry)
+    updated[TRIAL_DECLARATION_KEY] = TRIAL_TARGET
+    updated[TRIAL_DECLARATION_APPROVAL_KEY] = approval
+    new_entries = list(entries)
+    new_entries[index] = updated
+
+    risk_class = _resolve_risk_class(entry.get("risk_class"))
+    return _land_descriptor_set(
+        new_entries, gated=risk_class in CO_PROTECTED_RISK_CLASSES,
+        descriptor_set_path=descriptor_set_path, co_protected_path=co_protected_path,
+        cap_id=cap_id)
+
+
+# ---------------------------------------------------------------------------
 # CLI wrapper — the add-capability cascade writes the declared-capability fields to a JSON file
 # (the design it already produced) and invokes this; the helper is the SOLE validating writer, so
 # no free-form JSON editing of the trust file happens. Run from the operator project root so the
@@ -521,12 +810,45 @@ if __name__ == "__main__":  # pragma: no cover
     import sys as _sys
 
     _args = _sys.argv[1:]
+    _usage = ("Usage: capability_registration.py --descriptor <declared.json> "
+              "[--descriptor-set <path>] [--co-protected <path>] [--project-root <path>]\n"
+              f"   or: {TRIAL_DECLARATION_USAGE}")
+
+    # The two modes are mutually exclusive: one lands a capability's FIRST declaration, the
+    # other adds a declaration to one that already exists. Naming both is not a request this
+    # can satisfy, and guessing which was meant would pick a write for the caller. The
+    # trial-declaration mode is parsed by its OWN strict parser, so the blank it renders and
+    # the blank it refuses are checked in one place.
+    if FLAG_RECORD_TRIAL_DECLARATION in _args:
+        if "--descriptor" in _args:
+            print(f"--descriptor and {FLAG_RECORD_TRIAL_DECLARATION} are separate modes; give "
+                  f"one or the other, not both\n{_usage}", file=_sys.stderr)
+            _sys.exit(2)
+        _parsed, _error = parse_trial_declaration_args(_args)
+        if _error:
+            print(_error, file=_sys.stderr)
+            _sys.exit(2)
+        _res = record_trial_declaration(
+            _parsed[FLAG_RECORD_TRIAL_DECLARATION],
+            operator_approval=_parsed[FLAG_APPROVAL],
+            descriptor_set_path=_parsed["--descriptor-set"],
+            co_protected_path=_parsed["--co-protected"],
+            project_root=_parsed["--project-root"])
+        if _res.registered:
+            print(_res.note or (
+                f"RECORDED: capability {_res.capability_id!r} is now declared for a trial, in "
+                "addition to the test target it already declared — that one was not changed. "
+                "This declares nothing about whether the trial will be allowed to run: the "
+                "capability's adapter must separately declare that its undo step restores the "
+                "prior state, and every other gate still applies."))
+            _sys.exit(0)
+        print(f"REFUSED: {_res.reason}", file=_sys.stderr)
+        _sys.exit(1)
+
     _opts: Dict[str, Optional[str]] = {
         "--descriptor": None, "--descriptor-set": None, "--co-protected": None,
         "--project-root": None,
     }
-    _usage = ("Usage: capability_registration.py --descriptor <declared.json> "
-              "[--descriptor-set <path>] [--co-protected <path>] [--project-root <path>]")
     _i = 0
     while _i < len(_args):
         _a = _args[_i]
