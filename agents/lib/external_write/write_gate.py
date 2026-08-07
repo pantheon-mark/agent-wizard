@@ -673,6 +673,36 @@ def _is_capability_identity(value: Any) -> bool:
     return _is_supplied_string(value)
 
 
+def _contract_disputes_owner(contract: Optional[OperationContract],
+                             capability_id: Optional[str]) -> Optional[str]:
+    """ONE decision, on its own: does this operation's own contract name a DIFFERENT
+    capability than the one the trusted caller says is running? Returns the disputing claim
+    when it does, and ``None`` when there is nothing to dispute.
+
+    CORROBORATION, never selection. It is deliberately separate from the identity -> descriptor
+    join next door, because they are two different questions and one function that answered
+    both would make "which decision is this?" unanswerable from the call site. Nothing here
+    looks anything up: the caller has already selected the principal by identity, and this only
+    reports a disagreement.
+
+    QUANTIFIED OVER THE CONTRACTS THAT DECLARE AN OWNER, never over every registered contract.
+    Claiming no owner is the ordinary state of a baseline contract that belongs to no
+    operator-built capability, so a rule that demanded a claim would refuse on every freshly
+    built system, including this gate's own fixtures. A blank claim reads as no claim, by
+    `_is_supplied_string` — the one spelling of "supplied" this module uses everywhere — so
+    there is no second, differently-worded notion of "malformed" to drift away from it.
+
+    It lives OUTSIDE `evaluate_write_gate` on purpose, and that is load-bearing rather than
+    tidy: the structural guard that keeps the identity comparison spelled once reads the
+    FUNCTION a comparison sits in, so a decision written inline in the gate body forces that
+    guard's list to be widened to accommodate it, and a widened list no longer catches the next
+    one."""
+    contract_owner = contract.capability_id if contract is not None else None
+    if _is_supplied_string(contract_owner) and contract_owner != capability_id:
+        return contract_owner
+    return None
+
+
 def _matching_entries(descriptor_set: Sequence[Dict[str, Any]], capability_id: Optional[str],
                       risk_class: str) -> List[Dict[str, Any]]:
     """THE capability -> descriptor join, in ONE place, shared by all three lookups below.
@@ -1337,31 +1367,37 @@ def evaluate_write_gate(op: Operation, *, target: Optional[str] = None,
                 condition=CONDITION_CAPABILITY_IDENTITY_ABSENT,
                 op_kind=op.op_kind, risk_class=risk_class)
 
-        # CORROBORATION. The identity above is what SELECTS; this only cross-checks it.
-        # An op_kind's contract may name the capability it belongs to, and when it does,
-        # the capability the trusted caller says is running has to be that one. The
-        # contract can never be the selector: it is declared by the very code being
-        # authorized, and the registry is keyed by op_kind with last registration
-        # winning, so two capabilities sharing an op_kind would leave whichever
-        # registered later silently owning both.
+        # CORROBORATION. The identity above is what SELECTS; the call below only
+        # cross-checks it, and it is a NAMED HELPER rather than an inline comparison so
+        # that "which decision is this?" is answerable from this call site — and so that
+        # the structural guard keeping the identity->descriptor join spelled once, which
+        # reads the FUNCTION a comparison sits in, never has to be widened to accommodate
+        # a second decision written in this body.
         #
-        # QUANTIFIED OVER THE CONTRACTS THAT DECLARE AN OWNER, never over every
-        # registered contract. Claiming no owner is the ordinary state of a baseline
-        # contract that belongs to no operator-built capability — every contract this
-        # toolkit ships is in it — so a check that demanded a claim would refuse on
-        # every freshly built system, including this gate's own fixtures. A blank claim
-        # reads as no claim, by the same spelling of "supplied" the rest of this module
-        # uses; it is not silently free, because the claim is inside the proof-hash
-        # canon, so blanking one moves the contract hash and drops the operation off
-        # any accepted-write list it was on.
+        # The contract can never be the selector: it is declared by the very code being
+        # authorized, and the registry is keyed by op_kind with last registration winning,
+        # so two capabilities sharing an op_kind would leave whichever registered later
+        # silently owning both. Scope, the blank-claim rule and their reasons live in
+        # `_contract_disputes_owner`'s own docstring, in one place.
+        #
+        # WHAT KEEPS A BLANKED CLAIM FROM BEING FREE, named precisely, because the
+        # mechanism that carries it is not the one a reader would assume. Blanking a claim
+        # moves the contract hash, and that is picked up at RECONCILE time, not at write
+        # time: `lifecycle_state.acceptance_hash_is_stale` recomputes the hash and finds it
+        # no longer matches the one in the capability's own acceptance record, and
+        # `revoke_stale_acceptance` then sets `accepted` back to False and queues a
+        # re-trial; the acceptance ceremony recomputes it again and refuses a proof minted
+        # under the old value. So the cost is a revoked acceptance on the next reconcile or
+        # completion check — NOT a per-write detection. Nothing on this enveloped path
+        # notices the edit as it happens, and this comment does not claim otherwise.
         #
         # Placed here, before either descriptor lookup, so no entry is ever selected for
         # a principal the operation's own contract disputes, and before anything is
         # reserved against the blast-radius ledger. This is one site covering both live
         # branches — the accepted-live lookup and the live-bounded one — because a
         # second copy of one authorization decision is how the two drift apart.
-        contract_owner = contract.capability_id if contract is not None else None
-        if _is_supplied_string(contract_owner) and contract_owner != capability_id:
+        contract_owner = _contract_disputes_owner(contract, capability_id)
+        if contract_owner is not None:
             return _refuse(
                 f"gated operation refused: the capability that is running is "
                 f"{capability_id!r}, but this operation's own contract says it belongs "
@@ -1369,7 +1405,13 @@ def evaluate_write_gate(op: Operation, *, target: Optional[str] = None,
                 "one capability's approval and one capability's limits must not cover "
                 "another's work. Fix step: this capability needs to be rebuilt so that "
                 "the operation it proposes is one of its own — or, if this work really "
-                "does belong to it, so that the operation's contract names it. Changing "
+                "does belong to it, so that the operation's contract names it. Rebuild it "
+                "by re-running the wizard's capability code scaffold against this "
+                "capability's own spec — 'python3 "
+                '"${WIZARD_HOME:-$HOME/agent-wizard}/scripts/lib/capability_code_scaffold.py" '
+                "--spec <this capability's spec> --project-root .' — the same command the "
+                "add-capability and rebuild-paused-capability flows both run; it lives in "
+                "the wizard's own home directory, not in this project. Changing "
                 "which capability a contract names changes that operation's identity, "
                 "so it has to be approved again afterwards. Nothing was changed.",
                 condition=CONDITION_CONTRACT_OWNER_MISMATCH,

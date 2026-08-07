@@ -91,6 +91,25 @@ def _sample_spec(**overrides) -> CapabilityCodeSpec:
     return CapabilityCodeSpec(**kwargs)
 
 
+def _rendered_contract_owner_claim(spec: CapabilityCodeSpec):
+    """The `capability_id=` the rendered adapter module's `register_contract(
+    OperationContract(...))` call declares, read with `ast` -- never with a text match and
+    never by importing the rendered module (which would land a second registration).
+    Returns the literal value, or None when the call declares no such keyword."""
+    import ast
+    tree = ast.parse(render_adapter_module(spec))
+    calls = [n for n in ast.walk(tree)
+             if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+             and n.func.id == "register_contract"]
+    assert len(calls) == 1, f"expected one register_contract call, found {len(calls)}"
+    contract = calls[0].args[0]
+    assert isinstance(contract, ast.Call), "register_contract's argument is not a call"
+    for kw in contract.keywords:
+        if kw.arg == "capability_id":
+            return ast.literal_eval(kw.value)
+    return None
+
+
 class TestSpecValidation(unittest.TestCase):
     def test_bad_capability_id_refused(self):
         with self.assertRaises(CapabilityCodeScaffoldError):
@@ -713,6 +732,38 @@ class TestRuntimeRegistration(unittest.TestCase):
         self.assertEqual(c.read_only_scope, self.spec.read_only_scope)
         self.assertEqual(c.blast_radius_cap, self.spec.blast_radius_cap)
         self.assertEqual(c.risk_class, self.spec.risk_class)
+
+    def test_contract_declares_the_capability_that_owns_it(self):
+        """The emitted contract carries the corroborating owner claim the write gate
+        cross-checks against the running capability's identity. Without a producer that
+        check has an empty firing population on every system in existence -- the
+        declaration site ships and nothing ever fills it.
+
+        THE AGREEMENT COMES FROM ONE SOURCE, not two literals that happen to match: the
+        claim is rendered from this spec, and the id a descriptor for this capability must
+        carry is `spec.canonical_id` -- the same string. That is what makes the gate's
+        cross-check safe to ship. A producer writing an independently-chosen spelling would
+        be the "two paths that must agree" shape, and the disagreement would surface as a
+        refusal with the capability's own code as the only repair."""
+        from external_write.contracts import get_contract
+        claim = get_contract(self.spec.op_kind).capability_id
+        self.assertEqual(claim, self.spec.canonical_id)
+        # Stronger than equality with the spec field: the emitted claim must be a value
+        # the four-way identity invariant ACCEPTS in the descriptor_id position -- the
+        # exact position register_declared_capability puts the operator-authored id in.
+        # So the contract's claim and the descriptor's id cannot be a split pair.
+        assert_identity_coherent(
+            descriptor_id=claim,
+            capability_id=self.spec.capability_id,
+            mechanism_id=self.spec.canonical_id,
+            module_stem=canonical_id_from_module_stem(self.spec.capability_module_stem))
+        # Non-vacuity: the claim is RENDERED from the spec, not a constant the template
+        # hardcodes. A different spec renders a different claim -- read out of the emitted
+        # source with `ast` rather than by executing it, so no second registration lands.
+        other = _sample_spec(capability_id="unrelated_other_cap",
+                             op_kind="unrelated_other.record.archive")
+        self.assertNotEqual(other.capability_id, self.spec.capability_id)
+        self.assertEqual(_rendered_contract_owner_claim(other), other.canonical_id)
 
     def test_adapter_is_registered(self):
         from external_write.adapter_registry import get_adapter

@@ -365,6 +365,19 @@ OP_KIND = "${op_kind}"
 # Contract registration -- declares op_kind + read_only_scope + blast_radius_cap
 # at import time, module scope, exactly like
 # adapter_registry.register_adapter's own established convention.
+#
+# `capability_id` is this operation's CORROBORATING OWNER CLAIM: it says which
+# capability this op_kind belongs to. The write gate cross-checks it against the
+# identity of the capability that is actually running, so one capability's
+# approval and one capability's limits can never cover another's work. It is
+# never the selector -- a contract is declared by the very code being authorized,
+# so it can only corroborate, never nominate.
+#
+# It is rendered from the SAME spec field the descriptor id and this module's own
+# filename come from, so the claim and the id the capability's descriptor carries
+# agree by construction. Do not hand-edit it to a different spelling: the four-way
+# identity invariant treats a split between them as the defect it exists to rule
+# out, and a mismatch surfaces at the gate as a refused write.
 # ---------------------------------------------------------------------------
 
 register_contract(OperationContract(
@@ -378,6 +391,7 @@ register_contract(OperationContract(
     requires_accepted_phase=${requires_accepted_phase},
     blast_radius_cap=${blast_radius_cap},
     read_only_scope=${read_only_scope},
+    capability_id=${capability_id_repr},
 ))
 
 
@@ -512,6 +526,11 @@ def render_adapter_module(spec: CapabilityCodeSpec) -> str:
         undo_declaration_attr=UNDO_DECLARATION_ATTR,
         display_name=spec.display_name,
         capability_id=spec.capability_id,
+        # The same value as a Python literal, for the contract's owner claim. A second
+        # substitution key rather than a second SOURCE: both render `spec.capability_id`,
+        # and the two differ only in that one lands in prose and the other in code. repr()
+        # (not hand-quoting) so the emitted literal is well-formed whatever the value is.
+        capability_id_repr=repr(spec.capability_id),
         surface=spec.surface,
         op_kind=spec.op_kind,
         class_prefix=spec.class_prefix,

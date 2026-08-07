@@ -1655,24 +1655,33 @@ class TestTheJoinIsSpelledExactlyOnce(unittest.TestCase):
         # writing the diagnosis's id filter inline would have made this list length two,
         # which is what caught it.
         #
-        # RETARGETED AGAIN when the contract's corroborating owner claim landed, and the
-        # list is enumerated rather than widened because these are two DIFFERENT
-        # decisions, not two copies of one:
+        # RETARGETED AGAIN when the contract's corroborating owner claim landed. These are
+        # two DIFFERENT decisions, not two copies of one, so the list holds two names:
         #   _entries_claiming_identity -- THE JOIN. Which descriptor entry belongs to the
         #     running capability. Selects the principal's record.
-        #   evaluate_write_gate -- the corroboration. Whether the operation's own
+        #   _contract_disputes_owner -- the corroboration. Whether the operation's own
         #     contract names some OTHER capability. Selects nothing; it compares the
         #     already-selected identity against a contract field.
-        # A third name appearing here is the thing this test exists to catch, and the
-        # companion test below is the sharper half: it is the JOIN being re-spelled that
-        # must be impossible, whatever function it is written in.
+        # CORRECTED: this list first carried "evaluate_write_gate" instead, because the
+        # corroboration was written inline in the gate body. That was a real loss of
+        # coverage and not a bookkeeping detail -- enumerating a 400-line function exempts
+        # EVERY comparison in it, and the companion test below cannot cover the gap because
+        # it only inspects nodes inside the comparison expression itself: a second
+        # descriptor join written there as `entry_id = e["id"]` on one line and
+        # `if entry_id == capability_id:` on the next passed both halves. Both names here
+        # are now narrow functions holding one decision each, which is what makes a third
+        # name -- or a widened one -- mean something.
         self.assertEqual(sorted(set(holders)),
-                         [write_gate._entries_claiming_identity.__name__,
-                          "evaluate_write_gate"])
+                         [write_gate._contract_disputes_owner.__name__,
+                          write_gate._entries_claiming_identity.__name__])
 
     def test_only_the_join_compares_an_identity_against_a_descriptor_entry(self):
-        """The invariant underneath the function-name list above, and strictly stronger:
-        a SECOND descriptor join written inline would trip this wherever it was put.
+        """The invariant underneath the function-name list above, and COMPLEMENTARY to it
+        rather than stronger: a join-shaped comparison trips this wherever it is written,
+        while the name list catches any identity comparison at all in a function that has
+        no business holding one. Neither subsumes the other -- this one is blind to a join
+        whose entry field is bound to a local first, and the name list is blind to shape.
+        (It read "strictly stronger" until that was measured and found false.)
         Reading an entry's field (`e.get("id")`, `entry["id"]`) on one side of a
         comparison with `capability_id` on the other IS the join, and it is allowed in
         exactly one function."""
@@ -1706,6 +1715,38 @@ class TestTheJoinIsSpelledExactlyOnce(unittest.TestCase):
                  and any(isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)
                          and c.func.attr == "get" for c in ast.walk(n))]
         self.assertEqual(len(joins), 1)
+
+    def test_the_gate_body_holds_no_identity_comparison_of_its_own(self):
+        """`evaluate_write_gate` must compare the running capability's identity against
+        NOTHING in its own body -- every such decision belongs in a named helper that does
+        one thing.
+
+        This is not a restatement of the exact-set assertion above; it is the invariant the
+        exact-set cannot carry. That set is a LIST, and a list can be extended in the same
+        edit that adds the comparison, with a comment explaining why -- which is exactly how
+        the corroboration first landed inline. Enumerating the gate body cost real coverage:
+        the sibling query below only inspects nodes INSIDE the comparison expression, so a
+        second descriptor join written in this function as `entry_id = e["id"]` on one line
+        and `if entry_id == capability_id:` on the next satisfied both halves at once. This
+        assertion is not satisfiable by enumeration -- the only way to pass it is to move the
+        decision out."""
+        import ast
+        tree, _ = self._tree()
+        gate = self._functions(tree)["evaluate_write_gate"]
+        held = [n.lineno for n in ast.walk(gate)
+                if isinstance(n, ast.Compare)
+                and any(isinstance(c, ast.Name) and c.id == "capability_id"
+                        for c in ast.walk(n))]
+        self.assertEqual(held, [])
+        # Non-vacuity: the query must be able to SEE such a comparison. The one function
+        # that holds the corroboration decision matches it -- so a zero above is a fact
+        # about the gate body, not about a query that can never fire.
+        helper = self._functions(tree)[write_gate._contract_disputes_owner.__name__]
+        seen = [n.lineno for n in ast.walk(helper)
+                if isinstance(n, ast.Compare)
+                and any(isinstance(c, ast.Name) and c.id == "capability_id"
+                        for c in ast.walk(n))]
+        self.assertEqual(len(seen), 1)
 
 
 # ---------------------------------------------------------------------------
@@ -2364,14 +2405,24 @@ class TestContractOwnerCorroboration(unittest.TestCase):
         decision = self._live()
         self.assertTrue(decision.permitted)
 
-    def test_a_blank_claim_is_no_claim(self):
-        """A blank string is not a declaration. It is read as unowned — the same
-        spelling of "supplied" the rest of this gate uses — and it is not free to do
-        so silently: blanking a claim moves the contract hash (proof_hash's canon),
-        so an already-accepted operation does not survive it."""
-        for blank in ("", "   "):
-            with self.subTest(blank=blank):
-                self._register(blank)
+    def test_a_claim_that_is_not_a_supplied_string_is_no_claim(self):
+        """A blank string is not a declaration, and neither is a non-string. All of them
+        are read as unowned — the same spelling of "supplied" the rest of this gate uses —
+        and doing so is not free: blanking a claim moves the contract hash (proof_hash's
+        canon), which a reconcile pass turns into a revoked acceptance.
+
+        THIS IS THE WHOLE TEST OF THAT ARM, and the population it covers is not
+        interchangeable with the `None` one next door. `_contract_disputes_owner` returns
+        `None` for "no dispute", so an unowned (`None`) contract is protected twice — once
+        by the supplied-string test and again by the call site reading that return. These
+        three shapes are protected ONLY by the supplied-string test, so they are what makes
+        widening the check to every registered contract fail. The non-string case is here
+        because nothing type-checks `OperationContract.capability_id`: a hand-edited
+        contract can carry a number, and `_is_supplied_string` has an arm for it that
+        otherwise no test reaches."""
+        for claim in ("", "   ", 123):
+            with self.subTest(claim=claim):
+                self._register(claim)
                 self.assertTrue(self._live().permitted)
 
     # -- the same control on the other live branch --------------------------
@@ -2423,6 +2474,51 @@ class TestContractOwnerCorroboration(unittest.TestCase):
         self.assertEqual(result.detail[write_gate.REFUSAL_CONDITION_KEY],
                          write_gate.CONDITION_CONTRACT_OWNER_MISMATCH)
         self.assertFalse(hasattr(client, "_store"))
+
+    # -- the refusal names a repair that exists and actually runs -----------
+
+    def test_the_refusal_names_the_command_that_clears_it(self):
+        """A gate must never create a state the operator cannot leave, and a Fix step
+        with no command named is that state: the reader is told the capability "needs to
+        be rebuilt" and has nothing to type. The typed condition is pinned FIRST, because
+        that is what identifies the refusal; the command flags are then asserted because
+        they are what someone actually runs, so a rename on either side fails here rather
+        than stranding them on a dead instruction."""
+        self._register("some_other_capability")
+        decision = self._live()
+        self.assertFalse(decision.permitted)
+        detail = decision.refusal.detail
+        self.assertEqual(detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_CONTRACT_OWNER_MISMATCH)
+        reason = detail["reason"]
+        self.assertIn("capability_code_scaffold.py", reason)
+        self.assertIn("--spec", reason)
+        self.assertIn("--project-root", reason)
+        # The named command must be REAL, not plausible. Run it: its own parser must
+        # recognise both flags the refusal tells the reader to pass. A refusal naming a
+        # command that does not exist, or does not take these flags, is the same
+        # dead-end as naming none at all -- and nothing about the sentence's WORDING
+        # could tell the two apart.
+        scaffold = Path(__file__).resolve().parent / "capability_code_scaffold.py"
+        self.assertTrue(scaffold.is_file(), scaffold)
+        out = subprocess.run([sys.executable, "-B", str(scaffold)],
+                             capture_output=True, text=True)
+        self.assertEqual(out.returncode, 2, out.stdout + out.stderr)
+        self.assertIn("--spec", out.stderr)
+        self.assertIn("--project-root", out.stderr)
+        # Control, differing in exactly one respect -- no identity was supplied, so a
+        # DIFFERENT refusal fires on the same operation. It must not carry this command:
+        # the repair is bound to this condition, not printed on every refusal (which
+        # would make the assertion above satisfiable by boilerplate).
+        other = evaluate_write_gate(
+            _op(self.OP), target=LIVE_TARGET,
+            descriptor_set=[_accepted_entry(risk_class="irreversible_external",
+                                            blast_radius_cap=5)],
+            cap_ledger=InvocationLedger(), bound_surface=BOUND_SURFACE)
+        self.assertFalse(other.permitted)
+        self.assertEqual(other.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_CAPABILITY_IDENTITY_ABSENT)
+        self.assertNotIn("capability_code_scaffold.py", other.refusal.detail["reason"])
 
     # -- the quantification scope, measured, not asserted -------------------
 
