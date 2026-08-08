@@ -47,6 +47,16 @@ from external_write.write_gate import (  # noqa: E402
     PersistentInvocationLedger,
     evaluate_write_gate,
 )
+# THE CURRENT FORMAT'S CONDITION MATRIX, IMPORTED RATHER THAN RE-LISTED. The
+# operator paragraph these two families' refusals are composed into is ONE
+# shared paragraph, so proving it coherent means driving BOTH matrices through
+# it. A second copy here could drift out of agreement with the set it claims to
+# enumerate -- which is exactly what the four fixtures this task retargeted had
+# silently done. The two files build their ledgers from identical fixture
+# constants, so the imported documents are filed under the same window.
+from test_external_write_ledger_scope import (  # noqa: E402
+    _one_document_per_condition as _current_format_matrix,
+)
 
 CAP_ID = "sheet_row_deleter"
 OP_KIND = "delete_record"
@@ -516,6 +526,7 @@ class TestARecordWhoseRunIsGone(unittest.TestCase):
         nothing to check it against refuses the record outright."""
         with tempfile.TemporaryDirectory() as d:
             led = _led(d)
+            reported = 0
             for counts in ({wg.AGGREGATE_LEDGER_KEY: 1},
                            {wg.AGGREGATE_LEDGER_KEY: 1,
                             SURFACE + "::" + OP_KIND: 1},
@@ -525,6 +536,15 @@ class TestARecordWhoseRunIsGone(unittest.TestCase):
                 history = decode.refusal.legacy_history
                 if history is not None:
                     self.assertEqual(set(counts), {wg.AGGREGATE_LEDGER_KEY})
+                    self.assertEqual(history.identity_status,
+                                     wg.LEDGER_LEGACY_IDENTITY_UNESTABLISHED)
+                    reported += 1
+            # NOT VACUOUS, and it would have been: two of the three inputs
+            # produce no history at all, so an implementation that ALWAYS
+            # returned None would satisfy every assertion in the loop above
+            # while the invariant this test is named for went unchecked.
+            # Exactly one of the three must report a history.
+            self.assertEqual(reported, 1)
 
     def test_a_record_filed_under_another_run_refuses(self):
         with tempfile.TemporaryDirectory() as d:
@@ -652,14 +672,19 @@ class TestNoLegacySentenceLeaksAnInternalName(unittest.TestCase):
         # POSITIVE CONTROL on the list: it does catch the class it exists for.
         self.assertEqual([t for t in terms if t in "LedgerScope.contract_hash x"],
                          ["contract_hash"])
-        # ...and NEGATIVE CONTROLS proving the three additions are needed, because
-        # a scan that already covered them would make them decorative.
-        for uncovered in (wg.AGGREGATE_LEDGER_KEY, SURFACE, OP_KIND, REAL_KEY):
+        # ...and NEGATIVE CONTROLS proving the additions are needed, because a
+        # scan that already covered them would make them decorative. The loop
+        # covered four of the five while the report claimed five: the joined
+        # fixture key was added without one, so the control set and the addition
+        # set are now built from ONE list rather than two that can disagree.
+        additions = [wg.AGGREGATE_LEDGER_KEY, SURFACE, OP_KIND, REAL_KEY,
+                     SURFACE + "::" + OP_KIND]
+        self.assertEqual(len(additions), 5)
+        for uncovered in additions:
             self.assertEqual([t for t in terms if t in uncovered], [],
                              f"{uncovered!r} is already covered by the list, so "
                              f"adding it below proves nothing")
-        return terms + [wg.AGGREGATE_LEDGER_KEY, SURFACE, OP_KIND, REAL_KEY,
-                        SURFACE + "::" + OP_KIND]
+        return terms + additions
 
     def test_no_legacy_refusal_reason_names_an_internal_name_or_value(self):
         terms = self._terms()
@@ -904,6 +929,290 @@ class TestTheLegacyArmIsUnreachableWithoutALegacyRecord(unittest.TestCase):
             self.assertEqual(decode.state.reserved_units, 2)
             self.assertEqual(decode.state.verification_status,
                              wg.LEDGER_STATUS_ENVELOPE_CORROBORATED)
+
+
+# ===========================================================================
+# THE COMPOSED OPERATOR PARAGRAPH, OVER EVERY CONDITION THAT CAN REACH IT
+# ===========================================================================
+#
+# The paragraph the gate builds for an undecodable record is ONE paragraph,
+# SHARED by every ledger refusal -- the earlier format's and the current
+# format's alike -- so a clause that is true for one family and false for
+# another is still a false clause, and checking the new sentence in isolation
+# cannot see it. These tests drive the REAL gate over every condition that can
+# reach that paragraph and hold the whole composition to being true.
+#
+# WHAT WAS WRONG. The paragraph opens by saying the record "could not be read AS
+# A TRUSTWORTHY COUNT" -- qualified, and true for every condition that reaches
+# the arm, because that IS the arm's entry condition. It then closed by saying
+# "A record that CANNOT BE READ is not evidence that nothing has been used" --
+# the same claim with the qualifier dropped. Measured through the real gate: of
+# the 25 conditions that reach this paragraph, only TWO are ones where the
+# record genuinely could not be read (the file could not be opened, or was not
+# JSON). For the other 23 the record was read perfectly and the refusal is about
+# what it CONTAINS -- a negative count, another run's window, numbers that
+# contradict each other, or an earlier-format total that cannot be tied to a
+# run. The unqualified clause told all 23 of those operators something untrue.
+#
+# It reads worst on the one arm that reports a figure: that paragraph says the
+# record could not be read, then says "It does say how much was set aside under
+# it (25)", then says a record that cannot be read is not evidence -- one
+# paragraph answering its own question two ways, to a reader who cannot inspect
+# the file to settle it.
+
+# The clause that was removed, kept as data so the pins below and the impostor
+# control that proves they discriminate are driven from ONE spelling of it.
+_THE_UNQUALIFIED_CLAUSE = ("A record that cannot be read is not evidence that "
+                           "nothing has been used")
+_THE_QUALIFIED_OPENING = "could not be read as a trustworthy count"
+_THE_CORRECTED_CLAUSE = ("Not having a count that can be trusted is not the "
+                         "same as knowing nothing was used")
+
+
+def _every_condition_a_document_can_produce(led):
+    """Every refusal condition reachable from a DOCUMENT, as
+    ``condition -> (document, uses_a_verified_run)``.
+
+    The UNION of the two matrices this suite already maintains, imported rather
+    than re-listed: a third copy of either would be a fixture that can drift out
+    of agreement with the thing it claims to enumerate, which is the defect this
+    file's own retargeted fixtures were caught being. Completeness against the
+    module's declared set is asserted below, not assumed."""
+    cases = {condition: (document, True)
+             for condition, document in _current_format_matrix(led).items()}
+    for condition, pair in _one_legacy_document_per_condition(led).items():
+        cases[condition] = pair
+    return cases
+
+
+class TestTheComposedParagraphIsTrueForEveryConditionItIsBuiltFor(unittest.TestCase):
+
+    def _population(self, led):
+        return _every_condition_a_document_can_produce(led)
+
+    def test_the_population_is_the_modules_own_declared_set(self):
+        """A condition added later must land in this check rather than escape
+        it, so the population is joined against the module rather than counted.
+        The two file-level conditions are excluded BY NAME because they are
+        decided before a payload exists -- they are driven by file state in
+        `test_the_two_file_level_conditions_are_the_only_ones_the_old_clause_was_true_for`."""
+        declared = {v for k, v in vars(wg).items()
+                    if k.startswith("LEDGER_REFUSAL_") and isinstance(v, str)}
+        self.assertEqual(len(declared), 26)
+        file_level = {wg.LEDGER_REFUSAL_INACCESSIBLE,
+                      wg.LEDGER_REFUSAL_UNPARSEABLE}
+        from_a_document = set(self._population(_led("/nonexistent")))
+        self.assertEqual(from_a_document | file_level, declared)
+        self.assertEqual(len(from_a_document), 24)
+
+    def _paragraphs(self):
+        """The REAL gate's paragraph for every condition it can be built for,
+        as ``condition -> reason``. Asserted non-empty and complete by the
+        caller: a loop over nothing satisfies every assertion in this class."""
+        out = {}
+        for condition, (_, with_run) in (
+                self._population(_led("/nonexistent")).items()):
+            if not with_run:
+                # The gate always holds the run it is checking, so a condition
+                # that exists only in the no-verified-run reader state cannot be
+                # built here. Counted rather than skipped silently.
+                continue
+            with tempfile.TemporaryDirectory() as d:
+                led = _led(d)
+                _seed(led, self._population(led)[condition][0])
+                decision = _gate(led)
+                self.assertFalse(decision.permitted, condition)
+                self.assertEqual(decision.refusal.detail["ledger_condition"],
+                                 condition)
+                out[condition] = decision.refusal.detail["reason"]
+        # ...and the two file-level conditions, reached by file STATE rather
+        # than by any document, which is the only way to reach them.
+        with tempfile.TemporaryDirectory() as d:
+            led = _led(d)
+            os.makedirs(os.path.dirname(led.path), exist_ok=True)
+            Path(led.path).write_bytes(b"")
+            decision = _gate(led)
+            self.assertEqual(decision.refusal.detail["ledger_condition"],
+                             wg.LEDGER_REFUSAL_UNPARSEABLE)
+            out[wg.LEDGER_REFUSAL_UNPARSEABLE] = decision.refusal.detail["reason"]
+            Path(led.path).write_text("{}", encoding="utf-8")
+            os.chmod(led.path, 0o000)
+            try:
+                decision = _gate(led)
+                self.assertEqual(decision.refusal.detail["ledger_condition"],
+                                 wg.LEDGER_REFUSAL_INACCESSIBLE)
+                out[wg.LEDGER_REFUSAL_INACCESSIBLE] = (
+                    decision.refusal.detail["reason"])
+            finally:
+                os.chmod(led.path, 0o600)
+        return out
+
+    def test_no_paragraph_tells_an_operator_a_record_that_was_read_could_not_be(self):
+        paragraphs = self._paragraphs()
+        # Asserted BEFORE anything is read from it, and as an equality rather
+        # than a floor: a loop over nothing, or over a shrunken population,
+        # would satisfy every assertion below.
+        self.assertEqual(len(paragraphs), 25)
+        for condition, reason in paragraphs.items():
+            self.assertNotIn(_THE_UNQUALIFIED_CLAUSE, reason, condition)
+            # The QUALIFIED form is asserted present, not merely the false one
+            # absent: deleting the clause outright would satisfy an absence
+            # check while removing the thing that tells the operator why an
+            # unreadable record is not a zero.
+            self.assertIn(_THE_CORRECTED_CLAUSE, reason, condition)
+            self.assertIn(_THE_QUALIFIED_OPENING, reason, condition)
+
+    def test_the_two_file_level_conditions_are_the_only_ones_the_old_clause_was_true_for(self):
+        """The measurement behind the rewrite, stated executably: 23 of the 25
+        conditions that reach this paragraph are decided from a document that
+        PARSED, so for those the record demonstrably was read. Only the two
+        file-level conditions are ones where it was not."""
+        from_a_document = set(self._population(_led("/nonexistent")))
+        reachable = self._paragraphs()
+        parsed = from_a_document & set(reachable)
+        self.assertEqual(len(parsed), 23)
+        self.assertEqual(set(reachable) - parsed,
+                         {wg.LEDGER_REFUSAL_INACCESSIBLE,
+                          wg.LEDGER_REFUSAL_UNPARSEABLE})
+
+    def test_the_earlier_format_paragraph_reports_a_number_and_no_longer_denies_reading_it(self):
+        """The sharpest instance, and the one that made this a contradiction
+        rather than a looseness: this paragraph quotes a figure taken OUT of the
+        record, so a clause saying the record could not be read denies, in the
+        same breath, the number three sentences above it."""
+        with tempfile.TemporaryDirectory() as d:
+            led = _led(d)
+            _seed(led, _real_shaped(led, 25, 25))
+            reason = _gate(led).refusal.detail["reason"]
+            self.assertIn("(25)", reason)
+            self.assertIn("set aside", reason)
+            self.assertNotIn(_THE_UNQUALIFIED_CLAUSE, reason)
+            self.assertIn(_THE_CORRECTED_CLAUSE, reason)
+
+    def test_the_absence_pin_above_rejects_the_paragraph_it_replaced(self):
+        """GC-3, and the reason the pins above are worth having: an ``assertNotIn``
+        is satisfied by every outcome that merely lacks the string, including a
+        paragraph that says nothing at all. So the impostor is the REAL paragraph
+        with the clause it replaced spliced back in, and the pin must reject it."""
+        with tempfile.TemporaryDirectory() as d:
+            led = _led(d)
+            _seed(led, _real_shaped(led, 25, 25))
+            real = _gate(led).refusal.detail["reason"]
+            impostor = real.replace(_THE_CORRECTED_CLAUSE,
+                                    _THE_UNQUALIFIED_CLAUSE)
+            # The splice landed: a no-op replacement would make the assertion
+            # below prove nothing about the pin.
+            self.assertNotEqual(impostor, real)
+            self.assertIn(_THE_UNQUALIFIED_CLAUSE, impostor)
+            with self.assertRaises(AssertionError):
+                self.assertNotIn(_THE_UNQUALIFIED_CLAUSE, impostor)
+
+
+class TestTheSharedEarlierFormatRepairIsTrueForAllTwelve(unittest.TestCase):
+    """ONE repair sentence covers twelve conditions, and it said "its own numbers
+    could not be read". Measured against the twelve it is chosen for, that is
+    false for the ones whose numbers read perfectly and whose refusal is about
+    what those numbers COVER or whether they agree with each other."""
+
+    def _the_twelve(self):
+        legacy = {v for k, v in vars(wg).items()
+                  if k.startswith("LEDGER_REFUSAL_LEGACY_") and isinstance(v, str)}
+        # Derived from the module, so a thirteenth condition joining this repair
+        # class is held to the same sentence rather than escaping the check.
+        self.assertEqual(len(legacy), 12)
+        return legacy
+
+    def test_the_sentence_claims_only_what_is_true_of_all_twelve(self):
+        for condition in self._the_twelve():
+            sentence = wg.ledger_repair_instruction(condition)
+            self.assertNotIn("its own numbers could not be read", sentence,
+                             condition)
+            self.assertIn("could be read as a count of what this run used",
+                          sentence, condition)
+            # The half that was always true, kept: the file is still evidence
+            # the run happened and must not be deleted.
+            self.assertIn("Keep this file rather than deleting it", sentence,
+                          condition)
+
+    def test_the_numbers_of_a_no_verified_run_record_are_demonstrably_readable(self):
+        """The proof the old clause was false, and it is the SAME BYTES read
+        twice. With a verified run the record's numbers are read and its total
+        reported; with none, the identical document takes the repair class whose
+        sentence said its numbers could not be read. What is missing is the RUN,
+        never the numbers."""
+        with tempfile.TemporaryDirectory() as d:
+            led = _led(d)
+            document = _v1(led.ledger_scope.window_id,
+                           {wg.AGGREGATE_LEDGER_KEY: 9,
+                            SURFACE + "::" + OP_KIND: 9})
+            without = wg.decode_ledger_document(document, expected_scope=None)
+            self.assertEqual(
+                without.refusal.condition,
+                wg.LEDGER_REFUSAL_LEGACY_ENTRIES_WITHOUT_A_VERIFIED_RUN)
+            self.assertIsNone(without.refusal.legacy_history)
+            self.assertIn(without.refusal.condition, self._the_twelve())
+            with_run = wg.decode_ledger_document(document,
+                                                 expected_scope=led.ledger_scope)
+            self.assertEqual(with_run.refusal.condition,
+                             wg.LEDGER_REFUSAL_SCHEMA_LEGACY_V1)
+            self.assertEqual(with_run.refusal.legacy_history.reserved_units, 9)
+
+
+# ===========================================================================
+# THE IDENTITY FAMILY, PINNED THE WAY THE CONDITION FAMILY IS
+# ===========================================================================
+
+class TestTheIdentityStatusFamilyIsExhaustivelyPinned(unittest.TestCase):
+    """The twelve condition tokens are joined against a set derived from the
+    module, so a thirteenth fails loudly in two places. The two identity values
+    had no such join: a third could be declared and the whole suite stayed
+    green. That is the asymmetry closed here.
+
+    THIS IS NOT A WRITE-AUTHORIZING ALLOWLIST, and it must not become one. No
+    value of this field can authorize anything, because it rides on a REFUSAL
+    and an earlier-format record never produces a decoded state to spend from --
+    which is the property the whole design rests on. What is pinned is only that
+    the family cannot GROW unnoticed, because the readers that will consume it
+    are not written yet."""
+
+    def _declared(self):
+        return {k: v for k, v in vars(wg).items()
+                if k.startswith("LEDGER_LEGACY_IDENTITY_") and isinstance(v, str)}
+
+    def test_the_family_is_exactly_the_two_the_module_declares(self):
+        declared = self._declared()
+        self.assertEqual(set(declared),
+                         {"LEDGER_LEGACY_IDENTITY_RECOMPUTED",
+                          "LEDGER_LEGACY_IDENTITY_UNESTABLISHED"})
+        # Values asserted distinct as well as named: two tokens spelled the same
+        # would satisfy the name check and discriminate nothing, which is the
+        # cardinality failure the condition family's own matrix exists to catch.
+        self.assertEqual(len(set(declared.values())), 2)
+
+    def test_every_declared_identity_value_is_produced_by_an_input(self):
+        """The condition family's protection applied here: a declared value
+        nothing can produce is either dead weight or a state a reader will meet
+        with no test behind it. Same document, two reader states -- differing in
+        exactly one respect."""
+        with tempfile.TemporaryDirectory() as d:
+            led = _led(d)
+            document = _v1(led.ledger_scope.window_id,
+                           {wg.AGGREGATE_LEDGER_KEY: 7})
+            produced = set()
+            for expected_scope in (led.ledger_scope, None):
+                decode = wg.decode_ledger_document(document,
+                                                   expected_scope=expected_scope)
+                produced.add(decode.refusal.legacy_history.identity_status)
+            self.assertEqual(produced, set(self._declared().values()))
+
+    def test_no_declared_identity_value_is_write_authorizing(self):
+        # Derived from the module rather than named, so a third value added
+        # later is checked by this too instead of arriving unexamined.
+        for value in self._declared().values():
+            self.assertNotIn(value, wg._WRITE_AUTHORIZING_LEDGER_STATUSES)
+        self.assertEqual(wg._WRITE_AUTHORIZING_LEDGER_STATUSES,
+                         frozenset({wg.LEDGER_STATUS_ABSENT_FILE,
+                                    wg.LEDGER_STATUS_ENVELOPE_CORROBORATED}))
 
 
 if __name__ == "__main__":

@@ -712,21 +712,39 @@ LEDGER_LEGACY_IDENTITY_UNESTABLISHED = "ledger_legacy_identity_unestablished"
 #     clears it is a fresh approval, whose new run keeps its own record in the
 #     format this version writes.
 #
-#   * THE RECORD IS IN THE EARLIER FORMAT AND ITS OWN NUMBERS COULD NOT BE READ.
-#     A fresh approval clears it, exactly as above — but the sound earlier-format
-#     sentence's closing promise ("leave it where it is: it is the record of what
-#     happened") is FALSE here. A record nobody can read is not a record of what
-#     happened, and telling an operator it is would be an untrue claim about their
-#     own audit evidence. Restoring from a backup does not clear it either: a
-#     restored copy is in the same earlier format and blocks again on the next
-#     read, one condition over.
+#   * THE RECORD IS IN THE EARLIER FORMAT AND NOTHING IN IT COULD BE READ AS A
+#     COUNT OF WHAT THIS RUN USED. A fresh approval clears it, exactly as above —
+#     but the sound earlier-format sentence's closing promise ("leave it where it
+#     is: it is the record of what happened") is FALSE here. A record that yields
+#     no usable count is not a record of what happened, and telling an operator it
+#     is would be an untrue claim about their own audit evidence. Restoring from a
+#     backup does not clear it either: a restored copy is in the same earlier
+#     format and blocks again on the next read, one condition over.
+#
+#     THE CLASS IS NOT "THE NUMBERS ARE UNREADABLE", AND ITS SENTENCE USED TO SAY
+#     IT WAS. Measured against the twelve conditions this one sentence is chosen
+#     for: on several of them the numbers read perfectly and what fails is
+#     something else — they belong to another run, they contradict the total the
+#     record also holds, or there is no verified run to establish what they cover.
+#     For those the old clause was simply untrue, and the honest thing they all
+#     share is that nothing in the record can be read as a count of what THIS run
+#     used.
 #
 # Every other condition is a corrupted or foreign payload in a folder that works,
 # and there BOTH repairs genuinely clear it.
 #
-# ONE implementation, consulted by every operator-facing sentence built from a
-# ledger refusal — this gate's and the run path's — so the two cannot drift into
-# disagreeing about what clears a condition.
+# ONE implementation, and TODAY IT HAS EXACTLY ONE CALLER: the gate's sentence
+# for a record that yielded no trustworthy count. It is written as the single
+# owner of this choice rather than as a helper two callers share, and the
+# difference matters to whoever adds the second one — a repair chosen at a new
+# call site instead of here is a second answer to "what clears this condition",
+# which is the shape this module's repeat defects take.
+#
+# IT USED TO SAY "this gate's AND THE RUN PATH'S", and that was measured false:
+# by an AST count of load sites over both trees this function has ONE production
+# caller, and the run path has none. The run path had its own hand-mirrored copy
+# of these sentences until the two refusals were collapsed into one, and the
+# claim of a redundancy that no longer existed outlived the redundancy.
 
 # DECLARED, NEVER DERIVED FROM THE TOKENS' SPELLING. Matching a name prefix would
 # be identity inferred from incidental structure — a token renamed for readability
@@ -773,9 +791,9 @@ def ledger_repair_instruction(condition: str) -> str:
             "run, which keeps its own new record in the format this version "
             "writes. Restoring this file from a backup will not clear it, "
             "because a restored copy is in the same earlier format. Keep this "
-            "file rather than deleting it — its own numbers could not be read, "
-            "so it does not show what was used, but it is still the only trace "
-            "that this run happened.")
+            "file rather than deleting it — nothing in it could be read as a "
+            "count of what this run used, so it does not show what was used, "
+            "but it is still the only trace that this run happened.")
     return (
         "Fix step: restore that file from a backup if you have one. If you do "
         "not have a backup, do NOT delete it — get a fresh approval and run "
@@ -826,7 +844,26 @@ class LedgerRefusal:
     than on a decoded state on purpose: a decoded state is what the reserve path
     spends from, and an earlier-format record must never be spendable, so it never
     becomes one. Read it for history — has this window run, how much was set
-    aside, is there anything here to preserve — never as authority for a write."""
+    aside, is there anything here to preserve — never as authority for a write.
+
+    ★ ``legacy_history`` IS DECLARED, AND AWAITING ITS CONSUMER. Nothing in
+    production reads this field today — zero load sites across both trees by an
+    AST count, against controls that recover the known-live symbols at their known
+    counts — and that is deliberate rather than an omission. It is populated here,
+    now, because the two readers it exists for cannot obtain it any other way and
+    must not each grow their own parse of the earlier format: the pre-apply
+    upgrade fence, which has to tell an unfinished earlier-format window from a
+    finished one before the newer library lands, and the capability's own
+    run-history report, which has to answer whether a capability has ever run.
+    Both are separate pieces of work, and a decoder that returned the history only
+    once someone asked for it would be a second implementation of this parse.
+
+    NOTHING MAY READ IT AS AUTHORITY FOR A WRITE. It reports what an
+    earlier-format record SAYS was set aside; it is not a count a limit may be
+    checked against, and it never becomes one, because the value it rides on is a
+    refusal and the reserve path spends only from a decoded state. A reader that
+    used this number to permit is killed by the gate test that drives a sound
+    earlier-format record through the real gate and requires a refusal."""
     condition: str
     reason: str
     path: str = ""
@@ -944,12 +981,15 @@ def _legacy_v1_refusal(document: Dict[str, Any], *,
     WHY IT IS READ AT ALL, when the answer is a refusal either way. The refusal it
     produces is now chosen by what the record actually contains, and the two answers
     do not share an exit: a record that read cleanly is the operator's own audit
-    evidence and they are told to leave it alone, while a record whose numbers could
-    not be read is not evidence of anything and must not be described as though it
-    were. The history it reports is also the only thing a reader with no envelope in
-    hand — attribution, health reporting, an upgrade deciding whether a window is
-    still open — could ever learn from these files, and there are records like this
-    in every project that has not upgraded past the format.
+    evidence and they are told to leave it alone, while a record that yields no
+    count of what this run used is not evidence of what happened and must not be
+    described as though it were — whether that is because its numbers could not be
+    read, because they cover something else, or because they disagree with the
+    total the record also holds. The history it reports is also the only thing a
+    reader with no envelope in hand — attribution, health reporting, an upgrade
+    deciding whether a window is still open — could ever learn from these files,
+    and there are records like this in every project that has not upgraded past
+    the format.
 
     EXACT EXPECTED-SUFFIX MATCHING, NEVER A SPLIT. An entry's key is compared
     against "::" + the verified run's own action, whole. The action has no character
@@ -1036,6 +1076,18 @@ def _legacy_v1_refusal(document: Dict[str, Any], *,
         if key == AGGREGATE_LEDGER_KEY:
             continue
         if expected_suffix is None:
+            # ★ DECLARED, AND AWAITING ITS CONSUMER — this is the one condition of
+            # the twelve that the enforced path cannot produce. The gate reaches
+            # this decoder only through the persistent ledger, whose constructor
+            # takes a scope and rejects anything else, so a verified run is always
+            # supplied there and this arm cannot fire on a write. It exists for the
+            # readers that hold no run at all — the upgrade fence and the
+            # capability's run-history report — and on a real operator estate it is
+            # the answer for 13 of the 15 records once their run records are gone,
+            # so it is a state that will be met rather than a hypothetical. Written
+            # at the point of use, and counted honestly: the decoder's matrix
+            # covers thirteen conditions and the gate's leak scan twelve, and the
+            # difference is exactly this one.
             return LedgerRefusal(
                 LEDGER_REFUSAL_LEGACY_ENTRIES_WITHOUT_A_VERIFIED_RUN,
                 "the blast-radius record is in the earlier format and keeps "
@@ -2898,10 +2950,11 @@ def _reserve_refusal(op: Operation, outcome: ReserveOutcome,
 
     THE THREE ANSWERS ARE NOT THE SAME FINDING and the sentence may not blur them.
     A ceiling was reached (there IS a count, and arithmetic to report). The lock
-    was unavailable (no count was read, and none is claimed). The record could not
-    be read at all (no count EXISTS to read, so reporting how much is left would
-    be arithmetic over a number nobody has). Only the first has arithmetic, and
-    only the first may carry a consumed figure — a structured
+    was unavailable (no count was read, and none is claimed). The record yielded no
+    count a limit may be checked against — whether it could not be read at all, or
+    was read and holds nothing this run may be measured by — so reporting how much
+    is left would be arithmetic over a number nobody has. Only the first has
+    arithmetic, and only the first may carry a consumed figure — a structured
     `units_consumed_before: 0` on either of the others reads as "nothing has been
     spent yet" about a window that may hold any amount at all.
 
@@ -2911,10 +2964,21 @@ def _reserve_refusal(op: Operation, outcome: ReserveOutcome,
     detail: Dict[str, Any] = {"n_units": n_units,
                              "ceilings": {c.name: c.limit for c in ceilings}}
     if outcome.refusal == RESERVE_REFUSAL_LEDGER_UNDECODABLE:
-        # THE RECORD COULD NOT BE READ, WHICH IS NOT THE SAME AS ZERO, and not the
-        # same as a ceiling either: the limit was not reached, because there is no
-        # count to compare it to. Answering an unreadable record with zero is how
-        # already-used budget reads as available.
+        # NO TRUSTWORTHY COUNT CAME BACK, WHICH IS NOT THE SAME AS ZERO, and not
+        # the same as a ceiling either: the limit was not reached, because there is
+        # no count to compare it to. Answering with zero is how already-used budget
+        # reads as available.
+        #
+        # THE QUALIFIER IS LOAD-BEARING AND IS CARRIED THROUGH THE WHOLE
+        # PARAGRAPH. This arm is shared by every ledger refusal, and its closing
+        # clause used to drop the qualifier and say "a record that cannot be read".
+        # Measured through this gate over the 25 conditions that reach here: only
+        # TWO are ones where the record could not be read — the file would not open,
+        # or was not JSON. For the other 23 the record was read and the refusal is
+        # about what it CONTAINS. On one of those 23 the paragraph even quotes a
+        # figure taken out of the record, so the unqualified clause contradicted a
+        # number three sentences above it. What is true of all 25 is that no count
+        # came back that a limit may be checked against, and that is what it says.
         #
         # THE FIX STEP HAS TO ACTUALLY CLEAR THIS, and which one does depends on
         # the condition — a fresh approval mints a new run, a new window and a new
@@ -2934,8 +2998,9 @@ def _reserve_refusal(op: Operation, outcome: ReserveOutcome,
             "refused: the record of how much of the limit for this run has "
             "already been used could not be read as a trustworthy count, so the "
             f"limit cannot be enforced. {ref.reason if ref is not None else ''}"
-            f"{named} A record that cannot be read is not evidence that nothing "
-            "has been used, so this is refused rather than counted from zero. "
+            f"{named} Not having a count that can be trusted is not the same as "
+            "knowing nothing was used, so this is refused rather than counted "
+            "from zero. "
             "Nothing was changed and the record was left exactly as it was. "
             f"{ledger_repair_instruction(condition)}",
             condition=CONDITION_LEDGER_UNDECODABLE,

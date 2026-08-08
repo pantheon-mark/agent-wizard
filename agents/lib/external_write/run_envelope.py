@@ -82,10 +82,21 @@ from external_write.bounds import (
 )
 from external_write.contracts import get_contract
 from external_write.operations import Result
+# ``AGGREGATE_LEDGER_KEY`` IS IMPORTED FOR RE-EXPORT, NOT FOR USE HERE, and it is
+# said out loud because nothing else in this module says it. The constant was
+# declared here until the one decoder needed it; it moved to the module that owns
+# the record it is a field of, and this module imports it back so that
+# ``run_envelope.AGGREGATE_LEDGER_KEY`` still resolves for anything that already
+# reads it there. By an AST load count it therefore looks exactly like an unused
+# import — zero loads in this file — and a routine unused-import sweep would
+# delete the one import in this line that has consumers. Two others on this line
+# did look identical and WERE dead (the undecodable refusal token and the repair
+# chooser, left behind when the duplicated refusal was collapsed into one, with
+# zero loads here, zero importers from here, and zero references on a real
+# operator estate); they are gone. This one stays.
 from external_write.write_gate import (
     AGGREGATE_LEDGER_KEY, DEFAULT_LEDGER_DIR, LedgerScope,
-    PersistentInvocationLedger, RESERVE_REFUSAL_LEDGER_UNDECODABLE,
-    derive_ledger_window_id, ledger_repair_instruction)
+    PersistentInvocationLedger, derive_ledger_window_id)
 
 # Schema tag for the persisted envelope.
 RUN_ENVELOPE_SCHEMA = "run_envelope-v1"
