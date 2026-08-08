@@ -583,6 +583,19 @@ def _ledger_run_history_for_twin(project_root: Path, capability_id: str,
         if not isinstance(data, dict):
             read_error = True
             continue
+        # THE CURRENT RECORD SHAPE IS NOT ATTRIBUTABLE BY KEY, AND THAT IS NOT A
+        # READ ERROR. The per-operation dictionary key this loop splits was
+        # deleted: the window now holds one `reserved_units` count named by its
+        # own scope block, so there is no `surface::op_kind` string to match a
+        # capability id against. Such a record is SKIPPED here rather than
+        # reported as unreadable, because "I cannot attribute this by key" and
+        # "this file is damaged" are different findings and only the second may
+        # raise a health signal. Attribution from the record's own DECLARED scope
+        # -- which is the correct join and is available in this shape -- is the
+        # separate task that rewrites this function; wiring it in here would be a
+        # second implementation of it.
+        if "reserved_units" in data and isinstance(data.get("scope"), dict):
+            continue
         counts = data.get("counts")
         if not isinstance(counts, dict):
             read_error = True

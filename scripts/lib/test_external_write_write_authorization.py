@@ -903,12 +903,12 @@ class PreflightIsOnTheEnforcedPathTests(_Base):
         op = self.op(n=2)
         key = f"{op.surface}::{op.op_kind}"
         self.assertRefused(self.authorize_trial(op))
-        self.assertEqual(self.ledger.count(key), 0)
+        self.assertEqual(self.ledger.reserved_units, 0)
         # Contrast: an ELIGIBLE trial does reach the funnel and does consume.
         unregister_adapter(op.op_kind)
         register_adapter(op.op_kind, _CompliantAdapter())
         self.assertTrue(self.authorize_trial(op).authorized)
-        self.assertEqual(self.ledger.count(key), 2)
+        self.assertEqual(self.ledger.reserved_units, 2)
 
     def test_an_op_kind_with_no_registered_adapter_is_refused_a_trial(self):
         op = self.op(op_kind="fixture.authorization.unregistered")
@@ -977,7 +977,7 @@ class TrialTargetMustBeLiveBoundedTests(_Base):
         refusal = self.assertRefused(self.authorize_trial(op))
         self.assertEqual(refusal.detail["requested_target"], "native_undo")
         self.assertEqual(refusal.detail["resolved_target"], "copy")
-        self.assertEqual(self.ledger.count(f"{COPY_SURFACE}::{op.op_kind}"), 0)
+        self.assertEqual(self.ledger.reserved_units, 0)
 
     def test_native_undo_is_the_ONLY_target_a_trial_accepts(self):
         self.register()
@@ -1020,7 +1020,7 @@ class TrialTargetMustBeLiveBoundedTests(_Base):
         self.assertIn("REVERTS", refusal.detail["reason"])
         self.assertIn("PERSISTS", refusal.detail["reason"])
         # Nothing was reserved: the refusal is ahead of the funnel.
-        self.assertEqual(self.ledger.count(f"{op.surface}::{op.op_kind}"), 0)
+        self.assertEqual(self.ledger.reserved_units, 0)
 
         # ... and the SAME operation, SAME declaration, ordinary intent: legal.
         authorization = wa.authorize_operation(
@@ -1031,7 +1031,7 @@ class TrialTargetMustBeLiveBoundedTests(_Base):
         self.assertTrue(authorization.authorized,
                         authorization.refusal.detail if authorization.refusal else "")
         self.assertEqual(authorization.plan.resolved_target, "bounded_sample")
-        self.assertEqual(self.ledger.count(f"{op.surface}::{op.op_kind}"), 1)
+        self.assertEqual(self.ledger.reserved_units, 1)
 
     def test_the_live_bounded_VOCABULARY_itself_is_not_narrowed(self):
         """Only what a TRIAL accepts was tightened. The gate's own live-bounded
@@ -1059,7 +1059,7 @@ class TrialTraversesTheSharedLiveFunnelTests(_Base):
                         authorization.refusal.detail if authorization.refusal else "")
         # The funnel really ran: the shared ledger, keyed exactly as the live
         # path keys it, is charged in UNITS.
-        self.assertEqual(self.ledger.count(f"{op.surface}::{op.op_kind}"), 2)
+        self.assertEqual(self.ledger.reserved_units, 2)
 
     def test_the_ONE_relaxation_is_acceptance_and_nothing_else(self):
         self.register()
@@ -1099,7 +1099,13 @@ class TrialTraversesTheSharedLiveFunnelTests(_Base):
         self.assertRefused(
             self.authorize_trial(self.op(n=2),
                                  descriptor_set=[_entry(blast_radius_cap=1)]),
-            contains="blast-radius cap of 1 reached")
+            # RETARGETED: this pinned a prose fragment of the refusal sentence.
+            # The two copies of that sentence (this gate's and the enveloped run
+            # path's) became one, and the surviving one names the ceiling that
+            # refused rather than repeating the words "blast-radius cap". The
+            # clause pinned here is the one that only the ceiling arm carries.
+            contains="would exceed this capability's allowance for this run "
+                     "(1 item(s))")
 
     def test_a_trial_is_still_bound_by_the_non_graduating_recovery_floor(self):
         self.register(risk_class="standing_automation")

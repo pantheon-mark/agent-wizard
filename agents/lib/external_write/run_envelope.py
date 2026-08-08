@@ -1695,14 +1695,21 @@ def run_enveloped_operation(
     refused. This mirrors the write gate reading acceptance from disk
     (``load_descriptor_set``) rather than trusting an in-memory flag.
 
-    I-3 — AGGREGATE CEILING: before applying, the op's planned unit count is
-    reserved atomically against ``ceiling.granted_this_approval`` on the
-    persistent ledger (key ``AGGREGATE_LEDGER_KEY``). This aggregate bound is
-    enforced for EVERY op_kind regardless of the write gate's per-op gating, and
-    composes WITH the per-op cap (both count against the same per-window ledger
-    in distinct slots; neither masks the other) — so a reversible bulk run, which
-    the gate does not cap, is still bounded. If the reservation would exceed the
-    granted budget the run refuses (require re-confirm), applying nothing.
+    I-3 — AGGREGATE CEILING: ``ceiling.granted_this_approval`` is read off the
+    DISK-authoritative envelope and threaded down as ``run_ceiling``, where the
+    gate's ONE reserve transition checks it — together with the capability's
+    per-operation limit, against ONE monotone counter in the per-window ledger,
+    incrementing once or not at all. This bound is enforced for EVERY op_kind
+    regardless of the write gate's per-op gating, because the transition runs at
+    the one point every permitted operation passes through: so a reversible bulk
+    run, which the gate does not cap, is still bounded. If the reservation would
+    exceed the granted budget the run refuses (require re-confirm), applying
+    nothing, and the refusal NAMES which of the two ceilings stopped it.
+
+    It used to be reserved HERE, under its own dictionary key, with the per-op
+    limit reserved again under another one. Two reservations against one window
+    file for one operation is why a single counter could not land until both
+    sites became one; the key that separated them was chosen by the operation.
 
     This also closes the Task 3 carry-forward (broker.py:128): ``read_only_client``
     is THREADED straight into ``run_operation`` so Task 3's ``_verify_applied_units``
@@ -1888,7 +1895,8 @@ def run_enveloped_operation(
         result = run_operation(
             op, receipt, client, target=target, descriptor_set=descriptor_set,
             cap_ledger=ledger, clock=clock, read_only_client=read_only_client,
-            capability_id=envelope.capability_id, bound_surface=bound_surface)
+            capability_id=envelope.capability_id, bound_surface=bound_surface,
+            run_ceiling=granted)
         return envelope, _with_surface_diagnosis(result, surface_unavailable_reason)
 
     # APPLY-BY-ID (Task 5, design §4 — the core F-40 fix): the planned effect
@@ -1928,75 +1936,32 @@ def run_enveloped_operation(
                 },
             })
 
-    outcome = ledger.reserve(AGGREGATE_LEDGER_KEY, n_units, granted)
-    if not outcome.reserved:
-        # WHAT THIS DETAIL MAY ASSERT DEPENDS ON WHICH ARM ANSWERED, and the one
-        # field that used to be emitted from all three is the one no arm but the
-        # ceiling has. `consumed_before` is a real count only when a count was
-        # read: on the lock arm nothing is read, and on the unreadable-record arm
-        # nothing CAN be read. Emitting it there put a structured
-        # "units_consumed_before: 0" into a safety refusal about a file that may
-        # hold any amount at all -- a number an operator reads as "nothing has
-        # been spent yet". So it is added by the ceiling arm alone, below.
-        detail: Dict[str, Any] = {
-            "gate": "run_envelope_aggregate_ceiling",
-            "granted_this_approval": granted,
-            "n_units": n_units,
-        }
-        if outcome.refusal == RESERVE_REFUSAL_LEDGER_UNDECODABLE:
-            # THE RECORD COULD NOT BE READ, WHICH IS NOT THE SAME AS ZERO — and it
-            # is not the same as the ceiling either. The ceiling was not reached,
-            # because there is no count to compare it to; answering an unreadable
-            # record with zero is how already-used budget reads as available.
-            #
-            # WITHOUT THIS BRANCH THE RUN STILL REFUSES, so it is not what makes
-            # this fail closed. What it makes is the refusal TRUE: control would
-            # otherwise fall through to the ceiling arm and tell the operator how
-            # much of the budget is already spent and by how much this operation
-            # would exceed it — arithmetic reported from a count that was never
-            # read, with a repair that does not clear this. Which repair does
-            # depends on the condition, and `ledger_repair_instruction` owns that
-            # choice for this sentence and the write gate's alike.
-            #
-            # WHICH condition refused, as a typed value rather than a sentence.
-            # The `gate` literal above is one string shared by all three arms, so
-            # it has cardinality 1 over them and tells a caller (or a test)
-            # nothing about which answered. The specific cause travels the same
-            # way the write gate's twin already carries it, and the file is NAMED
-            # -- a repair the operator is told to perform on "that file" is not a
-            # repair they can perform.
-            ledger_condition = (outcome.ledger_refusal.condition
-                                if outcome.ledger_refusal is not None else "")
-            ledger_detail = (outcome.ledger_refusal.reason
-                             if outcome.ledger_refusal is not None else "")
-            ledger_path = (outcome.ledger_refusal.path
-                           if outcome.ledger_refusal is not None else "")
-            detail["ledger_condition"] = ledger_condition
-            detail["ledger_path"] = ledger_path
-            named = f" The file is {ledger_path}." if ledger_path else ""
-            reason = (
-                "run refused: the record of how much of this run's approved "
-                f"budget ({granted} unit(s)) has already been used could not be "
-                f"read as a trustworthy count. {ledger_detail}{named} A record "
-                "that cannot be read is not evidence that nothing has been used, "
-                "so nothing was applied and the record was left exactly as it "
-                f"was. {ledger_repair_instruction(ledger_condition)}")
-        elif outcome.refusal == "lock_unavailable":
-            reason = (
-                "run refused: the blast-radius ledger's cross-process lock is "
-                "unavailable, so the aggregate approval ceiling cannot be enforced "
-                "atomically — fail-closed rather than risk exceeding it (I-2).")
-        else:
-            reason = (
-                "run refused: this operation would exceed the aggregate approval "
-                f"ceiling for this run ({granted} unit(s) granted this approval): "
-                f"{outcome.consumed_before} already applied under this run, this "
-                f"operation plans {n_units} more, bringing the total to "
-                f"{outcome.consumed_before + n_units}. Re-confirm a further tranche "
-                "with the operator before continuing.")
-            detail["units_consumed_before"] = outcome.consumed_before
-        detail["reason"] = reason
-        return envelope, Result(status="refused", detail=detail)
+    # THE AGGREGATE RESERVATION IS NOT MADE HERE ANY MORE, and the reason is that
+    # it used to be one of TWO reservations for one operation against the same
+    # window file. This path reserved the planned units against the run's approved
+    # budget; the write gate's live funnel then reserved the SAME units again
+    # against the capability's per-operation limit. Two reservations were only
+    # tolerable because each used its own dictionary key, and that key was built
+    # from `op.surface` -- a plain string on the operation -- so the count a limit
+    # was enforced against was selected by whatever built the operation.
+    #
+    # The key is deleted, so the window holds ONE counter, and one counter
+    # incremented twice for one operation charges twice the units against ceilings
+    # sized for one: every real operation would refuse. The two sites are therefore
+    # ONE transition, and it runs in the gate's tail -- the one place every
+    # permitted operation passes through, gated or not. This path's job is to name
+    # the ceiling it owns and hand it down: `run_ceiling` is the units this run's
+    # operator approval granted, read off the DISK-authoritative envelope reloaded
+    # at the top of this function, never off the caller's copy.
+    #
+    # NOTHING MOVED ABOUT THE ORDER OF REFUSALS. The identity binding and the
+    # frozen-reviewed-set check above still refuse BEFORE anything is reserved, so
+    # an operation this record never approved still spends none of the budget it
+    # was approved for. What changed is that an operation the GATE refuses now also
+    # spends none -- previously the aggregate reservation had already been
+    # committed by the time the gate looked. That is the honest direction for a
+    # count whose name is `reserved_units`, and it is not a weakening: a refused
+    # operation applies nothing.
 
     # `capability_id` is read off `envelope`, which the disk-authoritative reload at
     # the top of this function already replaced with the on-disk object — so the
@@ -2005,12 +1970,15 @@ def run_enveloped_operation(
     result = run_operation(
         op, receipt, client, target=target, descriptor_set=descriptor_set,
         cap_ledger=ledger, clock=clock, read_only_client=read_only_client,
-        capability_id=envelope.capability_id, bound_surface=bound_surface)
+        capability_id=envelope.capability_id, bound_surface=bound_surface,
+        run_ceiling=granted)
 
-    # A refused/needs-choice op applied nothing — record no tranche. (The
-    # aggregate reservation already consumed n_units; over-counting on a later
-    # refusal is the SAFE direction for a blast-radius cap — same convention the
-    # write gate uses for its per-op ledger.)
+    # A refused/needs-choice op applied nothing — record no tranche. A refusal
+    # raised BY THE ADAPTER, after the gate permitted and the one transition
+    # reserved, leaves the reservation standing: over-counting on a later failure
+    # is the SAFE direction for a limit, and the field is named `reserved_units`
+    # rather than `applied` precisely so the count does not claim otherwise. A
+    # refusal from the GATE reserves nothing at all.
     if result.status != "written":
         return envelope, _with_surface_diagnosis(result, surface_unavailable_reason)
 

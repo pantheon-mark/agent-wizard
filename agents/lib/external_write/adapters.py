@@ -457,7 +457,8 @@ def run_operation(op: Operation, receipt: Any, client: Any,
                   clock: Any = None,
                   read_only_client: Any = None,
                   capability_id: Optional[str] = None,
-                  bound_surface: Optional[str] = None) -> Result:
+                  bound_surface: Optional[str] = None,
+                  run_ceiling: Optional[int] = None) -> Result:
     """Run a named external-write operation with receipt validation and fail-fast
     value-validity enforcement.
 
@@ -641,7 +642,8 @@ def run_operation(op: Operation, receipt: Any, client: Any,
     authorization = authorize_operation(
         op, receipt, intent=EXECUTION_INTENT_ORDINARY, target=target,
         descriptor_set=descriptor_set, cap_ledger=cap_ledger, clock=clock,
-        capability_id=capability_id, bound_surface=bound_surface)
+        capability_id=capability_id, bound_surface=bound_surface,
+        run_ceiling=run_ceiling)
     if not authorization.authorized:
         return authorization.refusal
     authorized = authorization.plan

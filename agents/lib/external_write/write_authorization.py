@@ -591,7 +591,8 @@ def authorize_operation(op: Operation, receipt: Any, *,
                         recovery_capsules: Any = None,
                         paused_root: Optional[str] = None,
                         capability_id: Optional[str] = None,
-                        bound_surface: Optional[str] = None) -> Authorization:
+                        bound_surface: Optional[str] = None,
+                        run_ceiling: Optional[int] = None) -> Authorization:
     """Decide whether `op` may execute, and under what plan. The ONE
     authorization implementation in this package; a second copy of any part of
     it is the defect, not a convenience.
@@ -787,11 +788,18 @@ def authorize_operation(op: Operation, receipt: Any, *,
     # `op_kind`s whose contract is `reversible_external` without
     # `requires_accepted_phase` the live-bounded branch is never reached and a
     # trial of one enforces no limit at all. See this module's docstring.
+    # `run_ceiling` is a PASS-THROUGH and nothing here reads it. It is the units
+    # the operator's approval granted for this run, named by the sanctioned run
+    # path off its own disk-authoritative envelope; the gate's one reserve
+    # transition checks it against the same counter the capability's per-operation
+    # limit is checked against. Threading it rather than resolving it here is
+    # deliberate: a second place that decided what a run was granted would be a
+    # second answer to one question.
     decision = evaluate_write_gate(
         op, target=target, descriptor_set=descriptor_set,
         cap_ledger=cap_ledger, clock=clock, n_units=n_units,
         paused_root=paused_root, capability_id=capability_id,
-        bound_surface=bound_surface)
+        bound_surface=bound_surface, run_ceiling=run_ceiling)
     if not decision.permitted:
         return Authorization(authorized=False, refusal=decision.refusal)
 

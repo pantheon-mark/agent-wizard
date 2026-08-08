@@ -1001,7 +1001,8 @@ class _Project:
                       .iterdir() if p.name.startswith(".copy_run_proof."))
 
     def ledger_counts(self):
-        """The persistent ledger's counts, found by LOOKING for the file rather
+        """The persistent ledger's reserved-unit count, found by LOOKING for the
+        file rather
         than by spelling its name. The filename is the window id derived from the
         run's six identity inputs, and re-deriving it here would be a second
         implementation of that derivation -- which is exactly the drift the single
@@ -1009,12 +1010,13 @@ class _Project:
         ambiguous, so that is asserted rather than assumed."""
         ledger_dir = self.root / "security" / "ledger"
         if not ledger_dir.is_dir():
-            return {}
+            return 0
         found = sorted(ledger_dir.glob("*.ledger.json"))
         assert len(found) <= 1, f"expected at most one ledger, got {found!r}"
         if not found:
-            return {}
-        return json.loads(found[0].read_text(encoding="utf-8")).get("counts", {})
+            return 0
+        return json.loads(found[0].read_text(encoding="utf-8")).get(
+            "reserved_units", 0)
 
     # -- running -----------------------------------------------------------
 
@@ -1852,7 +1854,7 @@ class BeforeTheJournalExistsTests(_FaultInjectionCase):
         self.kill_at("read_client.build")
         self.assertNothingWasMutatedAndNoJournalExists()
         self.assertEqual(
-            self.proj.ledger_counts(), {},
+            self.proj.ledger_counts(), 0,
             "the read side is resolved BEFORE authorization, so no "
             "blast-radius slot may have been consumed")
 
@@ -1860,22 +1862,21 @@ class BeforeTheJournalExistsTests(_FaultInjectionCase):
         self.kill_at("write_client.build")
         self.assertNothingWasMutatedAndNoJournalExists()
         self.assertEqual(
-            self.proj.ledger_counts(), {"fixture_surface::" + _FIXTURE_OP_KIND: 1},
+            self.proj.ledger_counts(), 1,
             "the write side is resolved AFTER the gate said yes, so the slot IS "
             "spent -- and the record of that must be truthful")
 
     def test_killed_before_the_ledger_reservation_is_published(self):
         self.kill_at("ledger.before_replace")
         self.assertNothingWasMutatedAndNoJournalExists()
-        self.assertEqual(self.proj.ledger_counts(), {},
+        self.assertEqual(self.proj.ledger_counts(), 0,
                          "an unpublished reservation consumed nothing")
 
     def test_killed_after_the_ledger_reservation_is_published(self):
         self.kill_at("ledger.after_replace")
         self.assertNothingWasMutatedAndNoJournalExists()
         self.assertEqual(
-            self.proj.ledger_counts(),
-            {"fixture_surface::" + _FIXTURE_OP_KIND: 1},
+            self.proj.ledger_counts(), 1,
             "the reservation is durable, so the count must show it -- a cap that "
             "under-reports what was spent is the fail-open direction")
 

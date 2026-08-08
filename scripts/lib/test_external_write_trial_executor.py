@@ -1931,7 +1931,7 @@ def propose_operations(facade, batch_id):
         self.assertEqual({mid: sorted(labels)
                           for mid, labels in self.service.messages.items()},
                          self.before)
-        self.assertEqual(dict(self.ledger._counts), {})
+        self.assertEqual(self.ledger.reserved_units, 0)
 
     def test_the_bound_value_is_the_modules_even_when_the_proposal_is_self_consistent(self):
         # The operation is internally fine; only the module disagrees. A resolution that

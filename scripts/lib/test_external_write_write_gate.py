@@ -218,12 +218,17 @@ class TestDescriptorSetLoader(unittest.TestCase):
 
 class TestInvocationLedger(unittest.TestCase):
     def test_count_and_record(self):
+        # RETARGETED: this asserted that two `record` calls under key "k" summed
+        # to 2 while a second key "other" stayed at 0 -- i.e. that the window
+        # PARTITIONED by key. The key is deleted, so the window is one count and
+        # a second instance is what a second window looks like; the partition
+        # assertion is retargeted at the separation that is actually load-bearing.
         led = InvocationLedger()
-        self.assertEqual(led.count("k"), 0)
-        led.record("k")
-        led.record("k")
-        self.assertEqual(led.count("k"), 2)
-        self.assertEqual(led.count("other"), 0)
+        self.assertEqual(led.reserved_units, 0)
+        led.record()
+        led.record()
+        self.assertEqual(led.reserved_units, 2)
+        self.assertEqual(InvocationLedger().reserved_units, 0)
 
 
 # ---------------------------------------------------------------------------
@@ -414,7 +419,7 @@ class TestBlastRadiusCap(unittest.TestCase):
             op = _op("delete_record", object_id=f"copy:{i}", surface=COPY_SURFACE)
             r = run_operation(op, _receipt(op), _AcceptingClient(), descriptor_set=[])
             self.assertEqual(r.status, "written")
-        self.assertEqual(led.count("google_sheets::delete_record"), 0)
+        self.assertEqual(led.reserved_units, 0)
 
 
 class TestResolveEffectiveCapMultipleMatchingEntries(unittest.TestCase):
@@ -662,7 +667,7 @@ class TestLiveBoundedSampleGating(unittest.TestCase):
                           target="bounded_sample", descriptor_set=ds, cap_ledger=led, capability_id=CAPABILITY_ID,
                           bound_surface=BOUND_SURFACE)
         self.assertEqual(r.status, "written")
-        self.assertEqual(led.count("google_sheets::delete_record"), 1)
+        self.assertEqual(led.reserved_units, 1)
 
     def test_cap_boundary_nth_allowed_n_plus_1_refused(self):
         ds = [_accepted_entry(accepted=False, declared_test_target="bounded_sample",
@@ -831,7 +836,7 @@ class TestAdditiveTrialDeclaration(unittest.TestCase):
         without, led_without = self._run(
             _trial_pair_entries(with_trial_key=False), write_gate.TRIAL_TARGET)
         self.assertEqual(without.status, "refused")
-        self.assertEqual(led_without.count(f"{BOUND_SURFACE}::delete_record"), 0)
+        self.assertEqual(led_without.reserved_units, 0)
 
         # Arm B: byte-for-byte the same descriptor plus the additive trial declaration. Now
         # the trial runs THROUGH the live-enforcement funnel — proven by the ledger slot, not
@@ -839,7 +844,7 @@ class TestAdditiveTrialDeclaration(unittest.TestCase):
         with_key, led_with = self._run(
             _trial_pair_entries(with_trial_key=True), write_gate.TRIAL_TARGET)
         self.assertEqual(with_key.status, "written", with_key.detail)
-        self.assertEqual(led_with.count(f"{BOUND_SURFACE}::delete_record"), 1)
+        self.assertEqual(led_with.reserved_units, 1)
 
     def test_the_operators_existing_test_target_still_works_with_the_trial_key_present(self):
         # ADDITIVE, not an overwrite: recording a trial declaration must not cost the
@@ -850,7 +855,7 @@ class TestAdditiveTrialDeclaration(unittest.TestCase):
                 r, led = self._run(
                     _trial_pair_entries(with_trial_key=with_trial_key), "bounded_sample")
                 self.assertEqual(r.status, "written", r.detail)
-                self.assertEqual(led.count(f"{BOUND_SURFACE}::delete_record"), 1)
+                self.assertEqual(led.reserved_units, 1)
 
     def test_the_trial_key_grants_the_trial_target_and_no_other(self):
         # The key names the trial and grants only the trial, and that has TWO independent
@@ -865,7 +870,7 @@ class TestAdditiveTrialDeclaration(unittest.TestCase):
                                  trial_value="bounded_sample")
         refused, led = self._run(ds, "bounded_sample")
         self.assertEqual(refused.status, "refused")
-        self.assertEqual(led.count(f"{BOUND_SURFACE}::delete_record"), 0)
+        self.assertEqual(led.reserved_units, 0)
 
         # Half two — the REQUESTED target must be the trial target. A capability declared for
         # a trial has not thereby been declared for the OTHER live-bounded target: the entry
@@ -875,13 +880,13 @@ class TestAdditiveTrialDeclaration(unittest.TestCase):
         ds_real_token = _trial_pair_entries(with_trial_key=True, ordinary="copy")
         wrong_target, led_wrong = self._run(ds_real_token, "bounded_sample")
         self.assertEqual(wrong_target.status, "refused")
-        self.assertEqual(led_wrong.count(f"{BOUND_SURFACE}::delete_record"), 0)
+        self.assertEqual(led_wrong.reserved_units, 0)
 
         # Control differing in exactly one respect from the run directly above — the requested
         # target — so the refusal is the key's narrowness, not the entry being unusable.
         permitted, led2 = self._run(ds_real_token, write_gate.TRIAL_TARGET)
         self.assertEqual(permitted.status, "written", permitted.detail)
-        self.assertEqual(led2.count(f"{BOUND_SURFACE}::delete_record"), 1)
+        self.assertEqual(led2.reserved_units, 1)
 
     def test_absent_blank_and_wrong_typed_trial_declarations_all_refuse(self):
         # Silence is not permission, and neither is a truthy-looking non-token. Each arm is
@@ -893,11 +898,11 @@ class TestAdditiveTrialDeclaration(unittest.TestCase):
                 ds = _trial_pair_entries(with_trial_key=True, trial_value=bad)
                 r, led = self._run(ds, write_gate.TRIAL_TARGET)
                 self.assertEqual(r.status, "refused")
-                self.assertEqual(led.count(f"{BOUND_SURFACE}::delete_record"), 0)
+                self.assertEqual(led.reserved_units, 0)
         good, led_good = self._run(
             _trial_pair_entries(with_trial_key=True), write_gate.TRIAL_TARGET)
         self.assertEqual(good.status, "written", good.detail)
-        self.assertEqual(led_good.count(f"{BOUND_SURFACE}::delete_record"), 1)
+        self.assertEqual(led_good.reserved_units, 1)
 
     def test_a_string_form_descriptor_cannot_acquire_trial_intent_by_upgrade(self):
         # BACK-COMPAT, in the fail-CLOSED direction, on the exact shape that is on disk in
@@ -916,11 +921,11 @@ class TestAdditiveTrialDeclaration(unittest.TestCase):
         self.assertNotIn(write_gate.TRIAL_DECLARATION_KEY, released_shape)
         r, led = self._run([released_shape], write_gate.TRIAL_TARGET)
         self.assertEqual(r.status, "refused")
-        self.assertEqual(led.count(f"{BOUND_SURFACE}::delete_record"), 0)
+        self.assertEqual(led.reserved_units, 0)
         # ... and the intent it DOES declare is untouched.
         ok, led_ok = self._run([released_shape], "bounded_sample")
         self.assertEqual(ok.status, "written", ok.detail)
-        self.assertEqual(led_ok.count(f"{BOUND_SURFACE}::delete_record"), 1)
+        self.assertEqual(led_ok.reserved_units, 1)
 
     def test_the_trial_refusal_names_a_repair_the_operator_can_perform(self):
         # A gate must never create a state the operator cannot leave. The condition is now
@@ -1066,7 +1071,7 @@ class TestSingleObjectCapSlotInvariant(unittest.TestCase):
                           target=LIVE_TARGET, descriptor_set=ds, cap_ledger=led, capability_id=CAPABILITY_ID,
                           bound_surface=BOUND_SURFACE)
         self.assertEqual(r.status, "written")
-        self.assertEqual(led.count("google_sheets::delete_record"), 1)
+        self.assertEqual(led.reserved_units, 1)
         # A second run of the SAME Operation object is a second, independent invocation and
         # consumes a second slot — a single Operation never covers a batch (one object_id =
         # one write = one cap slot; Operation carries no query/bulk shape to mutate more).
@@ -1074,7 +1079,7 @@ class TestSingleObjectCapSlotInvariant(unittest.TestCase):
                            target=LIVE_TARGET, descriptor_set=ds, cap_ledger=led, capability_id=CAPABILITY_ID,
                           bound_surface=BOUND_SURFACE)
         self.assertEqual(r2.status, "written")
-        self.assertEqual(led.count("google_sheets::delete_record"), 2)
+        self.assertEqual(led.reserved_units, 2)
 
 
 # ---------------------------------------------------------------------------
@@ -1448,7 +1453,7 @@ class TestDescriptorJoinIsIdentitySelected(unittest.TestCase):
         d = evaluate_write_gate(_identity_op(), target="live", descriptor_set=ds,
                                 cap_ledger=led)
         self.assertFalse(d.permitted)
-        self.assertEqual(led.count("google_sheets::delete_record"), 0)
+        self.assertEqual(led.reserved_units, 0)
 
     # -- identity selects; surface does not ---------------------------------------
 
@@ -1534,7 +1539,7 @@ class TestDescriptorJoinIsIdentitySelected(unittest.TestCase):
         d = evaluate_write_gate(_identity_op(), target="live", descriptor_set=ds,
                                 cap_ledger=led, capability_id="google_sheets")
         self.assertFalse(d.permitted)
-        self.assertEqual(led.count("google_sheets::delete_record"), 0)
+        self.assertEqual(led.reserved_units, 0)
 
     # -- the untouched branches stay untouched -------------------------------------
 
@@ -1807,9 +1812,11 @@ class TestLedgerKeyIsBoundToTheRunningCapabilitysSurface(unittest.TestCase):
 
     @staticmethod
     def _spent(led):
-        """Every unit this ledger has consumed, under ANY key -- so a check that
-        looked only at the key it expected could not miss a partition."""
-        return dict(led._counts)
+        """Every unit this ledger has consumed in its window. It used to sum over
+        every KEY, so a check that looked only at the key it expected could not
+        miss a partition; the key is deleted and the window holds one count, so
+        there is no partition left to miss."""
+        return led.reserved_units
 
     # -- the matrix: omitted / None / empty / non-string / mismatch all REFUSE ------
 
@@ -1818,14 +1825,14 @@ class TestLedgerKeyIsBoundToTheRunningCapabilitysSurface(unittest.TestCase):
             led = InvocationLedger()
             d = self._gate(target=target, ds=entry, led=led)
             self.assertFalse(d.permitted, target)
-            self.assertEqual(self._spent(led), {}, target)
+            self.assertEqual(self._spent(led), 0, target)
 
     def test_a_none_bound_surface_refuses_on_every_funnel_branch(self):
         for target, entry in self._branches():
             led = InvocationLedger()
             d = self._gate(target=target, ds=entry, led=led, bound_surface=None)
             self.assertFalse(d.permitted, target)
-            self.assertEqual(self._spent(led), {}, target)
+            self.assertEqual(self._spent(led), 0, target)
 
     def test_an_empty_or_blank_bound_surface_refuses(self):
         for target, entry in self._branches():
@@ -1833,7 +1840,7 @@ class TestLedgerKeyIsBoundToTheRunningCapabilitysSurface(unittest.TestCase):
                 led = InvocationLedger()
                 d = self._gate(target=target, ds=entry, led=led, bound_surface=bad)
                 self.assertFalse(d.permitted, (target, repr(bad)))
-                self.assertEqual(self._spent(led), {}, (target, repr(bad)))
+                self.assertEqual(self._spent(led), 0, (target, repr(bad)))
 
     def test_a_non_string_bound_surface_refuses(self):
         for target, entry in self._branches():
@@ -1841,7 +1848,7 @@ class TestLedgerKeyIsBoundToTheRunningCapabilitysSurface(unittest.TestCase):
                 led = InvocationLedger()
                 d = self._gate(target=target, ds=entry, led=led, bound_surface=bad)
                 self.assertFalse(d.permitted, (target, repr(bad)))
-                self.assertEqual(self._spent(led), {}, (target, repr(bad)))
+                self.assertEqual(self._spent(led), 0, (target, repr(bad)))
 
     def test_a_mismatched_surface_refuses(self):
         for target, entry in self._branches():
@@ -1849,7 +1856,7 @@ class TestLedgerKeyIsBoundToTheRunningCapabilitysSurface(unittest.TestCase):
             d = self._gate(target=target, ds=entry, led=led, surface=OTHER_SURFACE,
                            bound_surface=BOUND_SURFACE)
             self.assertFalse(d.permitted, target)
-            self.assertEqual(self._spent(led), {}, target)
+            self.assertEqual(self._spent(led), 0, target)
 
     def test_an_exact_match_continues(self):
         for target, entry in self._branches():
@@ -1857,7 +1864,7 @@ class TestLedgerKeyIsBoundToTheRunningCapabilitysSurface(unittest.TestCase):
             d = self._gate(target=target, ds=entry, led=led, surface=BOUND_SURFACE,
                            bound_surface=BOUND_SURFACE)
             self.assertTrue(d.permitted, target)
-            self.assertEqual(self._spent(led), {f"{BOUND_SURFACE}::delete_record": 1}, target)
+            self.assertEqual(self._spent(led), 1, target)
 
     # -- the fail-open this closes -------------------------------------------------
 
@@ -1871,7 +1878,7 @@ class TestLedgerKeyIsBoundToTheRunningCapabilitysSurface(unittest.TestCase):
         first = self._gate(target="live", ds=entry, led=led, surface=BOUND_SURFACE,
                            bound_surface=BOUND_SURFACE)
         self.assertTrue(first.permitted)
-        self.assertEqual(self._spent(led), {f"{BOUND_SURFACE}::delete_record": 1})
+        self.assertEqual(self._spent(led), 1)
 
         second = self._gate(target="live", ds=entry, led=led, surface=OTHER_SURFACE,
                             bound_surface=BOUND_SURFACE)
@@ -1879,7 +1886,7 @@ class TestLedgerKeyIsBoundToTheRunningCapabilitysSurface(unittest.TestCase):
             second.permitted,
             "a second operation carrying a different surface must not open a fresh "
             "ledger key and restart the blast-radius count at zero")
-        self.assertEqual(self._spent(led), {f"{BOUND_SURFACE}::delete_record": 1},
+        self.assertEqual(self._spent(led), 1,
                          "the refused operation must consume nothing, under any key")
 
     def test_the_cap_still_binds_on_the_capabilitys_own_surface(self):
@@ -1913,7 +1920,7 @@ class TestLedgerKeyIsBoundToTheRunningCapabilitysSurface(unittest.TestCase):
         d = self._gate(target="live", ds=_funnel_entry(), led=led, surface=BOUND_SURFACE,
                        bound_surface=None)
         self.assertFalse(d.permitted)
-        self.assertEqual(self._spent(led), {})
+        self.assertEqual(self._spent(led), 0)
 
     def test_absence_and_equality_are_two_guards_and_neither_is_redundant(self):
         # An equality test ALONE would permit whenever the operation's own surface
@@ -1927,7 +1934,7 @@ class TestLedgerKeyIsBoundToTheRunningCapabilitysSurface(unittest.TestCase):
             d = self._gate(target="live", ds=_funnel_entry(), led=led, surface=bad,
                            bound_surface=bad)
             self.assertFalse(d.permitted, repr(bad))
-            self.assertEqual(self._spent(led), {}, repr(bad))
+            self.assertEqual(self._spent(led), 0, repr(bad))
 
     def test_the_funnel_source_contains_no_or_fallback_on_the_bound_surface(self):
         import ast
@@ -1949,14 +1956,14 @@ class TestLedgerKeyIsBoundToTheRunningCapabilitysSurface(unittest.TestCase):
         d = self._gate(target="live", ds=_funnel_entry(), led=led,
                        surface=" " + BOUND_SURFACE, bound_surface=BOUND_SURFACE)
         self.assertFalse(d.permitted)
-        self.assertEqual(self._spent(led), {})
+        self.assertEqual(self._spent(led), 0)
 
     def test_case_is_not_folded_away_into_a_match(self):
         led = InvocationLedger()
         d = self._gate(target="live", ds=_funnel_entry(), led=led,
                        surface=BOUND_SURFACE.upper(), bound_surface=BOUND_SURFACE)
         self.assertFalse(d.permitted)
-        self.assertEqual(self._spent(led), {})
+        self.assertEqual(self._spent(led), 0)
 
     def test_the_operation_is_not_rewritten_by_the_check(self):
         # `surface` is a field of the operation's canonical representation, i.e. it is
@@ -2009,7 +2016,7 @@ class TestLedgerKeyIsBoundToTheRunningCapabilitysSurface(unittest.TestCase):
         d = self._gate(target="live", ds=_funnel_entry(), led=led, surface=BOUND_SURFACE,
                        bound_surface=COPY_SURFACE)
         self.assertFalse(d.permitted)
-        self.assertEqual(self._spent(led), {})
+        self.assertEqual(self._spent(led), 0)
 
     def test_the_funnel_names_no_test_surface_vocabulary(self):
         import ast
@@ -2031,7 +2038,7 @@ class TestLedgerKeyIsBoundToTheRunningCapabilitysSurface(unittest.TestCase):
                                 cap_ledger=led, capability_id=CAPABILITY_ID,
                                 bound_surface=BOUND_SURFACE)
         self.assertTrue(d.permitted)
-        self.assertEqual(self._spent(led), {})
+        self.assertEqual(self._spent(led), 0)
 
     # -- the branches that never reach the ledger are untouched --------------------
 
@@ -2171,7 +2178,7 @@ class TestTheDiagnosisChangesNoOutcome(unittest.TestCase):
                 target=t, descriptor_set=d, cap_ledger=led, capability_id=c,
                 bound_surface=(COPY_SURFACE if t == "copy" else BOUND_SURFACE))
             self.assertFalse(decision.permitted, name)
-            self.assertEqual(dict(led._counts), {}, name)
+            self.assertEqual(led.reserved_units, 0, name)
 
     def test_the_refusals_differentiate_where_the_outcomes_do_not(self):
         # The other half of the bound, and the half a failure list can never surface: the
@@ -2405,8 +2412,8 @@ class TestContractOwnerCorroboration(unittest.TestCase):
         self.assertEqual(detail["capability_id"], CAPABILITY_ID)
         self.assertEqual(detail["contract_capability_id"], "some_other_capability")
         # Nothing was reserved: the refusal is before the ledger, not a rollback of it.
-        self.assertEqual(ledger.count(f"{BOUND_SURFACE}::{self.OP}"), 0)
-        self.assertEqual(ledger._counts, {})
+        self.assertEqual(ledger.reserved_units, 0)
+        self.assertEqual(ledger.reserved_units, 0)
 
     def test_the_same_evaluation_permits_when_the_claim_matches(self):
         """The positive control, differing from the refusal above in EXACTLY one
@@ -2463,7 +2470,7 @@ class TestContractOwnerCorroboration(unittest.TestCase):
                 self.assertEqual(
                     decision.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
                     write_gate.CONDITION_CONTRACT_OWNER_MISMATCH)
-                self.assertEqual(ledger._counts, {})
+                self.assertEqual(ledger.reserved_units, 0)
 
     def test_an_isolated_target_is_untouched_by_the_claim(self):
         """copy and dry_run decide before any descriptor or identity is looked at, and

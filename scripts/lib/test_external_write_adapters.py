@@ -866,7 +866,7 @@ class TestUnitAwareBlastRadiusWindow(unittest.TestCase):
                            target=LIVE_TARGET, descriptor_set=ds, cap_ledger=led,
                            capability_id=self.CAP_ID, bound_surface=self.SURFACE)
         self.assertEqual(r1.status, "written")
-        self.assertEqual(led.count(key), 10,
+        self.assertEqual(led.reserved_units, 10,
                          "the window must consume len(effect_units) per op, not 1 slot")
 
         op2 = self._op("b2")
@@ -874,7 +874,7 @@ class TestUnitAwareBlastRadiusWindow(unittest.TestCase):
                            target=LIVE_TARGET, descriptor_set=ds, cap_ledger=led,
                            capability_id=self.CAP_ID, bound_surface=self.SURFACE)
         self.assertEqual(r2.status, "written")
-        self.assertEqual(led.count(key), 20)
+        self.assertEqual(led.reserved_units, 20)
 
         op3 = self._op("b3")
         r3 = run_operation(op3, _receipt(op3), _AcceptingClient(),
@@ -888,7 +888,7 @@ class TestUnitAwareBlastRadiusWindow(unittest.TestCase):
         self.assertEqual(r3.detail[REFUSAL_CONDITION_KEY],
                          CONDITION_BLAST_RADIUS_CAP_REACHED)
         # The refused op recorded NOTHING to the ledger and applied nothing.
-        self.assertEqual(led.count(key), 20)
+        self.assertEqual(led.reserved_units, 20)
         self.assertEqual(len(adapter.applied), 20,
                          "the refused third op must not have applied any unit")
 
@@ -902,10 +902,10 @@ class TestUnitAwareBlastRadiusWindow(unittest.TestCase):
         legacy_ledger = InvocationLedger()
         key = self._ledger_key()
         for _ in range(3):
-            legacy_ledger.record(key)  # legacy call site: n defaults to 1
-        self.assertEqual(legacy_ledger.count(key), 3)
+            legacy_ledger.record()  # legacy call site: n defaults to 1
+        self.assertEqual(legacy_ledger.reserved_units, 3)
         self.assertLess(
-            legacy_ledger.count(key), self.CAP,
+            legacy_ledger.reserved_units, self.CAP,
             "under a 1-slot-per-invocation window, 3 invocations of a 10-unit "
             "op would never approach a cap of 25, even though 30 units were "
             "actually consumed -- contrast proof that the real fix must "
@@ -962,7 +962,7 @@ class TestTheLedgerKeyBindingReachesTheAdapterPath(unittest.TestCase):
                            bound_surface=self.SURFACE, adapter=adapter, led=led)
         self.assertEqual(result.status, "refused")
         self.assertEqual(adapter.applied, [])
-        self.assertEqual(dict(led._counts), {})
+        self.assertEqual(led.reserved_units, 0)
 
     def test_an_absent_bound_surface_applies_nothing_and_consumes_nothing(self):
         adapter = _UnitPlanAdapter(3)
@@ -971,7 +971,7 @@ class TestTheLedgerKeyBindingReachesTheAdapterPath(unittest.TestCase):
         result = self._run(self._op(), bound_surface=None, adapter=adapter, led=led)
         self.assertEqual(result.status, "refused")
         self.assertEqual(adapter.applied, [])
-        self.assertEqual(dict(led._counts), {})
+        self.assertEqual(led.reserved_units, 0)
 
     def test_the_positive_control_does_apply(self):
         # Without this the two refusals above could be produced by any broken fixture.
@@ -985,7 +985,7 @@ class TestTheLedgerKeyBindingReachesTheAdapterPath(unittest.TestCase):
                                bound_surface=self.SURFACE)
         self.assertEqual(result.status, "written", result.detail)
         self.assertEqual(len(adapter.applied), 3)
-        self.assertEqual(dict(led._counts), {f"{self.SURFACE}::{self.OP_KIND}": 3})
+        self.assertEqual(led.reserved_units, 3)
 
 
 class _MalformedParamsAdapter:
@@ -1127,7 +1127,7 @@ class TestPlanHoistTotality(unittest.TestCase):
         # otherwise this test would pass without the plan() guard existing at all.
         self.assertIn("plan", result.detail["reason"].lower())
         self.assertEqual(len(adapter.applied), 0)
-        self.assertEqual(led.count(f"{self.SURFACE}::{self.OP_KIND}"), 0,
+        self.assertEqual(led.reserved_units, 0,
                          "a plan-failure refusal must not have recorded anything "
                          "to the aggregate window")
 

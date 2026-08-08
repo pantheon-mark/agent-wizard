@@ -49,7 +49,6 @@ from external_write.operations import Operation  # noqa: E402
 from external_write.write_gate import (  # noqa: E402
     PersistentInvocationLedger,
     evaluate_write_gate,
-    _ledger_key,
 )
 
 # The refusal token this file pins, spelled ONCE here and pinned to the module's
@@ -115,15 +114,19 @@ def _gate(led, n_units=1):
                                capability_id=CAP_ID, bound_surface=op.surface)
 
 
-def _sound(led, counts):
-    """A well-formed CURRENT-schema document for `led`: its own scope, and the
-    window id that scope derives. Every corruption case below starts from this
-    and changes exactly one thing, so the corruption is the only candidate
-    explanation for the refusal."""
+def _sound(led, reserved_units):
+    """A well-formed CURRENT-schema document for `led`: its own scope, the window
+    id that scope derives, and ONE reserved-unit count. Every corruption case
+    below starts from this and changes exactly one thing, so the corruption is the
+    only candidate explanation for the refusal.
+
+    It used to take a MAP of per-operation counts. The key of that map was built
+    from the operation's own surface, so it is deleted rather than re-spelled and
+    this helper takes the integer the record now holds."""
     return {"schema": wg.LEDGER_SCHEMA_V2,
             "ledger_window_id": led.ledger_scope.window_id,
             "scope": led.ledger_scope.as_payload_scope(),
-            "counts": dict(counts)}
+            "reserved_units": reserved_units}
 
 
 # ===========================================================================
@@ -152,21 +155,21 @@ class TestTheCapCannotBeOpenedByCorruptLedgerState(unittest.TestCase):
         # `consumed + n > cap` false for every n up to cap + 1000.
         with tempfile.TemporaryDirectory() as d:
             led = _led(d)
-            before = _seed(led, _sound(led, {_ledger_key(_op()): -1000}))
+            before = _seed(led, _sound(led, -1000))
             dec = _gate(led, n_units=CAP)
             self._assert_refused_undecodable(dec, led, before)
 
     def test_a_float_value_is_not_dropped_leaving_a_partial_read(self):
         with tempfile.TemporaryDirectory() as d:
             led = _led(d)
-            before = _seed(led, _sound(led, {_ledger_key(_op()): 25.0}))
+            before = _seed(led, _sound(led, 25.0))
             dec = _gate(led)
             self._assert_refused_undecodable(dec, led, before)
 
     def test_a_boolean_value_is_not_a_count(self):
         with tempfile.TemporaryDirectory() as d:
             led = _led(d)
-            before = _seed(led, _sound(led, {_ledger_key(_op()): True}))
+            before = _seed(led, _sound(led, True))
             dec = _gate(led)
             self._assert_refused_undecodable(dec, led, before)
 
@@ -174,7 +177,7 @@ class TestTheCapCannotBeOpenedByCorruptLedgerState(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             led = _led(d)
             doc = _sound(led, {})
-            doc["counts"] = "twenty five"
+            doc["reserved_units"] = "twenty five"
             before = _seed(led, doc)
             dec = _gate(led)
             self._assert_refused_undecodable(dec, led, before)
@@ -183,7 +186,7 @@ class TestTheCapCannotBeOpenedByCorruptLedgerState(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             led = _led(d)
             doc = _sound(led, {})
-            del doc["counts"]
+            del doc["reserved_units"]
             before = _seed(led, doc)
             dec = _gate(led)
             self._assert_refused_undecodable(dec, led, before)
@@ -211,7 +214,7 @@ class TestTheCapCannotBeOpenedByCorruptLedgerState(unittest.TestCase):
         # of nothing at all.
         with tempfile.TemporaryDirectory() as d:
             led = _led(d)
-            before = _seed(led, _sound(led, {_ledger_key(_op()): 1}))
+            before = _seed(led, _sound(led, 1))
             os.chmod(led.path, 0o000)
             try:
                 dec = _gate(led)
@@ -222,7 +225,7 @@ class TestTheCapCannotBeOpenedByCorruptLedgerState(unittest.TestCase):
     def test_an_unknown_future_schema_does_not_read_as_zero(self):
         with tempfile.TemporaryDirectory() as d:
             led = _led(d)
-            doc = _sound(led, {_ledger_key(_op()): 1})
+            doc = _sound(led, 1)
             doc["schema"] = "invocation_ledger-v9"
             before = _seed(led, doc)
             dec = _gate(led)
@@ -231,7 +234,7 @@ class TestTheCapCannotBeOpenedByCorruptLedgerState(unittest.TestCase):
     def test_an_absent_schema_does_not_read_as_zero(self):
         with tempfile.TemporaryDirectory() as d:
             led = _led(d)
-            doc = _sound(led, {_ledger_key(_op()): 1})
+            doc = _sound(led, 1)
             del doc["schema"]
             before = _seed(led, doc)
             dec = _gate(led)
@@ -242,7 +245,7 @@ class TestTheCapCannotBeOpenedByCorruptLedgerState(unittest.TestCase):
         # the record's own scope derives.
         with tempfile.TemporaryDirectory() as d:
             led = _led(d)
-            doc = _sound(led, {_ledger_key(_op()): 1})
+            doc = _sound(led, 1)
             doc["ledger_window_id"] = "0" * 64
             before = _seed(led, doc)
             dec = _gate(led)
@@ -253,7 +256,7 @@ class TestTheCapCannotBeOpenedByCorruptLedgerState(unittest.TestCase):
         # means the record's scope no longer derives the id it stores.
         with tempfile.TemporaryDirectory() as d:
             led = _led(d)
-            doc = _sound(led, {_ledger_key(_op()): 1})
+            doc = _sound(led, 1)
             doc["scope"]["run_id"] = "run-somebody-elses"
             before = _seed(led, doc)
             dec = _gate(led)
@@ -272,7 +275,7 @@ class TestTheCapCannotBeOpenedByCorruptLedgerState(unittest.TestCase):
             doc = {"schema": wg.LEDGER_SCHEMA_V2,
                    "ledger_window_id": other.window_id,
                    "scope": other.as_payload_scope(),
-                   "counts": {_ledger_key(_op()): 1}}
+                   "reserved_units": 1}
             before = _seed(led, doc)
             dec = _gate(led)
             self._assert_refused_undecodable(dec, led, before)
@@ -280,7 +283,7 @@ class TestTheCapCannotBeOpenedByCorruptLedgerState(unittest.TestCase):
     def test_an_absent_scope_refuses(self):
         with tempfile.TemporaryDirectory() as d:
             led = _led(d)
-            doc = _sound(led, {_ledger_key(_op()): 1})
+            doc = _sound(led, 1)
             del doc["scope"]
             before = _seed(led, doc)
             dec = _gate(led)
@@ -289,7 +292,7 @@ class TestTheCapCannotBeOpenedByCorruptLedgerState(unittest.TestCase):
     def test_a_scope_missing_one_field_refuses(self):
         with tempfile.TemporaryDirectory() as d:
             led = _led(d)
-            doc = _sound(led, {_ledger_key(_op()): 1})
+            doc = _sound(led, 1)
             del doc["scope"]["reviewed_set_digest"]
             before = _seed(led, doc)
             dec = _gate(led)
@@ -303,7 +306,7 @@ class TestTheCapCannotBeOpenedByCorruptLedgerState(unittest.TestCase):
             led = _led(d)
             before = _seed(led, {"schema": wg.LEDGER_SCHEMA_V1,
                                  "ledger_window_id": led.ledger_scope.window_id,
-                                 "counts": {_ledger_key(_op()): 25}})
+                                 "counts": {"a_surface::an_op_kind": 25}})
             dec = _gate(led)
             self._assert_refused_undecodable(dec, led, before)
 
@@ -331,9 +334,8 @@ class TestTheOneAbsenceThatStaysSound(unittest.TestCase):
         self.assertGreater(effective, 1)
         with tempfile.TemporaryDirectory() as d:
             led = _led(d)
-            key = _ledger_key(_op())
             self.assertTrue(_gate(led, n_units=effective - 1).permitted)
-            self.assertEqual(led.count(key), effective - 1)
+            self.assertEqual(led.reserved_units, effective - 1)
             # And the record the reserve wrote is the CURRENT schema, carrying its
             # own scope -- so the count above was read back through the same
             # strict decoder every corruption case above goes through, not through
@@ -371,10 +373,8 @@ def _one_document_per_condition(led):
     """One input per payload-level refusal condition, each derived from the SAME
     well-formed record by changing exactly ONE thing — so the changed thing is the
     only candidate explanation for the refusal."""
-    key = _ledger_key(_op())
-
     def base():
-        return _sound(led, {key: 1})
+        return _sound(led, 1)
 
     def without(field):
         doc = base()
@@ -402,20 +402,16 @@ def _one_document_per_condition(led):
             "schema": wg.LEDGER_SCHEMA_V2,
             "ledger_window_id": other.window_id,
             "scope": other.as_payload_scope(),
-            "counts": {key: 1}},
-        wg.LEDGER_REFUSAL_COUNTS_ABSENT: without("counts"),
-        wg.LEDGER_REFUSAL_COUNTS_NOT_A_MAPPING: replacing("counts", "twenty five"),
-        wg.LEDGER_REFUSAL_VALUE_NOT_AN_INT: _sound(led, {key: 25.0}),
-        wg.LEDGER_REFUSAL_VALUE_NEGATIVE: _sound(led, {key: -1000}),
-        # Reachable only in memory: a JSON object's keys are always strings, so no
-        # file on disk can carry this one. Included here, and excluded from the
-        # on-disk matrix below, rather than quietly asserted as if a file could
-        # produce it.
-        wg.LEDGER_REFUSAL_KEY_NOT_A_STRING: {
-            "schema": wg.LEDGER_SCHEMA_V2,
-            "ledger_window_id": led.ledger_scope.window_id,
-            "scope": led.ledger_scope.as_payload_scope(),
-            "counts": {7: 1}},
+            "reserved_units": 1},
+        # THREE CONDITIONS WHERE THERE WERE FIVE, and the two that went are not
+        # untested -- they are unrepresentable. `counts_not_a_mapping` and
+        # `counts_key_not_a_string` were both about the SHAPE of a map, and the
+        # record no longer holds one; the second was already unreachable from a
+        # file, because a JSON object's keys are always strings. A test kept for
+        # them would be a test of a state no input can produce.
+        wg.LEDGER_REFUSAL_RESERVED_UNITS_ABSENT: without("reserved_units"),
+        wg.LEDGER_REFUSAL_RESERVED_UNITS_NOT_AN_INT: _sound(led, 25.0),
+        wg.LEDGER_REFUSAL_RESERVED_UNITS_NEGATIVE: _sound(led, -1000),
     }
     return cases
 
@@ -488,7 +484,7 @@ class TestEveryDecoderPinDiscriminates(unittest.TestCase):
             inner = os.path.join(d, "invocation_ledgers")
             os.makedirs(inner)
             led = _led(inner)
-            _seed(led, _sound(led, {_ledger_key(_op()): 25}))
+            _seed(led, _sound(led, 25))
             os.chmod(inner, 0o000)
             try:
                 # The precondition this test rests on, asserted rather than
@@ -568,7 +564,7 @@ class TestTheGatePinDiscriminatesAgainstItsSiblingRefusals(unittest.TestCase):
         effective = wg.resolve_effective_cap(op, _ds(), capability_id=CAP_ID)
         with tempfile.TemporaryDirectory() as d:
             led = _led(d)
-            _seed(led, _sound(led, {_ledger_key(op): effective}))
+            _seed(led, _sound(led, effective))
             siblings["cap_reached"] = _gate(led)
 
             # 2. Lock unavailable — same well-formed record, no POSIX lock.
@@ -616,16 +612,16 @@ class TestTheGatePinDiscriminatesAgainstItsSiblingRefusals(unittest.TestCase):
         # only record of WHICH condition fired, and prose is not a channel a caller
         # can read.
         for document, expected in (
-                (None, wg.LEDGER_REFUSAL_VALUE_NEGATIVE),
+                (None, wg.LEDGER_REFUSAL_RESERVED_UNITS_NEGATIVE),
                 (wg.LEDGER_SCHEMA_V1, wg.LEDGER_REFUSAL_SCHEMA_LEGACY_V1)):
             with tempfile.TemporaryDirectory() as d:
                 led = _led(d)
                 if document is None:
-                    _seed(led, _sound(led, {_ledger_key(_op()): -1000}))
+                    _seed(led, _sound(led, -1000))
                 else:
                     _seed(led, {"schema": document,
                                 "ledger_window_id": led.ledger_scope.window_id,
-                                "counts": {}})
+                                "reserved_units": 0})
                 dec = _gate(led)
                 # Both asserted BEFORE the detail is indexed, so a guard that
                 # stops firing fails on an assertion rather than on a KeyError or
@@ -705,7 +701,7 @@ class TestTheScopeIsOneImmutableIdentity(unittest.TestCase):
     def test_the_records_scope_block_is_the_ledgers_own_scope(self):
         with tempfile.TemporaryDirectory() as d:
             led = _led(d)
-            led.record(_ledger_key(_op()), 3)
+            led.record(3)
             written = json.loads(Path(led.path).read_text(encoding="utf-8"))
             self.assertEqual(written["scope"],
                              led.ledger_scope.as_payload_scope())
@@ -723,19 +719,19 @@ class TestTheConsumptionBound(unittest.TestCase):
     def test_an_orphan_record_self_validates_and_reports_its_own_status(self):
         with tempfile.TemporaryDirectory() as d:
             led = _led(d)
-            led.record(_ledger_key(_op()), 4)
+            led.record(4)
             decode = wg.decode_ledger_file(led.path, expected_scope=None)
             self.assertTrue(decode.decoded)
             self.assertEqual(decode.state.verification_status,
                              wg.LEDGER_STATUS_SELF_CONSISTENT_ENVELOPE_ABSENT)
             # It CAN answer the monotone question: this window has history.
-            self.assertEqual(decode.state.counts[_ledger_key(_op())], 4)
+            self.assertEqual(decode.state.reserved_units, 4)
             self.assertEqual(decode.state.scope, led.ledger_scope)
 
     def test_an_orphan_record_may_not_authorize_a_write(self):
         with tempfile.TemporaryDirectory() as d:
             led = _led(d)
-            led.record(_ledger_key(_op()), 4)
+            led.record(4)
             orphan = wg.decode_ledger_file(led.path, expected_scope=None)
             self.assertFalse(wg.ledger_state_may_authorize_write(orphan.state))
             # ...while the corroborated read of the SAME file may. Differing in
@@ -750,19 +746,19 @@ class TestTheConsumptionBound(unittest.TestCase):
         # check. Every status is derived on read, so none may appear in the file.
         with tempfile.TemporaryDirectory() as d:
             led = _led(d)
-            led.record(_ledger_key(_op()), 1)
+            led.record(1)
             text = Path(led.path).read_text(encoding="utf-8")
             for status in (wg.LEDGER_STATUS_ABSENT_FILE,
                            wg.LEDGER_STATUS_ENVELOPE_CORROBORATED,
                            wg.LEDGER_STATUS_SELF_CONSISTENT_ENVELOPE_ABSENT):
                 self.assertNotIn(status, text)
             self.assertEqual(set(json.loads(text)),
-                             {"schema", "ledger_window_id", "scope", "counts"})
+                             {"schema", "ledger_window_id", "scope", "reserved_units"})
 
     def test_the_write_authorizing_status_set_is_an_allowlist(self):
         # Silence refuses: a status added later must not acquire write authority
         # by being forgotten.
-        made_up = wg.LedgerState(schema=wg.LEDGER_SCHEMA_V2, counts={},
+        made_up = wg.LedgerState(schema=wg.LEDGER_SCHEMA_V2, reserved_units=0,
                                  scope=_scope(),
                                  verification_status="some_future_status")
         self.assertFalse(wg.ledger_state_may_authorize_write(made_up))
@@ -773,18 +769,18 @@ class TestTheMutatorsRefuseRatherThanReportZero(unittest.TestCase):
     def test_count_raises_rather_than_answering_zero(self):
         with tempfile.TemporaryDirectory() as d:
             led = _led(d)
-            _seed(led, _sound(led, {_ledger_key(_op()): -1}))
+            _seed(led, _sound(led, -1))
             with self.assertRaises(wg.LedgerUndecodable) as caught:
-                led.count(_ledger_key(_op()))
+                led.reserved_units
             self.assertEqual(caught.exception.refusal.condition,
-                             wg.LEDGER_REFUSAL_VALUE_NEGATIVE)
+                             wg.LEDGER_REFUSAL_RESERVED_UNITS_NEGATIVE)
 
     def test_record_refuses_rather_than_overwriting_the_evidence(self):
         with tempfile.TemporaryDirectory() as d:
             led = _led(d)
-            before = _seed(led, _sound(led, {_ledger_key(_op()): -1}))
+            before = _seed(led, _sound(led, -1))
             with self.assertRaises(wg.LedgerUndecodable):
-                led.record(_ledger_key(_op()), 1)
+                led.record(1)
             self.assertEqual(Path(led.path).read_bytes(), before)
 
 
@@ -825,7 +821,7 @@ class TestNoRefusalSentenceNamesAnInternalField(unittest.TestCase):
             # routes through the scope's own validation: a wrong field SET, and a
             # complete field set with one BLANK value. The second is the one whose
             # error text named a field.
-            blank = _sound(led, {_ledger_key(_op()): 1})
+            blank = _sound(led, 1)
             blank["scope"] = dict(led.ledger_scope.as_payload_scope(),
                                   contract_hash="")
             documents["scope_malformed_blank_field"] = blank
@@ -842,8 +838,9 @@ class TestNoRefusalSentenceNamesAnInternalField(unittest.TestCase):
         terms = self._forbidden()
         checked = 0
         for name, document in _one_document_per_condition(_led("/nonexistent")).items():
-            if name == wg.LEDGER_REFUSAL_KEY_NOT_A_STRING:
-                continue  # not reachable from a file: JSON keys are strings
+            # EVERY condition in the matrix is now reachable from a file. The one
+            # that was not -- a map key that is not a string -- described a shape
+            # the record no longer has, so there is nothing to skip.
             with tempfile.TemporaryDirectory() as d:
                 led = _led(d)
                 doc = _one_document_per_condition(led)[name]
@@ -854,8 +851,12 @@ class TestNoRefusalSentenceNamesAnInternalField(unittest.TestCase):
                 leaked = [t for t in terms if t in reason]
                 self.assertEqual(leaked, [], f"{name}: {reason}")
                 checked += 1
-        # The loop actually ran over the population it claims to.
-        self.assertEqual(checked, 13)
+        # The loop actually ran over the population it claims to. TWELVE, not
+        # the thirteen this asserted while the record held a map: the two
+        # map-shape conditions were deleted with the map, and one of those two was
+        # the entry this loop used to skip as unreachable from a file. So every
+        # condition in the matrix is now checked and none is skipped.
+        self.assertEqual(checked, 12)
 
 
 class TestTheNamedRepairClearsTheConditionItIsNamedFor(unittest.TestCase):
@@ -863,15 +864,21 @@ class TestTheNamedRepairClearsTheConditionItIsNamedFor(unittest.TestCase):
     operator cannot leave. The gate emits ONE condition token for every
     undecodable record — which is right, because a caller needs one branch — but
     the repair SENTENCE is not one sentence, because two of the conditions are
-    not cleared by what the other fourteen are cleared by."""
+    not cleared by what the other twelve are cleared by."""
 
     def _conditions(self):
-        # Derived from the module rather than re-spelled: a seventeenth condition
+        # Derived from the module rather than re-spelled: a fifteenth condition
         # added later without a repair decision fails the coverage assertion
         # below instead of silently inheriting the wrong instruction.
+        #
+        # FOURTEEN, not the sixteen this asserted while the record held a map of
+        # per-operation counts. The two that went were both about the map's SHAPE
+        # -- one of them a key that is not a string, which a JSON object cannot
+        # even produce -- and with one integer in its place they describe states
+        # no input can reach. They are deleted rather than kept and skipped.
         found = {v for k, v in vars(wg).items()
                  if k.startswith("LEDGER_REFUSAL_") and isinstance(v, str)}
-        self.assertEqual(len(found), 16)
+        self.assertEqual(len(found), 14)
         return found
 
     def test_every_declared_condition_is_classified_by_the_one_repair_chooser(self):
@@ -884,7 +891,7 @@ class TestTheNamedRepairClearsTheConditionItIsNamedFor(unittest.TestCase):
         # conditions they are about.
         self.assertEqual(len(by_repair), 3)
         sizes = sorted(len(v) for v in by_repair.values())
-        self.assertEqual(sizes, [1, 1, 14])
+        self.assertEqual(sizes, [1, 1, 12])
 
     def test_an_unreadable_folder_is_not_told_a_fresh_approval_clears_it(self):
         # Measured: a fresh approval derives a NEW window, whose file lands in the
@@ -905,7 +912,7 @@ class TestTheNamedRepairClearsTheConditionItIsNamedFor(unittest.TestCase):
     def test_a_corrupted_payload_is_still_offered_both_repairs(self):
         # The fourteen where both genuinely work — asserted so the narrowing above
         # cannot quietly become "nobody is told about backups any more".
-        sentence = wg.ledger_repair_instruction(wg.LEDGER_REFUSAL_VALUE_NEGATIVE)
+        sentence = wg.ledger_repair_instruction(wg.LEDGER_REFUSAL_RESERVED_UNITS_NEGATIVE)
         self.assertIn("restore that file from a backup", sentence)
         self.assertIn("get a fresh approval", sentence)
 
@@ -917,7 +924,7 @@ class TestTheNamedRepairClearsTheConditionItIsNamedFor(unittest.TestCase):
             led = _led(d)
             _seed(led, {"schema": wg.LEDGER_SCHEMA_V1,
                         "ledger_window_id": led.ledger_scope.window_id,
-                        "counts": {}})
+                        "reserved_units": 0})
             dec = _gate(led)
             self.assertFalse(dec.permitted)
             self.assertEqual(dec.refusal.detail["ledger_condition"],
@@ -927,13 +934,13 @@ class TestTheNamedRepairClearsTheConditionItIsNamedFor(unittest.TestCase):
                 dec.refusal.detail["reason"])
         with tempfile.TemporaryDirectory() as d:
             led = _led(d)
-            _seed(led, _sound(led, {_ledger_key(_op()): -1}))
+            _seed(led, _sound(led, -1))
             dec = _gate(led)
             self.assertFalse(dec.permitted)
             self.assertEqual(dec.refusal.detail["ledger_condition"],
-                             wg.LEDGER_REFUSAL_VALUE_NEGATIVE)
+                             wg.LEDGER_REFUSAL_RESERVED_UNITS_NEGATIVE)
             self.assertIn(
-                wg.ledger_repair_instruction(wg.LEDGER_REFUSAL_VALUE_NEGATIVE),
+                wg.ledger_repair_instruction(wg.LEDGER_REFUSAL_RESERVED_UNITS_NEGATIVE),
                 dec.refusal.detail["reason"])
 
 
@@ -1061,12 +1068,12 @@ class TestALinkToNothingIsNotAnAbsentFile(unittest.TestCase):
             real = os.path.join(d, "real.ledger.json")
             os.makedirs(os.path.dirname(led.path), exist_ok=True)
             with open(real, "w", encoding="utf-8") as f:
-                f.write(json.dumps(_sound(led, {_ledger_key(_op()): 2})) + "\n")
+                f.write(json.dumps(_sound(led, 2)) + "\n")
             os.symlink(real, led.path)
             decode = wg.decode_ledger_file(led.path,
                                            expected_scope=led.ledger_scope)
             self.assertTrue(decode.decoded, "a link that resolves must be read")
-            self.assertEqual(decode.state.counts[_ledger_key(_op())], 2)
+            self.assertEqual(decode.state.reserved_units, 2)
 
 
 if __name__ == "__main__":

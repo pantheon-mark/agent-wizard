@@ -992,10 +992,13 @@ class TestTheRunPathBindsTheLedgerKeyToTheDeclaredSurface(unittest.TestCase):
             self.assertEqual(result.detail["surface"], "somewhere_else")
             self.assertEqual(result.detail["bound_surface"], self.SURFACE)
             self.assertEqual(store["row1"]["value"], "Open", "nothing may be applied")
-            ledger_counts = json.loads(
-                next(Path(d).glob("*.ledger.json")).read_text(encoding="utf-8"))["counts"]
-            self.assertNotIn("somewhere_else::" + self.OP_KIND, ledger_counts)
-            self.assertNotIn(self.SURFACE + "::" + self.OP_KIND, ledger_counts)
+            # RETARGETED: the record no longer holds a per-operation key map, so
+            # there is no key to assert the absence of. What the refusal must not
+            # have done is consume anything -- asserted directly, which is what
+            # the two key-absence assertions were a proxy for. A window whose file
+            # was never created is the strongest form of that.
+            self.assertFalse(sorted(Path(d).glob("*.ledger.json")),
+                             "a refused operation reserves nothing")
 
     def test_the_bound_value_is_the_modules_and_not_the_operations(self):
         # The discriminating case: the operation is internally consistent and the ONLY
@@ -1666,7 +1669,14 @@ class TestI3AggregateCeilingComposesWithPerOpCap(unittest.TestCase):
                              "the aggregate approval ceiling must refuse the chunk that "
                              "would exceed granted_this_approval, even though the "
                              "reversible per-op gate passes every chunk (I-3)")
-            self.assertEqual(r3.detail.get("gate"), "run_envelope_aggregate_ceiling")
+            # RETARGETED at a STRONGER pin. `gate` was one literal shared by
+            # every refusal of this reservation; `ceiling_exceeded` says which of
+            # the two limits stopped it, and only the run's approved budget can
+            # here -- this op_kind is ungated, so it has no per-operation limit at
+            # all, which is the property this test exists for.
+            self.assertEqual(r3.detail.get("ceiling_exceeded"),
+                             write_gate_mod.CEILING_RUN_APPROVAL)
+            self.assertEqual(r3.detail.get("ceiling_limit"), 25)
 
 
 # ===========================================================================
@@ -1694,7 +1704,15 @@ class TestTheRunPathAnswersAnUnreadableRecordCoherently(unittest.TestCase):
 
     # The clauses that belong to the ceiling arm and to no other. A refusal about
     # a record that could not be read may not carry either of them.
-    _ARITHMETIC = ("already applied under this run", "bringing the total to")
+    # RETARGETED, and at the same property. These are the clauses that belong to
+    # the ceiling arm and to no other. The wording moved because the two copies of
+    # this refusal -- the run path's and the write gate's -- became ONE, and the
+    # one that survived says "reserved against it" rather than "applied under this
+    # run": the count means RESERVED, and the sentence that said "applied" was a
+    # separately-recorded false operator-facing claim. The property under test is
+    # unchanged: a refusal about a record that could not be read may carry neither.
+    _ARITHMETIC = ("have already been reserved against it",
+                   "would bring the total to")
 
     def setUp(self):
         # reversible_external -> not gated by the write gate, so the aggregate
@@ -1761,7 +1779,7 @@ class TestTheRunPathAnswersAnUnreadableRecordCoherently(unittest.TestCase):
                 "schema": write_gate_mod.LEDGER_SCHEMA_V2,
                 "ledger_window_id": env.ledger_scope.window_id,
                 "scope": env.ledger_scope.as_payload_scope(),
-                "counts": {run_envelope.AGGREGATE_LEDGER_KEY: -1000}})
+                "reserved_units": -1000})
             store = {f"row{i}": {"value": "Open"} for i in range(10)}
 
             _updated, result = self._run(env, d, store)
@@ -1770,13 +1788,18 @@ class TestTheRunPathAnswersAnUnreadableRecordCoherently(unittest.TestCase):
             # fails on an assertion rather than on a KeyError.
             self.assertEqual(result.status, "refused")
             detail = result.detail
-            self.assertEqual(detail.get("gate"), "run_envelope_aggregate_ceiling")
-            # WHICH of the three answers, as a typed value. The gate literal is
-            # one string shared by all three arms, so it discriminates nothing on
-            # its own; the specific cause travels the way the write gate's twin
-            # already carries it, and its population is sixteen conditions wide.
+            # RETARGETED: the three arms are no longer emitted by this module.
+            # The reservation is ONE transition in the gate's tail, so the refusal
+            # comes back through the gate -- and the arms it used to mirror by
+            # hand are the same three, in one implementation. `gate` is still a
+            # single shared literal that discriminates nothing on its own.
+            self.assertEqual(detail.get("gate"), "write_gate_v1")
+            self.assertEqual(detail.get(REFUSAL_CONDITION_KEY),
+                             write_gate_mod.CONDITION_LEDGER_UNDECODABLE)
+            # WHICH of the three answers, as a typed value, over a population of
+            # fourteen decoder conditions.
             self.assertEqual(detail.get("ledger_condition"),
-                             write_gate_mod.LEDGER_REFUSAL_VALUE_NEGATIVE)
+                             write_gate_mod.LEDGER_REFUSAL_RESERVED_UNITS_NEGATIVE)
             # THE SENTENCE HAS TO BE COHERENT. Without the branch under test the
             # run still refuses -- and tells the operator "0 already applied
             # under this run ... bringing the total to 1" against a granted
@@ -1811,7 +1834,7 @@ class TestTheRunPathAnswersAnUnreadableRecordCoherently(unittest.TestCase):
                 "schema": write_gate_mod.LEDGER_SCHEMA_V2,
                 "ledger_window_id": env.ledger_scope.window_id,
                 "scope": env.ledger_scope.as_payload_scope(),
-                "counts": {run_envelope.AGGREGATE_LEDGER_KEY: 25}})
+                "reserved_units": 25})
             _u, ceiling_result = self._run(env, d, store)
             # The same well-formed record, with no cross-process lock.
             original = write_gate_mod._fcntl
@@ -1823,11 +1846,15 @@ class TestTheRunPathAnswersAnUnreadableRecordCoherently(unittest.TestCase):
 
         for name, res in (("ceiling", ceiling_result), ("lock", lock_result)):
             self.assertEqual(res.status, "refused", name)
-            self.assertEqual(res.detail.get("gate"),
-                             "run_envelope_aggregate_ceiling", name)
+            self.assertEqual(res.detail.get("gate"), "write_gate_v1", name)
             self.assertIsNone(res.detail.get("ledger_condition"), name)
-        # Only the ceiling arm has a count to report, and only it reports one.
+        # Only the ceiling arm has a count to report, and only it reports one --
+        # and it now also NAMES which ceiling refused, which the shared `gate`
+        # literal cannot.
         self.assertEqual(ceiling_result.detail.get("units_consumed_before"), 25)
+        self.assertEqual(ceiling_result.detail.get("ceiling_exceeded"),
+                         write_gate_mod.CEILING_RUN_APPROVAL)
+        self.assertIsNone(lock_result.detail.get("ceiling_exceeded"))
         for clause in self._ARITHMETIC:
             self.assertIn(clause, ceiling_result.detail["reason"])
         # The lock arm read no count at all, so it asserts none -- it used to
@@ -2566,7 +2593,7 @@ class TestTheEnvelopesIdentityIsBoundToTheOperationItRuns(unittest.TestCase):
     def _aggregate_consumed(self, d, env):
         led = write_gate_mod.PersistentInvocationLedger(
             env.ledger_scope, ledger_dir=d)
-        return led.count(run_envelope.AGGREGATE_LEDGER_KEY)
+        return led.reserved_units
 
     # -- the operation's KIND, against the record on disk ------------------
 

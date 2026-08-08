@@ -513,18 +513,49 @@ class LedgerScope:
 # here only so it can be refused for what it is rather than as an unknown. This
 # decoder never converts one.
 LEDGER_SCHEMA_V1 = "invocation_ledger-v1"
-# v2 — the current record: the same counts map, plus the window's complete
-# immutable scope, so the record re-derives its own window id from its own
-# contents.
+# v2 — the current record: ONE monotone `reserved_units` integer, plus the
+# window's complete immutable scope, so the record re-derives its own window id
+# from its own contents.
 #
-# A NOTE FOR WHOEVER CHANGES THE CONSUMPTION FIELD. The decoder refuses an
-# unknown schema tag and a seventh field inside the scope block, but it ACCEPTS an
-# unknown field at the top level of the document — so a record carrying both this
-# payload's `counts` and some later payload's replacement for it would validate
-# under this same tag, and the unknown-schema arm cannot police the boundary
-# between two shapes that share one tag. A change that REPLACES the consumption
-# field must therefore bump the tag rather than reuse this one.
+# WHY ONE INTEGER AND NOT A MAP. v1's map was keyed by
+# f"{op.surface}::{op.op_kind}", and `op.surface` is a plain string on the
+# operation, chosen by whatever built it — so the count a limit was enforced
+# against was SELECTED BY THE CALLER, and an operation naming a different surface
+# reserved against a fresh key whose consumed count was zero. That key is deleted
+# rather than re-spelled: a correctly-spelled key would still be a second
+# representation of an identity the window id already carries. What is left is one
+# counter, and the limits it is checked against are named `Ceiling`s supplied by
+# the one transition's caller.
+#
+# THE TAG IS NOT BUMPED, and the note that used to say it must be is corrected
+# rather than deleted. That note was written for a change to a SHIPPED payload:
+# the decoder accepts an unknown top-level field, so two shapes sharing one tag
+# could both validate and the unknown-schema arm could not police the boundary.
+# Measured before relying on it: `invocation_ledger-v2` appears in no released
+# bundle and in no operator record anywhere — the only occurrences are this
+# module and the build's own notes — so no file in the wild is in the map-shaped
+# v2 form and there is no boundary to police. Its consumption field is
+# `reserved_units` and it never had another one in a shipped artifact. A change
+# after this one ships DOES have to bump the tag.
 LEDGER_SCHEMA_V2 = "invocation_ledger-v2"
+
+# WHICH IMPLEMENTATION OF THE WINDOW A LEDGER IS, AS A DECLARED VALUE — never
+# inferred from a class name or from a position in an inheritance chain. The two
+# implementations answer differently and a caller that must know which it holds
+# joins on this, not on `isinstance`.
+#
+#   DISK_AUTHORITATIVE — the count lives in one file per window, so a freshly
+#     constructed instance re-reads the SAME accumulated count. A restart, a new
+#     chunk or a regenerated loop cannot reset it.
+#   PROCESS_LOCAL — the window is this instance's lifetime. Legitimate where the
+#     window is MEANT to be one invocation (see `InvocationLedger`), and never on
+#     an enforced live write, where it would make the limit restart every time.
+#
+# Silence is neither: a counter store that declares nothing is not treated as
+# disk-authoritative, so a third implementation cannot acquire that standing by
+# omission.
+WINDOW_DURABILITY_DISK_AUTHORITATIVE = "disk_authoritative"
+WINDOW_DURABILITY_PROCESS_LOCAL = "process_local"
 
 # WHY THESE TOKENS ARE ONE-PER-CONDITION. `detail["gate"]` is a single literal
 # shared by every refusal this module emits, so it has cardinality 1 over the
@@ -545,11 +576,17 @@ LEDGER_REFUSAL_SCOPE_DOES_NOT_DERIVE_ITS_WINDOW_ID = (
     "ledger_scope_does_not_derive_its_window_id")
 LEDGER_REFUSAL_SCOPE_DISAGREES_WITH_EXPECTED = (
     "ledger_scope_disagrees_with_expected")
-LEDGER_REFUSAL_COUNTS_ABSENT = "ledger_counts_absent"
-LEDGER_REFUSAL_COUNTS_NOT_A_MAPPING = "ledger_counts_not_a_mapping"
-LEDGER_REFUSAL_KEY_NOT_A_STRING = "ledger_counts_key_not_a_string"
-LEDGER_REFUSAL_VALUE_NOT_AN_INT = "ledger_counts_value_not_an_int"
-LEDGER_REFUSAL_VALUE_NEGATIVE = "ledger_counts_value_negative"
+# THE CONSUMPTION FIELD'S THREE CONDITIONS. There were five while the payload
+# held a MAP: absent, not-a-mapping, a key that is not a string, a value that is
+# not an int, and a negative value. Two of those were about the map's SHAPE, and
+# one of them — a key that is not a string — was unreachable from a file at all,
+# because a JSON object's keys are always strings. With one integer there is no
+# map, so those two conditions describe a state that cannot exist and are DELETED
+# rather than kept as inert weight. The three that remain are the three a single
+# integer can actually be wrong in.
+LEDGER_REFUSAL_RESERVED_UNITS_ABSENT = "ledger_reserved_units_absent"
+LEDGER_REFUSAL_RESERVED_UNITS_NOT_AN_INT = "ledger_reserved_units_not_an_int"
+LEDGER_REFUSAL_RESERVED_UNITS_NEGATIVE = "ledger_reserved_units_negative"
 
 # The DERIVED read-time statuses. None of these is ever written to disk: a
 # persisted "verification occurred" is an assertion no reader can check, so the
@@ -642,16 +679,16 @@ class LedgerState:
     a scope from — stamping a schema onto that state would assert something no
     file said."""
     schema: Optional[str]
-    counts: Dict[str, int]
+    reserved_units: int
     scope: Optional[LedgerScope]
     verification_status: str
 
 
 # Exactly one of `state` / `refusal` is set, and `decoded` says which. A
 # namedtuple rather than an Optional the caller might read through: a decode that
-# refused has no counts at all, and `state.counts` on a refusal must not be
-# reachable as an empty dict — an empty dict is the fail-open this whole section
-# exists to remove.
+# refused has no count at all, and `state.reserved_units` on a refusal must not be
+# reachable as a zero — a zero is the fail-open this whole section exists to
+# remove.
 LedgerDecode = namedtuple("LedgerDecode", ["decoded", "state", "refusal"])
 
 
@@ -694,16 +731,28 @@ def ledger_state_may_authorize_write(state: LedgerState) -> bool:
 
 
 def encode_ledger_document(scope: LedgerScope,
-                           counts: Dict[str, int]) -> Dict[str, Any]:
+                           reserved_units: int) -> Dict[str, Any]:
     """Build the record. The window id and the scope block both come from the
     SAME `LedgerScope`, which is what makes the redundancy checkable rather than
     two independent claims — and it is why this function takes a scope and not a
-    window id plus some fields."""
+    window id plus some fields.
+
+    `reserved_units` is ONE monotone integer and there is no key to file it
+    under: the window this record belongs to is named once, by the scope, and a
+    second name for the same thing is what this merge removed."""
+    if isinstance(reserved_units, bool) or not isinstance(reserved_units, int):
+        raise TypeError(
+            "a blast-radius record holds one whole-number reserved-unit count "
+            f"(got {type(reserved_units).__name__})")
+    if reserved_units < 0:
+        raise ValueError(
+            "a blast-radius record's reserved-unit count is monotone and never "
+            f"negative (got {reserved_units})")
     return {
         "schema": LEDGER_SCHEMA_V2,
         "ledger_window_id": scope.window_id,
         "scope": scope.as_payload_scope(),
-        "counts": dict(counts),
+        "reserved_units": reserved_units,
     }
 
 
@@ -802,53 +851,37 @@ def decode_ledger_document(document: Any, *,
             "the blast-radius record belongs to a different run than the one "
             "being checked, so its count is not this run's count.", path)
 
-    if "counts" not in document:
+    # THE CONSUMPTION FIELD: one integer, read by name, never summed and never
+    # partly accepted. A record carrying the earlier map shape does not reach here
+    # — the schema arms above answer it — so an absent `reserved_units` under a v2
+    # tag is a record that is wrong about its own format, and it refuses.
+    if "reserved_units" not in document:
         return _ledger_refuse(
-            LEDGER_REFUSAL_COUNTS_ABSENT,
-            "the blast-radius record has no counts section, so how much of the "
-            "limit has been used is unknown — which is not the same as none.",
-            path)
-    counts = document.get("counts")
-    if not isinstance(counts, dict):
+            LEDGER_REFUSAL_RESERVED_UNITS_ABSENT,
+            "the blast-radius record does not say how much of the limit has "
+            "been used, which is not the same as none of it.", path)
+    reserved_units = document.get("reserved_units")
+    # NEVER SILENTLY COERCED. A float reads as zero once truncated, which is the
+    # same fail-open as a missing field arriving by a quieter route; and `True` is
+    # an `int` in this language, so the bool test comes first.
+    if isinstance(reserved_units, bool) or not isinstance(reserved_units, int):
         return _ledger_refuse(
-            LEDGER_REFUSAL_COUNTS_NOT_A_MAPPING,
-            "the blast-radius record's counts section is not a set of "
-            "name-and-number pairs, so no amount can be read from it.", path)
-
-    out: Dict[str, int] = {}
-    for key, value in counts.items():
-        # A JSON object's keys are always strings, so this arm is not reachable
-        # from a file on disk — it is reachable only when this decoder is handed
-        # an in-memory document. It is kept because the check costs nothing and
-        # the alternative is a decoder whose guarantee depends on its caller.
-        if not isinstance(key, str):
-            return _ledger_refuse(
-                LEDGER_REFUSAL_KEY_NOT_A_STRING,
-                "the blast-radius record has a count filed under something that "
-                "is not a name.", path)
-        # NEVER SILENTLY DROPPED. Dropping one non-conforming entry turns it into
-        # a zero while its siblings still count, which presents a partial read as
-        # a whole one — and a float that reads as zero is the same fail-open as a
-        # missing key, arriving by a quieter route.
-        if isinstance(value, bool) or not isinstance(value, int):
-            return _ledger_refuse(
-                LEDGER_REFUSAL_VALUE_NOT_AN_INT,
-                f"the blast-radius record's entry for {key!r} is not a whole "
-                "number, so the amount used cannot be read.", path)
-        # A NEGATIVE IS THE DANGEROUS ONE. The limit test is
-        # `used + wanted > limit`, so a stored negative does not merely read as
-        # zero — it manufactures headroom without bound.
-        if value < 0:
-            return _ledger_refuse(
-                LEDGER_REFUSAL_VALUE_NEGATIVE,
-                f"the blast-radius record's entry for {key!r} is a negative "
-                "amount, which would make the limit larger rather than "
-                "smaller.", path)
-        out[key] = value
+            LEDGER_REFUSAL_RESERVED_UNITS_NOT_AN_INT,
+            "the blast-radius record's used-amount is not a whole number, so "
+            "how much of the limit has been used cannot be read.", path)
+    # A NEGATIVE IS THE DANGEROUS ONE. The limit test is `used + wanted > limit`,
+    # so a stored negative does not merely read as zero — it manufactures
+    # headroom without bound.
+    if reserved_units < 0:
+        return _ledger_refuse(
+            LEDGER_REFUSAL_RESERVED_UNITS_NEGATIVE,
+            "the blast-radius record's used-amount is negative, which would "
+            "make the limit larger rather than smaller.", path)
 
     status = (LEDGER_STATUS_ENVELOPE_CORROBORATED if expected_scope is not None
               else LEDGER_STATUS_SELF_CONSISTENT_ENVELOPE_ABSENT)
-    return LedgerDecode(True, LedgerState(schema=schema, counts=out,
+    return LedgerDecode(True, LedgerState(schema=schema,
+                                          reserved_units=reserved_units,
                                           scope=record_scope,
                                           verification_status=status), None)
 
@@ -878,7 +911,7 @@ def decode_ledger_file(path: str, *,
         # THE ONE SOUND ABSENCE: nothing was spent, because no reservation was
         # ever committed.
         return LedgerDecode(True, LedgerState(
-            schema=None, counts={}, scope=None,
+            schema=None, reserved_units=0, scope=None,
             verification_status=LEDGER_STATUS_ABSENT_FILE), None)
     except OSError:
         return _ledger_refuse(
@@ -919,52 +952,120 @@ class LedgerUndecodable(RuntimeError):
 RESERVE_REFUSAL_LEDGER_UNDECODABLE = "ledger_undecodable"
 
 
-# The outcome of an atomic reserve-under-cap (I-1). ``reserved`` is True iff the
-# slots were consumed; ``consumed_before`` is the authoritative count for the key
-# BEFORE this reservation; ``refusal`` is None on success, or a machine-readable
-# cause when refused ("cap" — would exceed the cap; "lock_unavailable" — no
-# cross-process lock, so an atomic reserve cannot be guaranteed, fail-closed I-2;
-# RESERVE_REFUSAL_LEDGER_UNDECODABLE — the record on disk could not be read as a
-# trustworthy count, so there is no count to check the cap against).
-# ``ledger_refusal`` carries WHICH decoder condition produced the last of those,
-# and is None for every other outcome. Appended LAST and defaulted, so every
-# existing positional construction keeps working.
+# ---------------------------------------------------------------------------
+# THE CEILINGS THE ONE TRANSITION CHECKS AGAINST
+#
+# There used to be two reservations for one operation — the run's approved budget,
+# then the capability's per-operation limit — against two dictionary keys in the
+# same window file. Two counters made the two limits independent, and the key that
+# separated them was chosen by the caller. There is now ONE counter, so the limits
+# arrive as data: a tuple of named ceilings, checked together, incremented once or
+# not at all.
+#
+# NAMED, because a refusal has to say WHICH limit stopped it and `detail["gate"]`
+# cannot: it is one literal shared by every refusal this module emits. The name
+# travels into the refusal as a typed value.
+#
+# NOT `run_envelope.Ceiling`. That class is the persisted approval-budget record
+# (granted / remaining / absolute / recovery tier) written into the envelope by the
+# consent ceremony — four fields describing a grant, not a limit with a name. It
+# also lives in a module that imports THIS one, so reusing it here would invert the
+# dependency. Distinct name, distinct shape, stated so the next reader does not
+# read this as a duplicate of it.
+CEILING_RUN_APPROVAL = "run_approval"
+CEILING_OPERATION = "operation"
+
+
+@dataclass(frozen=True)
+class ReserveCeiling:
+    """One named limit the reserve is checked against. `limit` is in UNITS, the
+    same unit the counter counts."""
+    name: str
+    limit: int
+
+
+# The outcome of the one atomic reserve-under-ceilings transition (I-1).
+# ``reserved`` is True iff the units were consumed; ``consumed_before`` is the
+# authoritative count for the WINDOW before this reservation; ``refusal`` is None
+# on success, or a machine-readable cause when refused ("cap" — would exceed a
+# ceiling; "lock_unavailable" — no cross-process lock, so an atomic reserve cannot
+# be guaranteed, fail-closed I-2; RESERVE_REFUSAL_LEDGER_UNDECODABLE — the record
+# on disk could not be read as a trustworthy count, so there is no count to check
+# a ceiling against). ``ledger_refusal`` carries WHICH decoder condition produced
+# the last of those and is None for every other outcome. ``ceiling_exceeded``
+# carries the NAME of the ceiling that refused and is None unless ``refusal`` is
+# "cap" — appended LAST and defaulted, so an existing positional construction
+# keeps working.
 ReserveOutcome = namedtuple(
-    "ReserveOutcome", ["reserved", "consumed_before", "refusal", "ledger_refusal"])
-ReserveOutcome.__new__.__defaults__ = (None,)
+    "ReserveOutcome",
+    ["reserved", "consumed_before", "refusal", "ledger_refusal",
+     "ceiling_exceeded"])
+ReserveOutcome.__new__.__defaults__ = (None, None)
+
+
+def _first_exceeded(consumed: int, units: int,
+                    ceilings: Sequence[ReserveCeiling]) -> Optional[ReserveCeiling]:
+    """The ceiling that refuses this reservation, or None if every one of them
+    admits it. SILENCE REFUSES: an empty ceiling tuple is not "no limit" — a
+    caller with nothing to enforce must not reach a reserve at all, so this
+    treats the empty case as a limit of zero and refuses any positive request.
+
+    WHICH one is named when several are exceeded is decided by the SMALLEST
+    limit, not by the order the caller happened to pass them — the same
+    smallest-limit-wins convention `_effective_cap` and `resolve_effective_cap`
+    already establish in this module, so a refusal names the tightest bound
+    rather than the first one written. Ties keep the declared order."""
+    if not ceilings:
+        return ReserveCeiling(CEILING_OPERATION, 0)
+    exceeded = [c for c in ceilings if consumed + units > c.limit]
+    if not exceeded:
+        return None
+    return min(exceeded, key=lambda c: c.limit)
 
 
 class InvocationLedger:
     """A simple in-memory invocation counter — the deterministic blast-radius window.
 
-    The window is this instance's lifetime: the caller owns it (a per-session or per-batch
-    ledger gives a per-session / per-batch window). Keyed on ``surface::op_kind`` (the gate's
-    ``_ledger_key``) — a surface-and-op_kind pair, NOT the capability's identity, which is the
-    trusted caller's ``capability_id`` joined to a descriptor entry's own ``id``.
-    Deliberately below the LLM: no model text can move these counts."""
+    The window is this instance's lifetime: the caller owns it (a per-session or
+    per-batch ledger gives a per-session / per-batch window). ONE monotone unit
+    count for the whole window, NOT a map keyed by ``surface::op_kind`` — that key
+    was built from a plain string on the operation, so the count a limit was
+    enforced against was selected by whatever built the operation. Both
+    implementations moved off it; only the persistent one has a disk schema to
+    change. Deliberately below the LLM: no model text can move this count."""
+
+    WINDOW_DURABILITY = WINDOW_DURABILITY_PROCESS_LOCAL
 
     def __init__(self) -> None:
-        self._counts: Dict[str, int] = {}
+        self._units: int = 0
 
-    def count(self, key: str) -> int:
-        return self._counts.get(key, 0)
+    @property
+    def reserved_units(self) -> int:
+        """Units reserved in this window so far. RESERVED, not applied — a
+        refusal after a reservation leaves the reservation standing, which
+        over-counts in the safe direction for a limit."""
+        return self._units
 
-    def record(self, key: str, n: int = 1) -> None:
-        """Consume `n` slots for `key` (the window is bounded in UNITS, not
+    def record(self, n: int = 1) -> None:
+        """Consume `n` units in this window (the window is bounded in UNITS, not
         invocations). Defaults to 1 so every call site that predates unit-aware
-        counting — one invocation, one slot — is unaffected."""
-        self._counts[key] = self.count(key) + n
+        counting — one invocation, one unit — is unaffected. No ceiling check:
+        `reserve` is the enforcing path and the only one on it."""
+        self._units += n
 
-    def reserve(self, key: str, n: int, cap: int) -> ReserveOutcome:
-        """Atomically check-and-consume ``n`` slots for ``key`` iff doing so would
-        NOT exceed ``cap`` (I-1). Single-process/in-memory, so the check and the
-        increment are trivially one critical section. Returns a ``ReserveOutcome``:
-        on success the slots are consumed and ``reserved`` is True; if it would
-        exceed the cap, NOTHING is consumed and ``refusal`` is "cap"."""
-        consumed = self.count(key)
-        if consumed + n > cap:
-            return ReserveOutcome(False, consumed, "cap")
-        self._counts[key] = consumed + n
+    def reserve(self, units: int,
+                ceilings: Sequence[ReserveCeiling]) -> ReserveOutcome:
+        """Atomically check-and-consume ``units`` iff doing so would exceed NONE
+        of ``ceilings`` (I-1). Single-process/in-memory, so the check and the
+        increment are trivially one critical section. Returns a
+        ``ReserveOutcome``: on success the units are consumed and ``reserved`` is
+        True; if any ceiling would be exceeded, NOTHING is consumed, ``refusal``
+        is "cap" and ``ceiling_exceeded`` names which."""
+        consumed = self._units
+        exceeded = _first_exceeded(consumed, units, ceilings)
+        if exceeded is not None:
+            return ReserveOutcome(False, consumed, "cap", None, exceeded.name)
+        self._units = consumed + units
         return ReserveOutcome(True, consumed, None)
 
 
@@ -982,11 +1083,13 @@ class PersistentInvocationLedger:
     RunEnvelope identity (never a mutable trusted field); this class only
     persists counts under it.
 
-    Interface-compatible with ``InvocationLedger`` (``count`` / ``record``), so
-    ``evaluate_write_gate`` consumes it with no change: the only difference is
-    LIFETIME + persistence + key, exactly as the design specifies. Within one
-    window the counts are still keyed by ``surface::op_kind`` (the gate's
-    ``_ledger_key``), unchanged.
+    Interface-compatible with ``InvocationLedger`` (``reserved_units`` /
+    ``record`` / ``reserve``), so the gate consumes either with no change: the
+    only difference is LIFETIME and persistence, which each class DECLARES in
+    ``WINDOW_DURABILITY``. Neither is keyed by ``surface::op_kind`` any more —
+    that key let the operation choose which count its limit was enforced against,
+    and it is deleted rather than corrected, because the window id already names
+    the window and a second name for it is a second thing to keep in agreement.
 
     I2 (atomic ledger): every mutation (``record`` and the atomic ``reserve``)
     is a read-modify-write performed under an EXCLUSIVE advisory file lock
@@ -1015,6 +1118,9 @@ class PersistentInvocationLedger:
     this constructor accepts."""
 
     SCHEMA = LEDGER_SCHEMA_V2
+    # DECLARED, so a caller that must know whether the count survives the
+    # invocation joins on a value this class states rather than on its type.
+    WINDOW_DURABILITY = WINDOW_DURABILITY_DISK_AUTHORITATIVE
 
     def __init__(self, ledger_scope: "LedgerScope", *,
                  ledger_dir: Optional[str] = None) -> None:
@@ -1061,7 +1167,7 @@ class PersistentInvocationLedger:
         run, another epoch, or a partially-completed upgrade."""
         return decode_ledger_file(self._path, expected_scope=self._scope)
 
-    def _decoded_counts_or_raise(self) -> Dict[str, int]:
+    def _decoded_units_or_raise(self) -> int:
         decode = self._decode()
         if not decode.decoded:
             raise LedgerUndecodable(decode.refusal)
@@ -1073,13 +1179,13 @@ class PersistentInvocationLedger:
                 LEDGER_REFUSAL_SCOPE_DISAGREES_WITH_EXPECTED,
                 "the blast-radius record could not be tied to this run.",
                 self._path))
-        return dict(decode.state.counts)
+        return decode.state.reserved_units
 
-    def _atomic_write_counts(self, counts: Dict[str, int]) -> None:
+    def _atomic_write_units(self, reserved_units: int) -> None:
         os.makedirs(self._dir, exist_ok=True)
         # The window id and the scope block both come from ONE scope, via the one
         # constructor — never assembled here.
-        payload = encode_ledger_document(self._scope, counts)
+        payload = encode_ledger_document(self._scope, reserved_units)
         text = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
         fd, tmp = tempfile.mkstemp(prefix=".invocation_ledger.", suffix=".tmp",
                                    dir=self._dir)
@@ -1097,19 +1203,20 @@ class PersistentInvocationLedger:
                 pass
             raise
 
-    def count(self, key: str) -> int:
-        """The authoritative consumed-unit count for ``key`` in this window,
-        read fresh from disk every call (the disk is the single source of
-        truth — no cached in-process count that a fresh instance could miss).
+    @property
+    def reserved_units(self) -> int:
+        """The authoritative consumed-unit count for this window, read fresh from
+        disk every call (the disk is the single source of truth — no cached
+        in-process count that a fresh instance could miss).
 
         RAISES on a record that cannot be read as a trustworthy count, rather
         than returning 0. Returning 0 would be indistinguishable from "nothing
         has been consumed", which is the fail-open this class used to have: for a
         limit, an unknown count must never be reported as an empty one."""
-        return self._decoded_counts_or_raise().get(key, 0)
+        return self._decoded_units_or_raise()
 
-    def record(self, key: str, n: int = 1) -> None:
-        """Consume ``n`` slots for ``key`` atomically: acquire the exclusive
+    def record(self, n: int = 1) -> None:
+        """Consume ``n`` units in this window atomically: acquire the exclusive
         per-window lock, read the current disk count, add ``n``, and commit via
         an atomic replace, then release. Serializes concurrent runners so no
         update is lost and the cap cannot be double-spent (I2).
@@ -1127,20 +1234,28 @@ class PersistentInvocationLedger:
         with open(self._lock_path, "w", encoding="utf-8") as lock_file:
             _fcntl.flock(lock_file.fileno(), _fcntl.LOCK_EX)
             try:
-                counts = self._decoded_counts_or_raise()
-                counts[key] = counts.get(key, 0) + n
-                self._atomic_write_counts(counts)
+                self._atomic_write_units(self._decoded_units_or_raise() + n)
             finally:
                 _fcntl.flock(lock_file.fileno(), _fcntl.LOCK_UN)
 
-    def reserve(self, key: str, n: int, cap: int) -> ReserveOutcome:
-        """Atomically reserve ``n`` slots for ``key`` under ``cap`` — the I-1 fix
-        for the check-then-consume TOCTOU. The read of the current count, the
-        cap check, and the increment all happen INSIDE ONE exclusive-lock
+    def reserve(self, units: int,
+                ceilings: Sequence[ReserveCeiling]) -> ReserveOutcome:
+        """Atomically reserve ``units`` under EVERY ceiling in ``ceilings`` — the
+        I-1 fix for the check-then-consume TOCTOU. The read of the current count,
+        the ceiling checks, and the increment all happen INSIDE ONE exclusive-lock
         critical section, so two concurrent runners can never both observe the
         same headroom and both consume it (the double-spend the old lockless
-        ``count`` + separate ``record`` allowed). If the reservation would exceed
-        the cap, NOTHING is written and ``refusal`` is "cap".
+        count + separate ``record`` allowed). If the reservation would exceed any
+        ceiling, NOTHING is written, ``refusal`` is "cap" and
+        ``ceiling_exceeded`` names which one.
+
+        ONE COUNTER, ONE INCREMENT. The two limits this window is subject to — the
+        run's approved budget and the capability's per-operation limit — are
+        checked together here, so one operation moves the counter once. They used
+        to be two reservations under two caller-selected keys, which is why the
+        key had to go before a single counter could exist: a single counter
+        incremented twice for one operation charges twice the units against
+        ceilings sized for one.
 
         I-2 (fail-closed): if the advisory lock is unavailable (``_fcntl is
         None``), REFUSE with ``refusal`` == "lock_unavailable" — never fall back
@@ -1212,12 +1327,12 @@ class PersistentInvocationLedger:
                             "the blast-radius record could not be tied to this "
                             "run, so it cannot authorize a further reservation.",
                             self._path))
-                counts = dict(decode.state.counts)
-                consumed = counts.get(key, 0)
-                if consumed + n > cap:
-                    return ReserveOutcome(False, consumed, "cap")
-                counts[key] = consumed + n
-                self._atomic_write_counts(counts)
+                consumed = decode.state.reserved_units
+                exceeded = _first_exceeded(consumed, units, ceilings)
+                if exceeded is not None:
+                    return ReserveOutcome(False, consumed, "cap", None,
+                                          exceeded.name)
+                self._atomic_write_units(consumed + units)
                 return ReserveOutcome(True, consumed, None)
             finally:
                 _fcntl.flock(lock_file.fileno(), _fcntl.LOCK_UN)
@@ -1235,10 +1350,27 @@ class GateDecision:
     refusal:   the Result to return immediately when not permitted (never None if not permitted).
     audit:     a dict to merge into the final 'written' Result.detail on success (e.g. the
                irreversibility acknowledgement); None for ops that write no audit record.
+
+    operation_ceiling: the per-operation blast-radius limit the live funnel
+               RESOLVED for this op, in units — carried up to the one reserve
+               transition rather than enforced where it was resolved, so that the
+               run's approved budget and this limit are checked together and the
+               window's counter moves once. None on every branch that resolves no
+               per-operation limit (an ungated op_kind, an isolated copy, a dry
+               run) — which is NOT "no limit": those branches simply have no
+               limit of their own, and any ceiling the caller supplies still
+               applies.
+    irreversible: True iff this op's effective risk class is the fail-safe one, so
+               the one reserve transition knows to attach the clock-stamped
+               irreversibility acknowledgement. Carried rather than recomputed:
+               two resolutions of one classification are two things that must
+               agree.
     """
     permitted: bool
     refusal: Optional[Result] = None
     audit: Optional[Dict[str, Any]] = None
+    operation_ceiling: Optional[int] = None
+    irreversible: bool = False
 
 
 _PERMIT = GateDecision(permitted=True)
@@ -1285,6 +1417,7 @@ CONDITION_LEDGER_ABSENT = "ledger_absent"
 CONDITION_LEDGER_LOCK_UNAVAILABLE = "ledger_lock_unavailable"
 CONDITION_LEDGER_UNDECODABLE = "ledger_undecodable"
 CONDITION_BLAST_RADIUS_CAP_REACHED = "blast_radius_cap_reached"
+CONDITION_LEDGER_NOT_DISK_AUTHORITATIVE = "ledger_not_disk_authoritative"
 
 
 def _refuse(reason: str, *, condition: str, **extra: Any) -> GateDecision:
@@ -1678,10 +1811,6 @@ def _effective_cap(contract: Optional[OperationContract],
     return min(caps) if caps else None
 
 
-def _ledger_key(op: Operation) -> str:
-    return f"{op.surface}::{op.op_kind}"
-
-
 def resolve_effective_cap(op: Operation,
                           descriptor_set: Optional[Sequence[Dict[str, Any]]] = None,
                           *, capability_id: Optional[str] = None) -> Optional[int]:
@@ -1723,8 +1852,7 @@ def resolve_effective_cap(op: Operation,
 
 
 def _enforce_live_funnel(op: Operation, risk_class: str, contract: Optional[OperationContract],
-                         entry: Dict[str, Any], cap_ledger: Optional[InvocationLedger],
-                         clock: Any, n_units: int = 1, *,
+                         entry: Dict[str, Any], n_units: int = 1, *,
                          bound_surface: Optional[str]) -> GateDecision:
     """The SHARED live-enforcement funnel: the recovery floor, the mandatory
     blast-radius cap + ledger, and the irreversibility audit. Called by BOTH the LIVE path
@@ -1745,23 +1873,36 @@ def _enforce_live_funnel(op: Operation, risk_class: str, contract: Optional[Oper
 
     bound_surface: the surface the RUNNING capability itself DECLARES, supplied by the
     trusted caller that read it off that capability's own module. Required here and
-    nowhere else, because this is the one place `_ledger_key` is consumed — see the
-    ledger-key integrity check that opens the body."""
-    # LEDGER-KEY INTEGRITY, and it comes first because everything below it either reads
-    # or consumes the ledger. `_ledger_key(op)` is f"{op.surface}::{op.op_kind}", so the
-    # count the cap is enforced against is selected BY `op.surface` — and `op.surface` is
-    # a plain string on the operation, chosen by whatever built it (unlike `op_kind`,
-    # which the kernel derives). An operation carrying a different surface therefore
-    # reserves against a DIFFERENT key, whose consumed count is zero: the cap restarts,
-    # which is the cap not existing.
+    nowhere else, because this is the branch that authorizes a live write against
+    that capability's own descriptor — see the surface-binding check that opens the
+    body."""
+    # SURFACE BINDING, and it comes first because everything below it authorizes a
+    # live write against the descriptor selected for this capability.
+    #
+    # ★ WHY THE STATED REASON CHANGED. This check arrived to protect the ledger KEY:
+    # the count a limit was enforced against used to be filed under
+    # f"{op.surface}::{op.op_kind}", so an operation naming a different surface
+    # reserved against a fresh key whose consumed count was zero and the limit
+    # restarted. THAT KEY NO LONGER EXISTS — the window holds one counter named by
+    # the window id alone — so the key-integrity reason is spent and is not left
+    # standing as a rationale that no longer holds.
+    #
+    # THE CHECK IS KEPT, AND ON ITS OWN MERITS. Removing the defect it was written
+    # for would otherwise remove a guard that is load-bearing for a second reason:
+    # the descriptor this branch authorizes against, and the per-operation limit it
+    # carries, were granted to a capability for the outside system that capability
+    # DECLARES it works on. An operation naming some other system would be
+    # authorized by, and counted against, a grant that was never about that system.
+    # So the operation's surface is required to be the one the running capability
+    # declares, and `bound_surface` is that declared value: obtained from the
+    # capability module the trusted identity selected, NEVER from the operation. Two
+    # values supplied by the same code would compare equal by construction and
+    # establish nothing.
     #
     # Until the descriptor join became identity-selected, the join itself held the
-    # surface — both lookups required it to equal a descriptor entry's id or name, so an
-    # arbitrary surface selected no entry and was refused. Nothing holds it now except
-    # this. So the operation's surface is required to be the one the running capability
-    # declares, and `bound_surface` is that declared value: obtained from the capability
-    # module the trusted identity selected, NEVER from the operation. Two values supplied
-    # by the same code would compare equal by construction and establish nothing.
+    # surface — both lookups required it to equal a descriptor entry's id or name, so
+    # an arbitrary surface selected no entry and was refused. Nothing holds it now
+    # except this.
     #
     # ABSENCE REFUSES. There is no fallback arm and specifically no `bound_surface or
     # op.surface`, which would compare the operation against itself. Optional in the
@@ -1776,9 +1917,11 @@ def _enforce_live_funnel(op: Operation, risk_class: str, contract: Optional[Oper
     if not _is_supplied_string(bound_surface):
         return _refuse(
             "live gated op refused: nothing said which outside system the capability "
-            "that is running writes to, and the blast-radius count is kept per outside "
-            "system — so this write cannot be counted against the right limit and is "
-            "refused rather than counted against the wrong one. Fix step: the trusted "
+            "that is running writes to. Permission for this kind of change, and the "
+            "limit that comes with it, were granted to this capability for the "
+            "outside system it says it works on — so without that, this write cannot "
+            "be checked against the right permission and is refused rather than "
+            "checked against the wrong one. Fix step: the trusted "
             "caller must pass the running capability's own declared surface; it is "
             "never taken from the operation, because the code that builds an operation "
             "would then be checking its own answer.",
@@ -1787,10 +1930,12 @@ def _enforce_live_funnel(op: Operation, risk_class: str, contract: Optional[Oper
     if op.surface != bound_surface:
         return _refuse(
             f"live gated op refused: this operation writes to {op.surface!r}, but the "
-            f"capability that is running declares it works on {bound_surface!r}. The "
-            "blast-radius limit is counted per outside system, so an operation naming a "
-            "different one would start a fresh count and the limit would never be "
-            "reached. Fix step: this capability needs to be rebuilt so that what it "
+            f"capability that is running declares it works on {bound_surface!r}. "
+            "Permission for this kind of change, and the limit that comes with it, "
+            "were granted to this capability for the outside system it declares, so "
+            "an operation naming a different one would be allowed by a permission "
+            "that was never about that system. Fix step: this capability needs to be "
+            "rebuilt so that what it "
             "proposes names the outside system it declares — or, if it genuinely works "
             "on that other system, so that it declares that one. Nothing was changed.",
             condition=CONDITION_BOUND_SURFACE_MISMATCH,
@@ -1821,115 +1966,38 @@ def _enforce_live_funnel(op: Operation, risk_class: str, contract: Optional[Oper
             "write is never permitted.",
             condition=CONDITION_BLAST_RADIUS_CAP_UNKNOWN,
             op_kind=op.op_kind, risk_class=risk_class)
-    if cap_ledger is None:
-        return _refuse(
-            "live gated op refused: no invocation ledger supplied, so the blast-radius cap "
-            f"({effective_cap}) cannot be enforced. Refusing rather than running an untracked "
-            "gated action.",
-            condition=CONDITION_LEDGER_ABSENT,
-            op_kind=op.op_kind, risk_class=risk_class, blast_radius_cap=effective_cap)
-    key = _ledger_key(op)
-    # I-1: the cap CHECK and the consume are ONE atomic reserve-under-cap — never
-    # a lockless ``count`` read followed by a separate ``record``. Two concurrent
-    # runners can no longer both observe the same headroom and both consume it
-    # (the double-spend TOCTOU). The reserve refuses WITHOUT incrementing when it
-    # would exceed the cap, and fails closed if the lock is unavailable (I-2).
-    outcome = cap_ledger.reserve(key, n_units, effective_cap)
-    if not outcome.reserved:
-        if outcome.refusal == RESERVE_REFUSAL_LEDGER_UNDECODABLE:
-            # THE RECORD COULD NOT BE READ, WHICH IS NOT THE SAME AS ZERO. The
-            # limit was not reached and the lock was fine; there is simply no
-            # trustworthy count to check against, and a record that cannot be
-            # read is not evidence that nothing has been used.
-            #
-            # THE FIX STEP HAS TO ACTUALLY CLEAR THIS, and which fix step does
-            # depends on the condition. For a corrupted or foreign payload a fresh
-            # approval clears it, because a fresh approval mints a new run, a new
-            # run derives a new window, and a new window is a new file — so the
-            # operator is never stuck behind a file they cannot repair, and the
-            # unreadable one stays on disk as evidence. That is NOT true for all of
-            # them: when the FOLDER cannot be opened the new file lands in the same
-            # folder, and when the record is in the earlier format a restored copy
-            # is in the same earlier format. `ledger_repair_instruction` owns that
-            # choice, in one place, for this sentence and the run path's.
-            ledger_condition = (outcome.ledger_refusal.condition
-                                if outcome.ledger_refusal is not None else "")
-            ledger_detail = (outcome.ledger_refusal.reason
-                             if outcome.ledger_refusal is not None else "")
-            # THE FILE IS NAMED. A repair the operator is told to perform on "that
-            # file" is not a repair they can perform, and a blocking condition
-            # whose exit cannot be followed is a state they cannot leave.
-            ledger_path = (outcome.ledger_refusal.path
-                           if outcome.ledger_refusal is not None else "")
-            named = f" The file is {ledger_path}." if ledger_path else ""
-            return _refuse(
-                "live gated op refused: the record of how much of this "
-                f"capability's limit ({effective_cap}) has already been used "
-                "could not be read as a trustworthy count, so the limit cannot "
-                f"be enforced. {ledger_detail}{named} A record that cannot be "
-                "read is not evidence that nothing has been used, so this is "
-                "refused rather than counted from zero. Nothing was changed and "
-                "the record was left exactly as it was. "
-                f"{ledger_repair_instruction(ledger_condition)}",
-                condition=CONDITION_LEDGER_UNDECODABLE,
-                op_kind=op.op_kind, risk_class=risk_class,
-                blast_radius_cap=effective_cap,
-                ledger_condition=ledger_condition,
-                ledger_path=ledger_path)
-        if outcome.refusal == "lock_unavailable":
-            return _refuse(
-                "live gated op refused: the blast-radius ledger's cross-process lock is "
-                "unavailable on this platform, so an atomic reserve-under-cap cannot be "
-                "guaranteed. Refusing rather than risking a double-spend of the cap "
-                f"({effective_cap}) through an unlocked consume.",
-                condition=CONDITION_LEDGER_LOCK_UNAVAILABLE,
-                op_kind=op.op_kind, risk_class=risk_class, blast_radius_cap=effective_cap)
-        consumed = outcome.consumed_before
-        return _refuse(
-            f"live gated op refused: blast-radius cap of {effective_cap} reached for this "
-            "capability in the current window — the window is bounded in UNITS, not "
-            f"invocations: {consumed} unit(s) already consumed in this window, this operation "
-            f"plans {n_units} more, which would bring the total to {consumed + n_units}, "
-            f"exceeding the cap of {effective_cap}.",
-            condition=CONDITION_BLAST_RADIUS_CAP_REACHED,
-            op_kind=op.op_kind, risk_class=risk_class, blast_radius_cap=effective_cap,
-            n_units=n_units, units_consumed_before=consumed)
-    units_consumed_after = outcome.consumed_before + n_units
-
-    # Per design §4.7: a live irreversible action writes an explicit, clock-stamped
-    # "this cannot be reversed" acknowledgement. The timestamp comes from the clock, NEVER
-    # a passed-in string.
-    audit: Optional[Dict[str, Any]] = None
-    if risk_class == FAIL_SAFE_RISK_CLASS:
-        audit = {
-            "irreversibility_acknowledgement": {
-                "reversible": False,
-                "note": "This action cannot be reversed.",
-                "op_kind": op.op_kind,
-                "blast_radius_cap": effective_cap,
-                # units_consumed_in_window (renamed from invocation_index): the
-                # CUMULATIVE unit count consumed in this window so far, post-reserve — no
-                # longer an invocation index, since one operation can consume many units.
-                # Taken from the atomic reserve's own before-count + n_units (not a
-                # fresh disk read, which a concurrent runner could have moved).
-                "units_consumed_in_window": units_consumed_after,
-                "recorded_at": _iso_z(clock()),
-            }
-        }
-
-    return GateDecision(permitted=True, audit=audit)
+    # THE RESERVATION IS NOT MADE HERE, and that is the collapse. This function
+    # resolves the per-operation limit and hands it UP; the ONE transition that
+    # checks it — together with the run's approved budget, against ONE counter,
+    # incrementing once or not at all — runs in `evaluate_write_gate`'s tail.
+    #
+    # WHY UP RATHER THAN DOWN. This funnel is reached only by a GATED live or
+    # live-bounded op. Five of the ten shipped op_kinds are `reversible_external`,
+    # which the gate permits before target resolution, so it never reaches here at
+    # all — and for those the run's approved budget is the only blast-radius bound
+    # there is. A reservation placed in this function would silently stop bounding
+    # them. The tail is the one place every permitted op passes through.
+    #
+    # The ledger's own absence is checked there too, for the same reason: a run
+    # ceiling with no counter store to count against is as unenforceable as this
+    # limit with none, and one refusal covers both.
+    return GateDecision(permitted=True, operation_ceiling=effective_cap,
+                        irreversible=(risk_class == FAIL_SAFE_RISK_CLASS))
 
 
-def evaluate_write_gate(op: Operation, *, target: Optional[str] = None,
-                        descriptor_set: Optional[Sequence[Dict[str, Any]]] = None,
-                        cap_ledger: Optional[InvocationLedger] = None,
-                        clock: Optional[Any] = None,
-                        n_units: int = 1,
-                        paused_root: Optional[str] = None,
-                        capability_id: Optional[str] = None,
-                        bound_surface: Optional[str] = None) -> GateDecision:
-    """The deterministic pre-write gate. Returns a GateDecision; the caller returns the refusal
-    immediately when not permitted, and merges `audit` into the success Result otherwise.
+def _decide_write_gate(op: Operation, *, target: Optional[str] = None,
+                       descriptor_set: Optional[Sequence[Dict[str, Any]]] = None,
+                       n_units: int = 1,
+                       paused_root: Optional[str] = None,
+                       capability_id: Optional[str] = None,
+                       bound_surface: Optional[str] = None) -> GateDecision:
+    """THE AUTHORIZATION DECISION half of the pre-write gate: everything except the
+    reservation. Returns a GateDecision whose permit carries the per-operation
+    ceiling the live funnel resolved, for `evaluate_write_gate` below to check in
+    ONE transition together with the run's approved budget. It consumes no ledger
+    and takes none: a function that decided authorization AND reserved would be two
+    decisions at one site, and the reservation has to happen where every permitted
+    op passes — which is the wrapper, not here.
 
     n_units (default 1): the number of discrete effect units the calling operation plans
     to apply — threaded straight into `_enforce_live_funnel`'s unit-aware window. Defaults to 1
@@ -1950,10 +2018,11 @@ def evaluate_write_gate(op: Operation, *, target: Optional[str] = None,
     bound_surface (default None): the surface the RUNNING capability itself DECLARES,
     supplied by the trusted caller that read it off that capability's own module. It is
     what the operation's `surface` must equal for an operation that reaches the shared
-    live-enforcement funnel — the one place the blast-radius ledger key, which is built
-    FROM `op.surface`, is consumed. Without it an operation could name a different
-    surface, reserve against a different key whose consumed count is zero, and restart
-    the cap. It is deliberately not obtainable from the operation: `op.surface` is a
+    live-enforcement funnel — the branch that authorizes a live write against this
+    capability's own descriptor. Permission for the change, and the limit that comes
+    with it, were granted to this capability for the outside system it declares, so an
+    operation naming another one would be authorized by a grant that was never about
+    that system. It is deliberately not obtainable from the operation: `op.surface` is a
     plain caller-supplied string, so comparing the operation against a value the same
     code supplied would establish nothing. Optional in the SIGNATURE only — absence
     REFUSES at the funnel, with no fallback arm — so the branches that decide BEFORE the
@@ -1992,8 +2061,8 @@ def evaluate_write_gate(op: Operation, *, target: Optional[str] = None,
          the running capability's identity: absent => refuse (no descriptor can be
          selected, and it is never derived from the operation). Both then reach the
          shared live-enforcement funnel, which additionally requires `bound_surface`
-         and refuses unless `op.surface` equals it — the ledger key is built from
-         `op.surface`, so a free surface is a free blast-radius count.
+         and refuses unless `op.surface` equals it — a free surface would be a write
+         authorized by a grant made about a different outside system.
            - LIVE_BOUNDED_TEST_TARGETS ('bounded_sample', 'native_undo') — a real live write to
              a bounded subset of the live resource. Requires a DECLARED (not necessarily
              accepted) descriptor entry whose declared_test_target exactly matches, then runs
@@ -2003,9 +2072,10 @@ def evaluate_write_gate(op: Operation, *, target: Optional[str] = None,
              same live-enforcement funnel.
          Any other resolved value => refuse (unrecognized target).
     """
-    if clock is None:
-        clock = system_clock
-
+    # NO CLOCK HERE. This half decides and refuses; nothing it emits is
+    # timestamped. The one clock-stamped artifact the gate produces -- the
+    # irreversibility acknowledgement -- is written by the reserve transition,
+    # after the reservation whose count it reports, so the clock belongs there.
     contract = get_contract(op.op_kind)
     risk_class = _effective_risk_class(contract)
 
@@ -2204,8 +2274,8 @@ def evaluate_write_gate(op: Operation, *, target: Optional[str] = None,
                 f"{declared.diagnosis} {declared.repair}{trial_repair}",
                 condition=declared.condition,
                 op_kind=op.op_kind, risk_class=risk_class, **declared.detail_facts())
-        return _enforce_live_funnel(op, risk_class, contract, declared.entry, cap_ledger,
-                                    clock, n_units=n_units, bound_surface=bound_surface)
+        return _enforce_live_funnel(op, risk_class, contract, declared.entry,
+                                    n_units=n_units, bound_surface=bound_surface)
 
     if resolved != LIVE_TARGET:
         return _refuse(
@@ -2225,5 +2295,284 @@ def evaluate_write_gate(op: Operation, *, target: Optional[str] = None,
             condition=covering.condition,
             op_kind=op.op_kind, risk_class=risk_class, **covering.detail_facts())
 
-    return _enforce_live_funnel(op, risk_class, contract, covering.entry, cap_ledger, clock,
+    return _enforce_live_funnel(op, risk_class, contract, covering.entry,
                                 n_units=n_units, bound_surface=bound_surface)
+
+
+# ---------------------------------------------------------------------------
+# THE ONE RESERVE TRANSITION
+#
+# One counter, both ceilings named, incremented once or not at all.
+#
+# WHY IT LIVES HERE AND NOT AT EITHER PLACE IT USED TO. There were two
+# reservations for one operation, against the same window file, under two
+# caller-selected keys: the run's approved budget, reserved by the enveloped run
+# path before the gate; and the capability's per-operation limit, reserved inside
+# the live funnel. Deleting the key leaves ONE counter, and one counter
+# incremented twice for one operation charges 2n against ceilings sized for n —
+# so the two sites had to become one. Neither of them could BE that one:
+#
+#   * the enveloped run path is above the gate, so a reservation there is the only
+#     bound on an ungated op_kind (good) but leaves the trial path, which runs
+#     under no envelope, with no per-operation limit at all — and leaves the gate
+#     still accepting a `cap_ledger` it no longer enforces anything with, which is
+#     a parameter that looks like a limit and is not one;
+#   * the live funnel is below the ungated permit, so a reservation there enforces
+#     the trial path (good) but silently stops bounding the five of ten shipped
+#     op_kinds whose contract is `reversible_external` — for which the run's
+#     approved budget is the ONLY blast-radius bound there is — and stops bounding
+#     an isolated copy or a dry run under an envelope, which widens the standing
+#     copy-target finding rather than leaving it alone.
+#
+# This tail is the one place EVERY permitted operation passes through, gated or
+# not, and the one place both ceilings are known: the per-operation limit arrives
+# on the decision from the funnel that resolved it, and the run's approved budget
+# arrives from the envelope as `run_ceiling`.
+# ---------------------------------------------------------------------------
+
+def evaluate_write_gate(op: Operation, *, target: Optional[str] = None,
+                        descriptor_set: Optional[Sequence[Dict[str, Any]]] = None,
+                        cap_ledger: Optional[Any] = None,
+                        clock: Optional[Any] = None,
+                        n_units: int = 1,
+                        paused_root: Optional[str] = None,
+                        capability_id: Optional[str] = None,
+                        bound_surface: Optional[str] = None,
+                        run_ceiling: Optional[int] = None) -> GateDecision:
+    """The deterministic pre-write gate: the authorization decision, then — for a
+    permitted op — the ONE reserve transition. Returns a GateDecision; the caller
+    returns the refusal immediately when not permitted, and merges `audit` into
+    the success Result otherwise.
+
+    `run_ceiling` (default None): the units this run's operator approval granted,
+    read off the ceremony-minted envelope by the sanctioned run path and threaded
+    down. None means no run is bounding this operation — a trial, a standing
+    dry-run preview, a direct caller — NOT an unlimited one: the per-operation
+    limit still applies wherever the funnel resolved one, and an operation with
+    neither ceiling is one this gate does not cap, exactly as before.
+
+    `cap_ledger`: the counter store the window's units are held in. Its ANNOTATION
+    was `Optional[PersistentInvocationLedger]` and that was inaccurate rather than
+    merely loose — the trial path passes a plain `InvocationLedger`, which is
+    duck-compatible and not an instance of it. Widened to `Any` and described
+    here instead, because the requirement this gate actually places on it is a
+    DECLARED one (`WINDOW_DURABILITY`) and not a type: see the durability check
+    below.
+
+    Every other parameter is `_decide_write_gate`'s, unchanged; that function
+    holds their documentation and the step order.
+    """
+    decision = _decide_write_gate(
+        op, target=target, descriptor_set=descriptor_set, n_units=n_units,
+        paused_root=paused_root, capability_id=capability_id,
+        bound_surface=bound_surface)
+    if not decision.permitted:
+        return decision
+
+    ceilings: List[ReserveCeiling] = []
+    if run_ceiling is not None:
+        ceilings.append(ReserveCeiling(CEILING_RUN_APPROVAL, run_ceiling))
+    if decision.operation_ceiling is not None:
+        ceilings.append(ReserveCeiling(CEILING_OPERATION,
+                                       decision.operation_ceiling))
+    if not ceilings:
+        # NOTHING TO ENFORCE, and that is a positive statement rather than a
+        # default. A ceiling exists here only because something declared one: the
+        # funnel resolved a per-operation limit for a gated live write, or a
+        # ceremony-minted envelope granted a budget for this run. With neither,
+        # this gate caps nothing — which is what it did before for an ungated
+        # op_kind outside a run, and is unchanged. The reservation is skipped
+        # rather than made against an absent limit, because reserving against no
+        # ceiling would write a count nothing ever checks.
+        return decision
+
+    # THE COUNTER STORE MUST OUTLIVE THE INVOCATION ON A LIVE WRITE, and this is
+    # the check for it. `run_enveloped_operation` accepts a caller-supplied
+    # `cap_ledger` and uses whatever it is handed, so an agent-authored caller can
+    # supply a process-local counter on a live target and the limit restarts on
+    # every invocation. That is the reset defect one layer out from the one the
+    # persistent window exists to close: not a caller-controlled KEY but a
+    # caller-controlled counter STORE.
+    #
+    # IT KEYS ON THE EFFECTIVE TARGET, NOT ON THE STORE'S TYPE. A process-local
+    # window is the DOCUMENTED and correct choice on the trial path — one trial
+    # invocation is one window, because each invocation carries its own freshly
+    # typed operator approval, so a second window costs a second approval and a
+    # lifetime cap would eventually leave a capability that can never be trialled
+    # again — and on a dry run, which never reaches the outside system at all. A
+    # refusal keyed on "is this the persistent class" would break both. What makes
+    # a standing live writer different is that its approval is standing, not
+    # freshly typed per invocation, so nothing buys the new window.
+    #
+    # AND IT JOINS ON A DECLARED VALUE, never on the class. `isinstance` would be
+    # identity inferred from a position in an inheritance chain; each
+    # implementation states its own `WINDOW_DURABILITY`, and a store that declares
+    # nothing is not disk-authoritative by omission.
+    # ★ SCOPE, STATED RATHER THAN IMPLIED: it applies to a live target that is
+    # running UNDER A RUN's approved budget — which is the population where the
+    # count must survive more than one invocation by design, because a run is
+    # chunked, resumed and restarted, and where an OUTER caller supplies the
+    # counter store. A direct call on a live target with no run bounding it is NOT
+    # refused here; that population is test-only in this codebase today (measured:
+    # the only production caller that reaches a live target through this gate is
+    # the sanctioned enveloped run path, which supplies the budget), and closing it
+    # would require every gate test that stands a process-local counter in for a
+    # real one to build a disk-authoritative window first. Named as a residual
+    # rather than left to look closed.
+    if run_ceiling is not None and resolve_effective_target(op, target) == LIVE_TARGET:
+        durability = getattr(cap_ledger, "WINDOW_DURABILITY", None)
+        if durability != WINDOW_DURABILITY_DISK_AUTHORITATIVE:
+            return _refuse(
+                "live gated op refused: the record of how much of this "
+                "capability's limit has been used is being kept only for as long "
+                "as this one run of the program, so the limit would start again "
+                "from nothing the next time it runs — which is the same as having "
+                "no limit. A live change has to be counted somewhere that "
+                "survives, and nothing was changed. Fix step: this capability "
+                "needs to be rebuilt so that it lets the sanctioned run path keep "
+                "the count for it, rather than supplying its own.",
+                condition=CONDITION_LEDGER_NOT_DISK_AUTHORITATIVE,
+                op_kind=op.op_kind)
+
+    if cap_ledger is None:
+        return _refuse(
+            "live gated op refused: no invocation ledger supplied, so the "
+            f"blast-radius limit ({min(c.limit for c in ceilings)}) cannot be "
+            "enforced. Refusing rather than running an untracked gated action.",
+            condition=CONDITION_LEDGER_ABSENT,
+            op_kind=op.op_kind,
+            blast_radius_cap=min(c.limit for c in ceilings))
+
+    # I-1: the ceiling CHECKS and the consume are ONE atomic reserve — never a
+    # lockless read followed by a separate record. Two concurrent runners can no
+    # longer both observe the same headroom and both consume it (the double-spend
+    # TOCTOU). The reserve refuses WITHOUT incrementing when any ceiling would be
+    # exceeded, and fails closed if the lock is unavailable (I-2).
+    outcome = cap_ledger.reserve(n_units, tuple(ceilings))
+    if not outcome.reserved:
+        return _reserve_refusal(op, outcome, ceilings, n_units)
+
+    if not decision.irreversible:
+        return decision
+    # Per design §4.7: a live irreversible action writes an explicit,
+    # clock-stamped "this cannot be reversed" acknowledgement. The timestamp comes
+    # from the clock, NEVER a passed-in string.
+    return GateDecision(
+        permitted=True,
+        operation_ceiling=decision.operation_ceiling,
+        irreversible=True,
+        audit={
+            "irreversibility_acknowledgement": {
+                "reversible": False,
+                "note": "This action cannot be reversed.",
+                "op_kind": op.op_kind,
+                "blast_radius_cap": decision.operation_ceiling,
+                # units_consumed_in_window: the CUMULATIVE unit count consumed in
+                # this window so far, post-reserve. Taken from the atomic
+                # reserve's own before-count + n_units (not a fresh read, which a
+                # concurrent runner could have moved).
+                "units_consumed_in_window": outcome.consumed_before + n_units,
+                "recorded_at": _iso_z((clock or system_clock)()),
+            }
+        })
+
+
+def ceiling_repair_instruction(ceiling_name: str) -> str:
+    """What actually clears a ceiling refusal, chosen by WHICH ceiling refused —
+    because the two do not clear the same way and a blocking condition whose named
+    repair does not clear it is a state the operator cannot leave.
+
+    ONE implementation, so the two ceilings cannot drift into disagreeing about
+    their own repairs, and so a third ceiling added later has to make a decision
+    here rather than inherit a sentence written about someone else's limit."""
+    if ceiling_name == CEILING_RUN_APPROVAL:
+        return ("Re-confirm a further batch with the person who approved this "
+                "before continuing: this run has used everything it was approved "
+                "for, and a fresh approval is what grants more.")
+    return ("This capability has used its whole allowance for this run. A fresh "
+            "approval starts a new run with its own allowance; raising the "
+            "allowance itself is a change to what this capability is permitted "
+            "to do, which has to be approved separately.")
+
+
+def _reserve_refusal(op: Operation, outcome: ReserveOutcome,
+                     ceilings: Sequence[ReserveCeiling],
+                     n_units: int) -> GateDecision:
+    """The refusal for a reservation that did not happen — ONE implementation for
+    all three of its answers, and for both ceilings.
+
+    THE THREE ANSWERS ARE NOT THE SAME FINDING and the sentence may not blur them.
+    A ceiling was reached (there IS a count, and arithmetic to report). The lock
+    was unavailable (no count was read, and none is claimed). The record could not
+    be read at all (no count EXISTS to read, so reporting how much is left would
+    be arithmetic over a number nobody has). Only the first has arithmetic, and
+    only the first may carry a consumed figure — a structured
+    `units_consumed_before: 0` on either of the others reads as "nothing has been
+    spent yet" about a window that may hold any amount at all.
+
+    IT REPLACES TWO COPIES OF ITSELF. The run path and the funnel each had their
+    own version of these three sentences, mirroring each other by hand; two paths
+    that must agree is the shape this codebase's repeat defects take."""
+    detail: Dict[str, Any] = {"n_units": n_units,
+                             "ceilings": {c.name: c.limit for c in ceilings}}
+    if outcome.refusal == RESERVE_REFUSAL_LEDGER_UNDECODABLE:
+        # THE RECORD COULD NOT BE READ, WHICH IS NOT THE SAME AS ZERO, and not the
+        # same as a ceiling either: the limit was not reached, because there is no
+        # count to compare it to. Answering an unreadable record with zero is how
+        # already-used budget reads as available.
+        #
+        # THE FIX STEP HAS TO ACTUALLY CLEAR THIS, and which one does depends on
+        # the condition — a fresh approval mints a new run, a new window and a new
+        # file, but the new file lands in the SAME folder (so a folder that cannot
+        # be opened is not cleared that way) and a restored copy of an
+        # earlier-format record is in the same earlier format.
+        # `ledger_repair_instruction` owns that choice in one place.
+        ref = outcome.ledger_refusal
+        condition = ref.condition if ref is not None else ""
+        # THE FILE IS NAMED. A repair the operator is told to perform on "that
+        # file" is not a repair they can perform.
+        path = ref.path if ref is not None else ""
+        detail["ledger_condition"] = condition
+        detail["ledger_path"] = path
+        named = f" The file is {path}." if path else ""
+        return _refuse(
+            "refused: the record of how much of the limit for this run has "
+            "already been used could not be read as a trustworthy count, so the "
+            f"limit cannot be enforced. {ref.reason if ref is not None else ''}"
+            f"{named} A record that cannot be read is not evidence that nothing "
+            "has been used, so this is refused rather than counted from zero. "
+            "Nothing was changed and the record was left exactly as it was. "
+            f"{ledger_repair_instruction(condition)}",
+            condition=CONDITION_LEDGER_UNDECODABLE,
+            op_kind=op.op_kind, **detail)
+    if outcome.refusal == "lock_unavailable":
+        return _refuse(
+            "refused: the blast-radius record's cross-process lock is unavailable "
+            "on this platform, so the limit cannot be checked and increased in one "
+            "step. Refusing rather than risking two runs both spending the last of "
+            "the allowance through an unlocked update.",
+            condition=CONDITION_LEDGER_LOCK_UNAVAILABLE,
+            op_kind=op.op_kind, **detail)
+    # A CEILING WAS REACHED, AND THE REFUSAL NAMES WHICH ONE AS A TYPED VALUE.
+    # `detail["gate"]` is one literal shared by every refusal this module emits, so
+    # it has cardinality 1 over the whole population and cannot tell the run's
+    # budget from the capability's own limit. `ceiling_exceeded` can, and the
+    # repair differs between them.
+    name = outcome.ceiling_exceeded or CEILING_OPERATION
+    limit = next((c.limit for c in ceilings if c.name == name), 0)
+    consumed = outcome.consumed_before
+    detail["ceiling_exceeded"] = name
+    detail["ceiling_limit"] = limit
+    detail["units_consumed_before"] = consumed
+    subject = ("the amount approved for this run"
+               if name == CEILING_RUN_APPROVAL
+               else "this capability's allowance for this run")
+    return _refuse(
+        f"refused: this operation would exceed {subject} ({limit} item(s)). The "
+        "allowance is counted in items changed, not in the number of times the "
+        f"capability runs: {consumed} item(s) have already been reserved against "
+        f"it, this operation plans {n_units} more, which would bring the total to "
+        f"{consumed + n_units}. Nothing was changed. "
+        f"{ceiling_repair_instruction(name)}",
+        condition=CONDITION_BLAST_RADIUS_CAP_REACHED,
+        op_kind=op.op_kind, blast_radius_cap=limit, **detail)

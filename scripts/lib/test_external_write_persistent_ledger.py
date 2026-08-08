@@ -32,8 +32,9 @@ from external_write.operations import Operation  # noqa: E402
 from external_write.write_gate import (  # noqa: E402
     LedgerScope,
     PersistentInvocationLedger,
+    ReserveCeiling,
+    CEILING_OPERATION,
     evaluate_write_gate,
-    _ledger_key,
 )
 
 
@@ -72,27 +73,29 @@ class TestPersistentLedgerPersistence(unittest.TestCase):
     def test_absent_ledger_file_counts_zero(self):
         with tempfile.TemporaryDirectory() as d:
             led = PersistentInvocationLedger(_window("window_abc"), ledger_dir=d)
-            self.assertEqual(led.count("google_sheets::delete_record"), 0)
+            self.assertEqual(led.reserved_units, 0)
 
     def test_count_survives_a_fresh_instance_same_window_simulated_restart(self):
         with tempfile.TemporaryDirectory() as d:
-            key = "gmail::gmail.message.trash"
             led1 = PersistentInvocationLedger(_window("win-1"), ledger_dir=d)
-            led1.record(key, 20)
+            led1.record(20)
             # Simulated restart / regenerated loop: a BRAND NEW ledger object,
             # same window id + dir. The disk count is authoritative.
             led2 = PersistentInvocationLedger(_window("win-1"), ledger_dir=d)
-            self.assertEqual(led2.count(key), 20)
-            led2.record(key, 3)
+            self.assertEqual(led2.reserved_units, 20)
+            led2.record(3)
             led3 = PersistentInvocationLedger(_window("win-1"), ledger_dir=d)
-            self.assertEqual(led3.count(key), 23)
+            self.assertEqual(led3.reserved_units, 23)
 
     def test_distinct_windows_do_not_share_counts(self):
+        # The WINDOW is the only thing separating two counts now: the per-operation
+        # dictionary key that used to sit inside a window is deleted, so this test
+        # is measuring the separation that is actually load-bearing rather than one
+        # the operation could choose.
         with tempfile.TemporaryDirectory() as d:
-            key = "gmail::gmail.message.trash"
-            PersistentInvocationLedger(_window("win-A"), ledger_dir=d).record(key, 10)
+            PersistentInvocationLedger(_window("win-A"), ledger_dir=d).record(10)
             self.assertEqual(
-                PersistentInvocationLedger(_window("win-B"), ledger_dir=d).count(key), 0)
+                PersistentInvocationLedger(_window("win-B"), ledger_dir=d).reserved_units, 0)
 
 
 # ===========================================================================
@@ -132,7 +135,16 @@ class TestF39FreshLedgerPerChunkCannotReset(unittest.TestCase):
             d2 = self._run_chunk("gmail.message.trash", "gmail", 10, d, win, ds, cap_id)
             self.assertFalse(d2.permitted,
                              "F-39: fresh ledger per chunk must NOT reset the window")
-            self.assertIn("blast-radius cap", d2.refusal.detail["reason"])
+            # RETARGETED, and at something stronger than it pinned before. This
+            # asserted the phrase "blast-radius cap" was a substring of the
+            # refusal sentence -- a prose match, satisfied by several of this
+            # gate's refusals and by any future rewording that happened to keep
+            # the words. The typed discriminator says which ceiling refused and
+            # what its limit was, and only ONE outcome satisfies both.
+            self.assertEqual(d2.refusal.detail["ceiling_exceeded"],
+                             CEILING_OPERATION)
+            self.assertEqual(d2.refusal.detail["ceiling_limit"], 25)
+            self.assertEqual(d2.refusal.detail["units_consumed_before"], 20)
 
     def test_delete_record_fresh_ledger_per_chunk_accumulates_to_cap(self):
         # Divergent op_kind: delete_record, irreversible, cap 5.
@@ -167,7 +179,7 @@ class TestI2AtomicLedger(unittest.TestCase):
                 for _ in range(per_thread):
                     # A fresh instance per record — the worst case for a
                     # read-modify-write race; the lock must still serialize.
-                    PersistentInvocationLedger(_window(window), ledger_dir=d).record(key, 1)
+                    PersistentInvocationLedger(_window(window), ledger_dir=d).record(1)
 
             threads = [threading.Thread(target=worker) for _ in range(n_threads)]
             for t in threads:
@@ -175,7 +187,8 @@ class TestI2AtomicLedger(unittest.TestCase):
             for t in threads:
                 t.join()
 
-            final = PersistentInvocationLedger(_window(window), ledger_dir=d).count(key)
+            final = PersistentInvocationLedger(_window(window),
+                                               ledger_dir=d).reserved_units
             self.assertEqual(final, n_threads * per_thread,
                              "lost updates under concurrency — ledger is not atomic (I2)")
 
@@ -184,17 +197,20 @@ class TestI2AtomicLedger(unittest.TestCase):
         # further reserve is refused WITHOUT incrementing (the disk count stays at
         # the cap, not one past it) — the atomic check-and-consume (I-1).
         with tempfile.TemporaryDirectory() as d:
-            key = "google_sheets::delete_record"
             window = "run-reserve"
+            ceilings = (ReserveCeiling(CEILING_OPERATION, 5),)
             led = PersistentInvocationLedger(_window(window), ledger_dir=d)
-            led.record(key, 4)
-            ok = led.reserve(key, 1, 5)      # 4 -> 5, at the cap
+            led.record(4)
+            ok = led.reserve(1, ceilings)      # 4 -> 5, at the ceiling
             self.assertTrue(ok.reserved)
-            self.assertEqual(led.count(key), 5)
-            over = led.reserve(key, 1, 5)     # would be 6 > 5 -> refuse, no write
+            self.assertEqual(led.reserved_units, 5)
+            over = led.reserve(1, ceilings)    # would be 6 > 5 -> refuse, no write
             self.assertFalse(over.reserved)
             self.assertEqual(over.refusal, "cap")
-            self.assertEqual(led.count(key), 5,
+            # And it names WHICH ceiling refused, which the old two-key shape could
+            # not: one counter is checked against several named limits.
+            self.assertEqual(over.ceiling_exceeded, CEILING_OPERATION)
+            self.assertEqual(led.reserved_units, 5,
                              "a refused reserve must NOT increment the count (I-1)")
 
 
@@ -217,9 +233,8 @@ class TestI1NoDoubleSpendThroughGate(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             window = "run-gate-race"
             op = _op("delete_record", "google_sheets")
-            key = _ledger_key(op)
             # Pre-consume 4 of 5 so both racers contend for the single last slot.
-            PersistentInvocationLedger(_window(window), ledger_dir=d).record(key, 4)
+            PersistentInvocationLedger(_window(window), ledger_dir=d).record(4)
 
             results = []
             barrier = threading.Barrier(2)
@@ -240,7 +255,8 @@ class TestI1NoDoubleSpendThroughGate(unittest.TestCase):
             self.assertEqual(sorted(results), [False, True],
                              "exactly one of two racing gate evaluations may take the "
                              "last slot — the other must refuse (I-1)")
-            final = PersistentInvocationLedger(_window(window), ledger_dir=d).count(key)
+            final = PersistentInvocationLedger(_window(window),
+                                               ledger_dir=d).reserved_units
             self.assertEqual(final, 5,
                              "atomic reserve-under-cap must never let the count exceed the cap")
 
@@ -271,7 +287,8 @@ class TestI2LockUnavailableFailsClosed(unittest.TestCase):
             self.assertFalse(dec.permitted,
                              "a gated consume must fail CLOSED when the lock is unavailable")
             self.assertEqual(
-                PersistentInvocationLedger(_window("run-nolock"), ledger_dir=d).count(_ledger_key(op)),
+                PersistentInvocationLedger(_window("run-nolock"),
+                                           ledger_dir=d).reserved_units,
                 0, "nothing may be consumed when the lock is unavailable (I-2)")
 
 
