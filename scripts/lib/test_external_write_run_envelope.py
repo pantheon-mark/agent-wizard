@@ -46,6 +46,9 @@ from external_write.write_gate import (  # noqa: E402
     CONDITION_CAPABILITY_NOT_IN_DESCRIPTOR_SET,
     REFUSAL_CONDITION_KEY,
 )
+from external_write.consent_narration import (  # noqa: E402
+    FORBIDDEN_INTERNAL_TERMS,
+)
 from external_write.contracts import OperationContract  # noqa: E402
 from external_write.operations import Operation, EffectUnit, Result  # noqa: E402
 from external_write.adapter_registry import (  # noqa: E402
@@ -1664,6 +1667,288 @@ class TestI3AggregateCeilingComposesWithPerOpCap(unittest.TestCase):
                              "would exceed granted_this_approval, even though the "
                              "reversible per-op gate passes every chunk (I-3)")
             self.assertEqual(r3.detail.get("gate"), "run_envelope_aggregate_ceiling")
+
+
+# ===========================================================================
+# THE AGGREGATE RESERVATION'S OTHER TWO ANSWERS — an unreadable record, and a
+# record whose own identity is incomplete
+#
+# The write gate has a twin of the first of these and it was tested there. This
+# side of the same pair had no test at all, so neither branch had ever been red:
+# a mutation removing either one left the whole suite green. What the first
+# branch prevents is not a permit -- the run still refuses without it -- it is an
+# INCOHERENT refusal: the operator is told how much of the budget is already
+# spent, and by how much this operation would exceed it, about a record whose
+# numbers could not be read at all. Arithmetic that cannot refuse. So the
+# assertions below pin the SENTENCE, not merely that a refusal happened.
+# ===========================================================================
+
+class TestTheRunPathAnswersAnUnreadableRecordCoherently(unittest.TestCase):
+    """The aggregate reservation has three refusal answers and they must not be
+    told apart by prose alone: the ceiling was reached, the lock is unavailable,
+    and the record could not be read. Only the FIRST has arithmetic to report."""
+
+    OP_KIND = "_env_undecodable_probe"
+    SURFACE = "fixture_surface"
+    CAP_ID = "cap:undecodable_probe"
+
+    # The clauses that belong to the ceiling arm and to no other. A refusal about
+    # a record that could not be read may not carry either of them.
+    _ARITHMETIC = ("already applied under this run", "bringing the total to")
+
+    def setUp(self):
+        # reversible_external -> not gated by the write gate, so the aggregate
+        # reservation is the ONLY thing that answers here and the sentence under
+        # test is unambiguously the run path's own.
+        contracts_mod.OPERATION_CONTRACTS[self.OP_KIND] = OperationContract(
+            op_kind=self.OP_KIND, writes=("Status",), produces=(), dependency_set=(),
+            verifier_set=(), introduces_persistent_binding=False,
+            risk_class="reversible_external", read_only_scope="fixture.readonly")
+        register_read_facade(self.OP_KIND, _FieldReadFacade)
+        register_adapter(self.OP_KIND, _MultiRowFieldAdapter())
+
+    def tearDown(self):
+        contracts_mod.OPERATION_CONTRACTS.pop(self.OP_KIND, None)
+        unregister_adapter(self.OP_KIND)
+        unregister_read_facade(self.OP_KIND)
+
+    def _op(self, n=1):
+        rows = [{"row_id": f"row{i}", "intended_value": "Complete"} for i in range(n)]
+        return Operation(surface=self.SURFACE, op_kind=self.OP_KIND,
+                         batch_id="undec-1", params={"rows": rows})
+
+    def _mint(self, d, run_id="run-undec"):
+        reviewed = [{"unit_id": f"row{i}", "prestate_digest": "d",
+                     "intended_mutation": {"value": "Complete"},
+                     "category": "status", "protected_status": False}
+                    for i in range(10)]
+        res = mint_run_envelope(
+            run_id=run_id, capability_id=self.CAP_ID, op_kind=self.OP_KIND,
+            contract_hash="ch", implementation_hash="ih", reviewed_set=reviewed,
+            population_count=50, stratification_summary={},
+            operator_approval_verbatim="yes",
+            consent_sentence_shown="Apply changes.",
+            approved_at="2026-07-19T22:45:48Z", envelope_dir=d)
+        self.assertTrue(res.accepted, res.reason)
+        return res.envelope
+
+    def _run(self, env, d, store, n=1):
+        op = self._op(n)
+        return run_enveloped_operation(
+            env, op, _receipt(op), _FieldWriteClient(store),
+            read_only_client=_FieldReadOnlyClient(store),
+            envelope_dir=d, ledger_dir=d, project_root=d)
+
+    def _ledger(self, env, d):
+        return write_gate_mod.PersistentInvocationLedger(
+            env.ledger_scope, ledger_dir=d)
+
+    def _seed(self, led, document):
+        os.makedirs(os.path.dirname(led.path), exist_ok=True)
+        Path(led.path).write_text(json.dumps(document, indent=2) + "\n",
+                                  encoding="utf-8")
+        return Path(led.path).read_bytes()
+
+    def test_an_unreadable_aggregate_record_refuses_without_inventing_arithmetic(self):
+        with tempfile.TemporaryDirectory() as d:
+            env = self._mint(d)
+            self.assertEqual(env.ceiling.granted_this_approval, 25)
+            led = self._ledger(env, d)
+            # ONE thing wrong with an otherwise well-formed CURRENT-format
+            # record: a negative stored amount, which is the corruption that
+            # manufactures headroom rather than merely reading as zero.
+            before = self._seed(led, {
+                "schema": write_gate_mod.LEDGER_SCHEMA_V2,
+                "ledger_window_id": env.ledger_scope.window_id,
+                "scope": env.ledger_scope.as_payload_scope(),
+                "counts": {run_envelope.AGGREGATE_LEDGER_KEY: -1000}})
+            store = {f"row{i}": {"value": "Open"} for i in range(10)}
+
+            _updated, result = self._run(env, d, store)
+
+            # Asserted before anything is indexed, so a guard that stops firing
+            # fails on an assertion rather than on a KeyError.
+            self.assertEqual(result.status, "refused")
+            detail = result.detail
+            self.assertEqual(detail.get("gate"), "run_envelope_aggregate_ceiling")
+            # WHICH of the three answers, as a typed value. The gate literal is
+            # one string shared by all three arms, so it discriminates nothing on
+            # its own; the specific cause travels the way the write gate's twin
+            # already carries it, and its population is sixteen conditions wide.
+            self.assertEqual(detail.get("ledger_condition"),
+                             write_gate_mod.LEDGER_REFUSAL_VALUE_NEGATIVE)
+            # THE SENTENCE HAS TO BE COHERENT. Without the branch under test the
+            # run still refuses -- and tells the operator "0 already applied
+            # under this run ... bringing the total to 1" against a granted
+            # budget of 25, which is arithmetic that cannot refuse, about a
+            # record whose numbers were never read.
+            reason = detail.get("reason", "")
+            for clause in self._ARITHMETIC:
+                self.assertNotIn(
+                    clause, reason,
+                    "a refusal about a record that could not be read must not "
+                    "report how much of the budget it says was used")
+            self.assertIn("could not be", reason)
+            # NOTHING WAS APPLIED and the evidence survives byte-for-byte.
+            self.assertEqual(store, {f"row{i}": {"value": "Open"} for i in range(10)})
+            self.assertEqual(Path(led.path).read_bytes(), before)
+            # AND NO COUNT IS ASSERTED. The record was never read, so there is no
+            # before-count to report; a structured 0 here reads as "nothing has
+            # been spent" when the file may hold any amount at all.
+            self.assertNotIn("units_consumed_before", detail)
+
+    def test_the_ceiling_arm_is_the_only_one_that_reports_a_count(self):
+        # THE IMPOSTORS, run against the pins above. All three arms carry the
+        # same `gate` literal, so unless they differ in a typed field and in
+        # which clauses their sentence carries, the test above is satisfied by
+        # any of them.
+        with tempfile.TemporaryDirectory() as d:
+            env = self._mint(d)
+            led = self._ledger(env, d)
+            store = {f"row{i}": {"value": "Open"} for i in range(10)}
+            # A well-formed record already AT the granted budget -> the ceiling.
+            self._seed(led, {
+                "schema": write_gate_mod.LEDGER_SCHEMA_V2,
+                "ledger_window_id": env.ledger_scope.window_id,
+                "scope": env.ledger_scope.as_payload_scope(),
+                "counts": {run_envelope.AGGREGATE_LEDGER_KEY: 25}})
+            _u, ceiling_result = self._run(env, d, store)
+            # The same well-formed record, with no cross-process lock.
+            original = write_gate_mod._fcntl
+            write_gate_mod._fcntl = None
+            try:
+                _u, lock_result = self._run(env, d, store)
+            finally:
+                write_gate_mod._fcntl = original
+
+        for name, res in (("ceiling", ceiling_result), ("lock", lock_result)):
+            self.assertEqual(res.status, "refused", name)
+            self.assertEqual(res.detail.get("gate"),
+                             "run_envelope_aggregate_ceiling", name)
+            self.assertIsNone(res.detail.get("ledger_condition"), name)
+        # Only the ceiling arm has a count to report, and only it reports one.
+        self.assertEqual(ceiling_result.detail.get("units_consumed_before"), 25)
+        for clause in self._ARITHMETIC:
+            self.assertIn(clause, ceiling_result.detail["reason"])
+        # The lock arm read no count at all, so it asserts none -- it used to
+        # emit 0 while the file on disk held the real amount.
+        self.assertNotIn("units_consumed_before", lock_result.detail)
+        for clause in self._ARITHMETIC:
+            self.assertNotIn(clause, lock_result.detail["reason"])
+        # And the three sentences are three DIFFERENT sentences, so none of the
+        # assertions above is quietly measuring one arm twice.
+        self.assertEqual(len({ceiling_result.detail["reason"],
+                              lock_result.detail["reason"]}), 2)
+
+    def test_a_record_with_an_incomplete_identity_refuses_instead_of_raising(self):
+        """The reachable shape: a hand-assembled approval record carrying a BLANK
+        identity part whose stored window id agrees with it, so every earlier
+        check passes and the window identity refuses to exist. That must reach a
+        non-technical operator as a refusal, never as a traceback."""
+        with tempfile.TemporaryDirectory() as d:
+            env = self._mint(d)
+            path = Path(d) / "run-undec.json"
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            raw["contract_hash"] = ""
+            # Recomputed so the record stays internally consistent: an envelope
+            # whose stored window id disagreed with the derived one would be
+            # refused earlier, by a different guard, and this test would then be
+            # measuring that one instead.
+            raw["ledger_window_id"] = derive_ledger_window_id(
+                run_id=raw["run_id"], capability_id=raw["capability_id"],
+                op_kind=raw["op_kind"], contract_hash="",
+                implementation_hash=raw["implementation_hash"],
+                reviewed_set_digest=raw["reviewed_set_digest"])
+            path.write_text(json.dumps(raw, indent=2), encoding="utf-8")
+            reloaded = load_run_envelope("run-undec", envelope_dir=d)
+            # THE PRECONDITIONS, asserted -- otherwise this test could pass by
+            # being refused for one of the earlier reasons instead.
+            self.assertTrue(reloaded.is_spendable(),
+                            "the fixture must clear every earlier check, or this "
+                            "test measures one of those instead")
+            self.assertEqual(reloaded.contract_hash, "")
+            store = {f"row{i}": {"value": "Open"} for i in range(10)}
+
+            _updated, result = self._run(reloaded, d, store)
+
+            self.assertEqual(result.status, "refused")
+            self.assertEqual(result.detail.get("gate"),
+                             "run_envelope_ledger_scope")
+            # NOTHING APPLIED, and no budget reserved: the refusal is placed
+            # before the reservation, so no record was created either.
+            self.assertEqual(store, {f"row{i}": {"value": "Open"} for i in range(10)})
+            self.assertEqual(
+                sorted(p.name for p in Path(d).glob("*.ledger.json")), [])
+
+        # THE IMPOSTOR, differing in exactly one respect: the same fixture with
+        # the identity part PRESENT. This gate is one of six the run path emits,
+        # so a pin on it is only worth having if the run that should not produce
+        # it does not.
+        with tempfile.TemporaryDirectory() as d:
+            intact = self._mint(d)
+            store = {f"row{i}": {"value": "Open"} for i in range(10)}
+            _updated, ok = self._run(intact, d, store)
+            self.assertEqual(ok.status, "written")
+            self.assertNotEqual(ok.detail.get("gate"), "run_envelope_ledger_scope")
+
+    def test_no_refusal_sentence_from_this_path_names_an_internal_field(self):
+        """Every sentence the run path hands an operator, checked against the
+        module's OWN list of internal names rather than a hand-copied one.
+
+        This is the assertion that was missing: the incomplete-identity refusal
+        interpolated the raw construction error, so it printed an internal schema
+        field name -- and all six of the identity fields are on that list, so
+        every instance of that refusal leaked one."""
+        forbidden = tuple(FORBIDDEN_INTERNAL_TERMS)
+        # A zero from a scan is as suspect as a zero from a search, so the scan
+        # is shown to be capable of seeing a leak, over the very terms at issue.
+        self.assertGreaterEqual(len(forbidden), 30)
+        planted = "the record's contract_hash is missing"
+        self.assertEqual([t for t in forbidden if t in planted], ["contract_hash"])
+
+        sentences = {}
+        with tempfile.TemporaryDirectory() as d:
+            env = self._mint(d)
+            led = self._ledger(env, d)
+            store = {f"row{i}": {"value": "Open"} for i in range(10)}
+            # (1) the unreadable-record arm, on the condition whose own text is
+            # built from a construction error: a scope block with a blank field.
+            scope_block = dict(env.ledger_scope.as_payload_scope())
+            scope_block["contract_hash"] = ""
+            self._seed(led, {
+                "schema": write_gate_mod.LEDGER_SCHEMA_V2,
+                "ledger_window_id": env.ledger_scope.window_id,
+                "scope": scope_block,
+                "counts": {run_envelope.AGGREGATE_LEDGER_KEY: 1}})
+            _u, res = self._run(env, d, store)
+            self.assertEqual(res.status, "refused")
+            self.assertEqual(res.detail.get("ledger_condition"),
+                             write_gate_mod.LEDGER_REFUSAL_SCOPE_MALFORMED)
+            sentences["unreadable_record"] = res.detail["reason"]
+
+        with tempfile.TemporaryDirectory() as d:
+            env = self._mint(d)
+            path = Path(d) / "run-undec.json"
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            raw["contract_hash"] = ""
+            raw["ledger_window_id"] = derive_ledger_window_id(
+                run_id=raw["run_id"], capability_id=raw["capability_id"],
+                op_kind=raw["op_kind"], contract_hash="",
+                implementation_hash=raw["implementation_hash"],
+                reviewed_set_digest=raw["reviewed_set_digest"])
+            path.write_text(json.dumps(raw, indent=2), encoding="utf-8")
+            reloaded = load_run_envelope("run-undec", envelope_dir=d)
+            self.assertTrue(reloaded.is_spendable())
+            _u, res = self._run(reloaded, d, {})
+            self.assertEqual(res.detail.get("gate"), "run_envelope_ledger_scope")
+            sentences["incomplete_identity"] = res.detail["reason"]
+
+        for name, sentence in sentences.items():
+            leaked = [t for t in forbidden if t in sentence]
+            self.assertEqual(
+                leaked, [],
+                f"the {name} refusal hands the operator internal schema "
+                f"name(s) {leaked}: {sentence}")
 
 
 # ===========================================================================

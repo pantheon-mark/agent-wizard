@@ -42,6 +42,9 @@ _AGENTS_LIB = Path(__file__).resolve().parents[3] / "wizard" / "agents" / "lib"
 sys.path.insert(0, str(_AGENTS_LIB))
 
 import external_write.write_gate as wg  # noqa: E402
+from external_write.consent_narration import (  # noqa: E402
+    FORBIDDEN_INTERNAL_TERMS,
+)
 from external_write.operations import Operation  # noqa: E402
 from external_write.write_gate import (  # noqa: E402
     PersistentInvocationLedger,
@@ -546,10 +549,16 @@ class TestEveryDecoderPinDiscriminates(unittest.TestCase):
 
 
 class TestTheGatePinDiscriminatesAgainstItsSiblingRefusals(unittest.TestCase):
-    """The gate emits ONE condition for every undecodable record, on purpose: the
-    operator's repair is the same for all of them and the specific cause travels in
-    `detail["ledger_condition"]`. So the discrimination that matters at the gate is
-    against the gate's OTHER refusals — and that is what is run here."""
+    """The gate emits ONE condition token for every undecodable record, on purpose:
+    a caller needs one branch for "the count is unavailable", and the specific
+    cause travels in `detail["ledger_condition"]`. So the discrimination that
+    matters at the gate is against the gate's OTHER refusals — and that is what is
+    run here.
+
+    NOT because the repair is the same for all of them. It is not, for two of
+    them, and the sentence is chosen per condition — see
+    `TestTheNamedRepairClearsTheConditionItIsNamedFor`. One token, several
+    repairs."""
 
     def test_no_sibling_gate_refusal_produces_the_undecodable_condition(self):
         op = _op()
@@ -777,6 +786,287 @@ class TestTheMutatorsRefuseRatherThanReportZero(unittest.TestCase):
             with self.assertRaises(wg.LedgerUndecodable):
                 led.record(_ledger_key(_op()), 1)
             self.assertEqual(Path(led.path).read_bytes(), before)
+
+
+# ===========================================================================
+# WHAT THE OPERATOR IS ACTUALLY HANDED — the sentence, and whether its repair
+# clears the thing it is emitted for
+#
+# Nothing in this package scanned refusal sentences, which is why a refusal built
+# by interpolating an internal construction error shipped: its text names a field
+# of the internal schema, and all six identity field names are on the list of
+# internal identifiers that may never appear in operator-facing text. The scan
+# below is driven from that list itself, never a copy of it.
+# ===========================================================================
+
+class TestNoRefusalSentenceNamesAnInternalField(unittest.TestCase):
+
+    def _forbidden(self):
+        terms = tuple(FORBIDDEN_INTERNAL_TERMS)
+        # A zero from a scan is as suspect as a zero from a search. Two positive
+        # controls: the list is the real one (non-trivially long), and it does in
+        # fact catch the exact class of leak this test exists for.
+        self.assertGreaterEqual(len(terms), 30)
+        planted = "LedgerScope.contract_hash must be a non-blank string"
+        self.assertEqual([t for t in terms if t in planted], ["contract_hash"])
+        # ...and every one of the six identity field names is on it, which is why
+        # ANY sentence built from a scope construction error leaks.
+        self.assertEqual(
+            sorted(f for f in wg.LEDGER_SCOPE_FIELDS if f in terms),
+            sorted(wg.LEDGER_SCOPE_FIELDS))
+        return terms
+
+    def test_no_decoder_refusal_reason_names_an_internal_field(self):
+        terms = self._forbidden()
+        with tempfile.TemporaryDirectory() as d:
+            led = _led(d)
+            documents = dict(_one_document_per_condition(led))
+            # A SECOND malformed-scope shape, because the two take different
+            # routes through the scope's own validation: a wrong field SET, and a
+            # complete field set with one BLANK value. The second is the one whose
+            # error text named a field.
+            blank = _sound(led, {_ledger_key(_op()): 1})
+            blank["scope"] = dict(led.ledger_scope.as_payload_scope(),
+                                  contract_hash="")
+            documents["scope_malformed_blank_field"] = blank
+            for name, document in documents.items():
+                decode = wg.decode_ledger_document(
+                    document, expected_scope=led.ledger_scope)
+                self.assertTrue(decode.decoded is False, name)
+                leaked = [t for t in terms if t in decode.refusal.reason]
+                self.assertEqual(leaked, [], f"{name}: {decode.refusal.reason}")
+
+    def test_no_gate_undecodable_sentence_names_an_internal_field(self):
+        # Through the REAL gate, condition by condition, because the gate builds
+        # its sentence from the decoder's — so a leak in either one shows up here.
+        terms = self._forbidden()
+        checked = 0
+        for name, document in _one_document_per_condition(_led("/nonexistent")).items():
+            if name == wg.LEDGER_REFUSAL_KEY_NOT_A_STRING:
+                continue  # not reachable from a file: JSON keys are strings
+            with tempfile.TemporaryDirectory() as d:
+                led = _led(d)
+                doc = _one_document_per_condition(led)[name]
+                _seed(led, doc)
+                dec = _gate(led)
+                self.assertFalse(dec.permitted, name)
+                reason = dec.refusal.detail["reason"]
+                leaked = [t for t in terms if t in reason]
+                self.assertEqual(leaked, [], f"{name}: {reason}")
+                checked += 1
+        # The loop actually ran over the population it claims to.
+        self.assertEqual(checked, 13)
+
+
+class TestTheNamedRepairClearsTheConditionItIsNamedFor(unittest.TestCase):
+    """A blocking condition whose named repair does not clear it is a state the
+    operator cannot leave. The gate emits ONE condition token for every
+    undecodable record — which is right, because a caller needs one branch — but
+    the repair SENTENCE is not one sentence, because two of the conditions are
+    not cleared by what the other fourteen are cleared by."""
+
+    def _conditions(self):
+        # Derived from the module rather than re-spelled: a seventeenth condition
+        # added later without a repair decision fails the coverage assertion
+        # below instead of silently inheriting the wrong instruction.
+        found = {v for k, v in vars(wg).items()
+                 if k.startswith("LEDGER_REFUSAL_") and isinstance(v, str)}
+        self.assertEqual(len(found), 16)
+        return found
+
+    def test_every_declared_condition_is_classified_by_the_one_repair_chooser(self):
+        conditions = self._conditions()
+        by_repair = {}
+        for condition in conditions:
+            by_repair.setdefault(wg.ledger_repair_instruction(condition),
+                                 []).append(condition)
+        # Exactly three repair classes, and the two special ones hold exactly the
+        # conditions they are about.
+        self.assertEqual(len(by_repair), 3)
+        sizes = sorted(len(v) for v in by_repair.values())
+        self.assertEqual(sizes, [1, 1, 14])
+
+    def test_an_unreadable_folder_is_not_told_a_fresh_approval_clears_it(self):
+        # Measured: a fresh approval derives a NEW window, whose file lands in the
+        # SAME folder — so for this condition the fresh-approval repair is false.
+        sentence = wg.ledger_repair_instruction(wg.LEDGER_REFUSAL_INACCESSIBLE)
+        self.assertIn("could not be opened", sentence)
+        self.assertIn("will not clear this", sentence)
+        self.assertNotIn("restore that file from a backup", sentence)
+
+    def test_the_earlier_format_is_not_told_a_backup_restore_clears_it(self):
+        # A restored copy of a record in the earlier format is still in the
+        # earlier format, so for this condition the backup repair is false.
+        sentence = wg.ledger_repair_instruction(wg.LEDGER_REFUSAL_SCHEMA_LEGACY_V1)
+        self.assertIn("will not clear it", sentence)
+        self.assertIn("get a fresh approval", sentence)
+        self.assertNotIn("restore that file from a backup", sentence)
+
+    def test_a_corrupted_payload_is_still_offered_both_repairs(self):
+        # The fourteen where both genuinely work — asserted so the narrowing above
+        # cannot quietly become "nobody is told about backups any more".
+        sentence = wg.ledger_repair_instruction(wg.LEDGER_REFUSAL_VALUE_NEGATIVE)
+        self.assertIn("restore that file from a backup", sentence)
+        self.assertIn("get a fresh approval", sentence)
+
+    def test_the_sentence_the_gate_emits_is_the_one_chosen_for_the_condition(self):
+        # The chooser is only worth having if the gate actually consults it, so
+        # this reads the sentence off the real gate for two conditions whose
+        # repairs differ, and requires each to carry its own.
+        with tempfile.TemporaryDirectory() as d:
+            led = _led(d)
+            _seed(led, {"schema": wg.LEDGER_SCHEMA_V1,
+                        "ledger_window_id": led.ledger_scope.window_id,
+                        "counts": {}})
+            dec = _gate(led)
+            self.assertFalse(dec.permitted)
+            self.assertEqual(dec.refusal.detail["ledger_condition"],
+                             wg.LEDGER_REFUSAL_SCHEMA_LEGACY_V1)
+            self.assertIn(
+                wg.ledger_repair_instruction(wg.LEDGER_REFUSAL_SCHEMA_LEGACY_V1),
+                dec.refusal.detail["reason"])
+        with tempfile.TemporaryDirectory() as d:
+            led = _led(d)
+            _seed(led, _sound(led, {_ledger_key(_op()): -1}))
+            dec = _gate(led)
+            self.assertFalse(dec.permitted)
+            self.assertEqual(dec.refusal.detail["ledger_condition"],
+                             wg.LEDGER_REFUSAL_VALUE_NEGATIVE)
+            self.assertIn(
+                wg.ledger_repair_instruction(wg.LEDGER_REFUSAL_VALUE_NEGATIVE),
+                dec.refusal.detail["reason"])
+
+
+class TestTheENFORCEDPathRefusesRatherThanRaising(unittest.TestCase):
+    """The two headline tests for the absent-vs-inaccessible split call the
+    decoder directly, and the decoder is right. But the reserve acquires its
+    cross-process lock BEFORE it decodes, so on an unreadable ledger FOLDER the
+    enforced path used to raise instead — a traceback reaching an operator this
+    project defines as unable to interpret one."""
+
+    def test_an_unreadable_ledger_folder_refuses_through_the_gate(self):
+        with tempfile.TemporaryDirectory() as d:
+            led = _led(d)
+            os.makedirs(os.path.dirname(led.path), exist_ok=True)
+            os.chmod(os.path.dirname(led.path), 0o000)
+            try:
+                # PRECONDITION: the folder really is unreadable to this process,
+                # so a green here cannot come from a chmod that did nothing.
+                with self.assertRaises(OSError):
+                    open(led.path + ".lock", "w").close()
+                dec = _gate(led)
+            finally:
+                os.chmod(os.path.dirname(led.path),
+                         _stat.S_IRWXU)
+            self.assertFalse(dec.permitted)
+            self.assertEqual(dec.refusal.detail[wg.REFUSAL_CONDITION_KEY],
+                             _UNDECODABLE)
+            self.assertEqual(dec.refusal.detail["ledger_condition"],
+                             wg.LEDGER_REFUSAL_INACCESSIBLE)
+            # ...and the sentence it hands the operator is the permissions one,
+            # not the fresh-approval one, because a fresh approval writes its new
+            # record into the same unreadable folder.
+            self.assertIn(
+                wg.ledger_repair_instruction(wg.LEDGER_REFUSAL_INACCESSIBLE),
+                dec.refusal.detail["reason"])
+
+    def test_the_named_repair_actually_clears_it(self):
+        # CONSTRAINTS: every blocking condition needs a repair that, performed
+        # exactly as instructed, clears it. So the repair is PERFORMED here.
+        with tempfile.TemporaryDirectory() as d:
+            led = _led(d)
+            os.makedirs(os.path.dirname(led.path), exist_ok=True)
+            os.chmod(os.path.dirname(led.path), 0o000)
+            try:
+                blocked = _gate(led)
+            finally:
+                os.chmod(os.path.dirname(led.path), _stat.S_IRWXU)
+            self.assertFalse(blocked.permitted)
+            # The instructed repair, and nothing else: the folder can be read and
+            # written again.
+            cleared = _gate(led)
+            self.assertTrue(
+                cleared.permitted,
+                "the repair the refusal names must actually clear the block")
+
+    def test_a_fresh_window_in_the_same_unreadable_folder_still_refuses(self):
+        # The reason the fresh-approval repair may NOT be offered for this
+        # condition, measured rather than argued: a different run derives a
+        # different window and therefore a different file, in the same folder.
+        with tempfile.TemporaryDirectory() as d:
+            first = _led(d)
+            os.makedirs(os.path.dirname(first.path), exist_ok=True)
+            fresh = _led(d, run_id="run-2026-08-07-0002")
+            self.assertNotEqual(fresh.path, first.path)
+            os.chmod(os.path.dirname(first.path), 0o000)
+            try:
+                dec = _gate(fresh)
+            finally:
+                os.chmod(os.path.dirname(first.path), _stat.S_IRWXU)
+            self.assertFalse(dec.permitted)
+            self.assertEqual(dec.refusal.detail[wg.REFUSAL_CONDITION_KEY],
+                             _UNDECODABLE)
+
+    def test_the_record_is_not_written_when_the_folder_cannot_be_opened(self):
+        # Fail-closed means nothing was written, not merely that nothing was
+        # permitted.
+        with tempfile.TemporaryDirectory() as d:
+            led = _led(d)
+            os.makedirs(os.path.dirname(led.path), exist_ok=True)
+            os.chmod(os.path.dirname(led.path), 0o000)
+            try:
+                _gate(led)
+            finally:
+                os.chmod(os.path.dirname(led.path), _stat.S_IRWXU)
+            self.assertEqual(sorted(os.listdir(os.path.dirname(led.path))), [])
+
+
+class TestALinkToNothingIsNotAnAbsentFile(unittest.TestCase):
+    """The one sound absence is sound because an absent file is positive evidence
+    that no reservation was ever committed. A symlink whose target is gone is not
+    that: something created the link, and what it pointed at is no longer there."""
+
+    def test_a_dangling_symlink_at_the_record_path_does_not_read_as_zero(self):
+        with tempfile.TemporaryDirectory() as d:
+            led = _led(d)
+            os.makedirs(os.path.dirname(led.path), exist_ok=True)
+            os.symlink(os.path.join(d, "gone.ledger.json"), led.path)
+            # PRECONDITION: a link exists and its target does not.
+            self.assertTrue(os.path.islink(led.path))
+            self.assertFalse(os.path.exists(led.path))
+            decode = wg.decode_ledger_file(led.path,
+                                           expected_scope=led.ledger_scope)
+            self.assertTrue(decode.decoded is False,
+                            "a link to nothing must not read as an absent file")
+            self.assertEqual(decode.refusal.condition,
+                             wg.LEDGER_REFUSAL_INACCESSIBLE)
+
+    def test_a_genuinely_absent_file_still_means_zero_consumed(self):
+        # The control that keeps the change above from becoming "everything
+        # refuses": the one sound absence is untouched.
+        with tempfile.TemporaryDirectory() as d:
+            led = _led(d)
+            decode = wg.decode_ledger_file(led.path,
+                                           expected_scope=led.ledger_scope)
+            self.assertTrue(decode.decoded)
+            self.assertEqual(decode.state.verification_status,
+                             wg.LEDGER_STATUS_ABSENT_FILE)
+            self.assertTrue(_gate(led).permitted)
+
+    def test_a_symlink_to_a_real_record_is_still_read(self):
+        # And it does not refuse a link that RESOLVES: the change distinguishes a
+        # link to nothing from a link to something.
+        with tempfile.TemporaryDirectory() as d:
+            led = _led(d)
+            real = os.path.join(d, "real.ledger.json")
+            os.makedirs(os.path.dirname(led.path), exist_ok=True)
+            with open(real, "w", encoding="utf-8") as f:
+                f.write(json.dumps(_sound(led, {_ledger_key(_op()): 2})) + "\n")
+            os.symlink(real, led.path)
+            decode = wg.decode_ledger_file(led.path,
+                                           expected_scope=led.ledger_scope)
+            self.assertTrue(decode.decoded, "a link that resolves must be read")
+            self.assertEqual(decode.state.counts[_ledger_key(_op())], 2)
 
 
 if __name__ == "__main__":

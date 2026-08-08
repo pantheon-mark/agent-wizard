@@ -84,7 +84,8 @@ from external_write.contracts import get_contract
 from external_write.operations import Result
 from external_write.write_gate import (
     DEFAULT_LEDGER_DIR, LedgerScope, PersistentInvocationLedger,
-    RESERVE_REFUSAL_LEDGER_UNDECODABLE, derive_ledger_window_id)
+    RESERVE_REFUSAL_LEDGER_UNDECODABLE, derive_ledger_window_id,
+    ledger_repair_instruction)
 
 # Schema tag for the persisted envelope.
 RUN_ENVELOPE_SCHEMA = "run_envelope-v1"
@@ -385,13 +386,22 @@ class RunEnvelope:
         DELIBERATELY NOT ROUTED THROUGH ``ledger_scope``, and that is a decision
         rather than an oversight. ``LedgerScope`` refuses to exist with a blank
         identity field, and this property is read by ``is_spendable`` — a
-        fail-closed predicate that must return a verdict, never raise. Routing it
-        through the scope would ALSO move the refusal of a record with a blank
-        ``capability_id`` or ``op_kind`` from the operation-identity binding
-        (which names WHICH field is missing, in a sentence an operator can act on)
-        up to a coarse "not spendable", shadowing a finer guard and making its
-        tests vacuous. The derivation itself is the same one function either way,
-        so there is still exactly one implementation of what a window id is."""
+        fail-closed predicate that must return a verdict, never raise. That is the
+        whole reason. Routing it through the scope would ALSO move the refusal of a
+        record with a blank ``capability_id`` or ``op_kind`` from the
+        operation-identity binding (which names WHICH field is missing, in a
+        sentence an operator can act on) up to a coarse "not spendable", losing the
+        finer, actionable refusal.
+
+        WHAT THAT WOULD *NOT* DO — corrected, because the plausible version of this
+        claim is wrong and was measured: it would not make the identity binding's
+        tests vacuous. Those tests assert their own precondition, so routing it
+        through the scope makes them go RED with the construction error rather than
+        pass while measuring nothing. They break loudly; the loss is the sentence
+        the operator gets, not the test's ability to see it.
+
+        The derivation itself is the same one function either way, so there is
+        still exactly one implementation of what a window id is."""
         return derive_ledger_window_id(
             run_id=self.run_id, capability_id=self.capability_id,
             op_kind=self.op_kind, contract_hash=self.contract_hash,
@@ -1788,18 +1798,28 @@ def run_enveloped_operation(
     # agree; that must not reach a non-technical operator as a traceback, so the
     # scope's own construction refusal is turned into the gate's kind of answer
     # here, BEFORE any budget is reserved.
+    # THE CONSTRUCTION ERROR IS NOT INTERPOLATED, deliberately. Its text names the
+    # internal identity field that was blank, and every one of the six field names
+    # is on the list of internal identifiers that may never appear in
+    # operator-facing text — so interpolating it leaked one on EVERY instance of
+    # this refusal, along with a class name and a sentence about hash digests, to a
+    # reader this project defines as non-technical. Which field it was is a
+    # developer's question, answerable from the record on disk; the operator's
+    # question is whether this run can be trusted and what to do next.
     try:
         ledger_scope = envelope.ledger_scope
-    except ValueError as exc:
+    except ValueError:
         return envelope, Result(
             status="refused",
             detail={
                 "reason": (
-                    "run refused: this run's record does not carry a complete "
-                    f"identity for the limit it spends against ({exc}). Nothing "
-                    "was applied. Fix step: this run needs to be approved again "
-                    "from the start, so its record is written with every part of "
-                    "its identity present."),
+                    "run refused: this run's approval record does not carry a "
+                    "complete description of what it is allowed to spend "
+                    "against, so the limit for this run cannot be tracked. "
+                    "Nothing was applied and nothing was changed. Fix step: this "
+                    "run needs to be approved again from the start, so its "
+                    "record is written with every part of that description "
+                    "present."),
                 "gate": "run_envelope_ledger_scope",
             })
     ledger = cap_ledger if cap_ledger is not None else PersistentInvocationLedger(
@@ -1910,24 +1930,57 @@ def run_enveloped_operation(
 
     outcome = ledger.reserve(AGGREGATE_LEDGER_KEY, n_units, granted)
     if not outcome.reserved:
+        # WHAT THIS DETAIL MAY ASSERT DEPENDS ON WHICH ARM ANSWERED, and the one
+        # field that used to be emitted from all three is the one no arm but the
+        # ceiling has. `consumed_before` is a real count only when a count was
+        # read: on the lock arm nothing is read, and on the unreadable-record arm
+        # nothing CAN be read. Emitting it there put a structured
+        # "units_consumed_before: 0" into a safety refusal about a file that may
+        # hold any amount at all -- a number an operator reads as "nothing has
+        # been spent yet". So it is added by the ceiling arm alone, below.
+        detail: Dict[str, Any] = {
+            "gate": "run_envelope_aggregate_ceiling",
+            "granted_this_approval": granted,
+            "n_units": n_units,
+        }
         if outcome.refusal == RESERVE_REFUSAL_LEDGER_UNDECODABLE:
-            # The record of what this run has already used could not be read as a
-            # trustworthy count. The ceiling was not reached — there is no count
-            # to compare it to — and answering an unreadable record with zero is
-            # how already-used budget reads as available. The fix step clears
-            # this without deleting a safety record: a fresh approval starts a new
-            # run, which derives a new window and therefore a new file.
-            detail = (outcome.ledger_refusal.reason
-                      if outcome.ledger_refusal is not None else "")
+            # THE RECORD COULD NOT BE READ, WHICH IS NOT THE SAME AS ZERO — and it
+            # is not the same as the ceiling either. The ceiling was not reached,
+            # because there is no count to compare it to; answering an unreadable
+            # record with zero is how already-used budget reads as available.
+            #
+            # WITHOUT THIS BRANCH THE RUN STILL REFUSES, so it is not what makes
+            # this fail closed. What it makes is the refusal TRUE: control would
+            # otherwise fall through to the ceiling arm and tell the operator how
+            # much of the budget is already spent and by how much this operation
+            # would exceed it — arithmetic reported from a count that was never
+            # read, with a repair that does not clear this. Which repair does
+            # depends on the condition, and `ledger_repair_instruction` owns that
+            # choice for this sentence and the write gate's alike.
+            #
+            # WHICH condition refused, as a typed value rather than a sentence.
+            # The `gate` literal above is one string shared by all three arms, so
+            # it has cardinality 1 over them and tells a caller (or a test)
+            # nothing about which answered. The specific cause travels the same
+            # way the write gate's twin already carries it, and the file is NAMED
+            # -- a repair the operator is told to perform on "that file" is not a
+            # repair they can perform.
+            ledger_condition = (outcome.ledger_refusal.condition
+                                if outcome.ledger_refusal is not None else "")
+            ledger_detail = (outcome.ledger_refusal.reason
+                             if outcome.ledger_refusal is not None else "")
+            ledger_path = (outcome.ledger_refusal.path
+                           if outcome.ledger_refusal is not None else "")
+            detail["ledger_condition"] = ledger_condition
+            detail["ledger_path"] = ledger_path
+            named = f" The file is {ledger_path}." if ledger_path else ""
             reason = (
                 "run refused: the record of how much of this run's approved "
                 f"budget ({granted} unit(s)) has already been used could not be "
-                f"read as a trustworthy count. {detail} A record that cannot be "
-                "read is not evidence that nothing has been used, so nothing was "
-                "applied and the record was left exactly as it was. Fix step: "
-                "restore that file from a backup if you have one; if you do not, "
-                "do NOT delete it — get a fresh approval and run again, which "
-                "starts a new run with its own new record.")
+                f"read as a trustworthy count. {ledger_detail}{named} A record "
+                "that cannot be read is not evidence that nothing has been used, "
+                "so nothing was applied and the record was left exactly as it "
+                f"was. {ledger_repair_instruction(ledger_condition)}")
         elif outcome.refusal == "lock_unavailable":
             reason = (
                 "run refused: the blast-radius ledger's cross-process lock is "
@@ -1941,15 +1994,9 @@ def run_enveloped_operation(
                 f"operation plans {n_units} more, bringing the total to "
                 f"{outcome.consumed_before + n_units}. Re-confirm a further tranche "
                 "with the operator before continuing.")
-        return envelope, Result(
-            status="refused",
-            detail={
-                "reason": reason,
-                "gate": "run_envelope_aggregate_ceiling",
-                "granted_this_approval": granted,
-                "units_consumed_before": outcome.consumed_before,
-                "n_units": n_units,
-            })
+            detail["units_consumed_before"] = outcome.consumed_before
+        detail["reason"] = reason
+        return envelope, Result(status="refused", detail=detail)
 
     # `capability_id` is read off `envelope`, which the disk-authoritative reload at
     # the top of this function already replaced with the on-disk object — so the

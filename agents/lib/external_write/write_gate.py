@@ -386,7 +386,23 @@ def _load_paused_op_kinds(paused_root: str) -> Optional[frozenset]:
 # it; raise a pause; report an orphaned run record. It must NEVER authorize a
 # write, clear a pause, prove acceptance, or claim an external effect occurred.
 # `ledger_state_may_authorize_write` below is that bound, expressed as a predicate
-# the reserve path actually consults rather than a sentence in a comment.
+# rather than a sentence in a comment.
+#
+# THE BOUND IS DECLARED, NOT YET ENFORCING ANYTHING, and saying so is the honest
+# statement of what exists today. The orphan status it refuses CANNOT ARISE on any
+# current path into `reserve`: the one read path always supplies the scope it was
+# constructed with, so every decode is either the sound absence or a corroborated
+# record, and both are allowed. Measured, not assumed — a mutation disabling the
+# predicate at either of its two call sites changes no outcome and no test.
+#
+# So what actually stops an orphan authorizing a write today is property 3 above:
+# a record that cannot be tied to this window is refused globally by the decoder,
+# and that refusal IS mutation-proven. The predicate is here for the reader that
+# will ask the monotone question with no envelope in hand — attribution and health
+# reporting — and it is written now, at the point of use, because a bound
+# discovered later by a caller who did not know about it is how a consumption rule
+# becomes a convention. It is NOT a fail-open in the meantime: the state it guards
+# is unreachable, so the two call sites are unreachable-safe rather than permissive.
 # ---------------------------------------------------------------------------
 
 # The six inputs, in ONE place. The derivation, the scope value, the payload's
@@ -500,6 +516,14 @@ LEDGER_SCHEMA_V1 = "invocation_ledger-v1"
 # v2 — the current record: the same counts map, plus the window's complete
 # immutable scope, so the record re-derives its own window id from its own
 # contents.
+#
+# A NOTE FOR WHOEVER CHANGES THE CONSUMPTION FIELD. The decoder refuses an
+# unknown schema tag and a seventh field inside the scope block, but it ACCEPTS an
+# unknown field at the top level of the document — so a record carrying both this
+# payload's `counts` and some later payload's replacement for it would validate
+# under this same tag, and the unknown-schema arm cannot police the boundary
+# between two shapes that share one tag. A change that REPLACES the consumption
+# field must therefore bump the tag rather than reuse this one.
 LEDGER_SCHEMA_V2 = "invocation_ledger-v2"
 
 # WHY THESE TOKENS ARE ONE-PER-CONDITION. `detail["gate"]` is a single literal
@@ -541,10 +565,63 @@ LEDGER_REFUSAL_VALUE_NEGATIVE = "ledger_counts_value_negative"
 #     there was no independent scope to corroborate it against. An ORPHAN: good
 #     enough for a monotone safety decision, never good enough to authorize a
 #     write. See `ledger_state_may_authorize_write`.
+#
+# COMPARE THESE BY EQUALITY, NEVER BY SUBSTRING. `CONDITION_LEDGER_ABSENT` below
+# is a proper PREFIX of the first one here, so an `in` test against either would
+# silently match the other. No consumer does that today and none should start:
+# these are typed tokens, and the whole reason they exist is that prose matching
+# cannot tell two outcomes apart.
 LEDGER_STATUS_ABSENT_FILE = "ledger_absent_nothing_consumed"
 LEDGER_STATUS_ENVELOPE_CORROBORATED = "ledger_scope_corroborated_by_envelope"
 LEDGER_STATUS_SELF_CONSISTENT_ENVELOPE_ABSENT = (
     "ledger_scope_self_consistent_envelope_absent")
+
+
+# ---------------------------------------------------------------------------
+# THE REPAIR, CHOSEN BY CONDITION — because ONE repair for all of them is not
+# true, and a blocking condition whose named repair does not clear it is a state
+# the operator cannot leave.
+#
+# Two conditions need their own instruction, and the reason is measurable rather
+# than stylistic:
+#
+#   * THE RECORD OR ITS FOLDER CANNOT BE OPENED. A fresh approval does NOT clear
+#     this, because a fresh approval derives a new window, and the new window's
+#     file goes in the same folder. Restoring from a backup does not clear it
+#     either. What clears it is the folder's and the file's permissions.
+#   * THE RECORD IS IN THE EARLIER FORMAT. Restoring it from a backup does NOT
+#     clear this, because a restored copy is in the same earlier format. What
+#     clears it is a fresh approval, whose new run keeps its own record in the
+#     format this version writes.
+#
+# Every other condition is a corrupted or foreign payload in a folder that works,
+# and there BOTH repairs genuinely clear it.
+#
+# ONE implementation, consulted by every operator-facing sentence built from a
+# ledger refusal — this gate's and the run path's — so the two cannot drift into
+# disagreeing about what clears a condition.
+def ledger_repair_instruction(condition: str) -> str:
+    """The repair sentence for ``condition``: the one an operator can actually
+    perform to clear THIS block. Never a blanket instruction that is true for
+    most conditions and false for the rest."""
+    if condition == LEDGER_REFUSAL_INACCESSIBLE:
+        return (
+            "Fix step: this file, or the folder it sits in, could not be opened. "
+            "Check that you can read and write that folder and that file, then "
+            "run again. Getting a fresh approval will not clear this on its own, "
+            "because the new record would be written into the same folder.")
+    if condition == LEDGER_REFUSAL_SCHEMA_LEGACY_V1:
+        return (
+            "Fix step: get a fresh approval and run again — that starts a new "
+            "run, which keeps its own new record in the format this version "
+            "writes. Restoring this file from a backup will not clear it, "
+            "because a restored copy is in the same earlier format. Leave this "
+            "file where it is: it is the record of what happened.")
+    return (
+        "Fix step: restore that file from a backup if you have one. If you do "
+        "not have a backup, do NOT delete it — get a fresh approval and run "
+        "again instead: a new approval starts a new run with its own new record, "
+        "and the unreadable one stays on disk as evidence of what happened.")
 
 
 @dataclass(frozen=True)
@@ -604,8 +681,15 @@ def ledger_state_may_authorize_write(state: LedgerState) -> bool:
     clearing a pause, for proving acceptance, or for claiming that an external
     effect occurred.
 
-    Consulted by the reserve path below, so the bound is structural rather than a
-    convention a later caller could be unaware of."""
+    CALLED BY THE RESERVE PATH BELOW, AND INERT THERE FOR NOW — stated plainly
+    because "consulted by the reserve path" reads as "enforced on the reserve
+    path" and it is not. That path always holds the scope its ledger was built
+    from, so the orphan status never arises on it and this predicate never changes
+    an outcome there. Its live consumer is the reader that asks the monotone
+    question with no envelope in hand; until that reader exists, this is a
+    DECLARED bound sitting at the point of use, not an enforcing one. What
+    enforces "an orphan may not authorize a write" today is the decoder's global
+    refusal of a record that cannot be tied to the window being checked."""
     return state.verification_status in _WRITE_AUTHORIZING_LEDGER_STATUSES
 
 
@@ -685,11 +769,20 @@ def decode_ledger_document(document: Any, *,
             "that it is the right record for this run.", path)
     try:
         record_scope = LedgerScope.from_payload_scope(document.get("scope"))
-    except ValueError as exc:
+    except ValueError:
+        # THE EXCEPTION IS NOT INTERPOLATED, and that is the point rather than an
+        # omission. Its text names the internal schema field that was missing or
+        # unusable, and every one of those field names is on the list of internal
+        # identifiers that may never reach an operator — so interpolating it here
+        # leaked one into an operator-facing sentence on EVERY instance of this
+        # condition, and from here into both callers' sentences. Which field it
+        # was is a developer's question; the operator's question is whether the
+        # record can be trusted and what to do, and both are answered without it.
         return _ledger_refuse(
             LEDGER_REFUSAL_SCOPE_MALFORMED,
-            f"the blast-radius record's run identity is not usable ({exc}).",
-            path)
+            "the blast-radius record's description of which run it belongs to "
+            "is incomplete or not in the expected shape, so it cannot show that "
+            "it is the right record for this run.", path)
 
     # SELF-VALIDATION: the record's own identity must produce the window id the
     # record files itself under. This is the check that makes the record answer
@@ -766,13 +859,21 @@ def decode_ledger_file(path: str, *,
     decoder: it decides absent / inaccessible / unparseable and hands everything
     else to `decode_ledger_document`, which owns every payload-level condition.
 
-    ABSENT IS DISTINGUISHED FROM INACCESSIBLE, with `os.stat` rather than
+    ABSENT IS DISTINGUISHED FROM INACCESSIBLE, with a stat rather than
     `os.path.exists`, and the distinction is the whole point. An absent file means
     nothing was ever consumed, which is sound. A file that exists and cannot be
     read means nothing at all — and answering it with zero is how spent budget
-    reads as headroom."""
+    reads as headroom.
+
+    THE STAT DOES NOT FOLLOW A LINK, and that is the same distinction one step
+    further out. `os.stat` follows symlinks, so a link whose target is gone raises
+    FileNotFoundError and would take the sound-absence arm — but a link to nothing
+    is not evidence that nothing was consumed: something created the link, and
+    what it pointed at is no longer there. `os.lstat` answers about the path
+    itself, so that case falls through to the read below and refuses. A link that
+    RESOLVES is unaffected: lstat succeeds and the file is read as normal."""
     try:
-        os.stat(path)
+        os.lstat(path)
     except FileNotFoundError:
         # THE ONE SOUND ABSENCE: nothing was spent, because no reservation was
         # ever committed.
@@ -1055,12 +1156,38 @@ class PersistentInvocationLedger:
         if _fcntl is None:
             # No count is read here on purpose: the refusal does not depend on
             # one, and reading through the decoder would either raise inside a
-            # refusal path or require a permissive second read. `consumed_before`
-            # is diagnostic only and neither caller of this outcome consults it on
-            # this arm.
+            # refusal path or require a permissive second read.
+            #
+            # SO THE 0 BELOW MEANS "NOT READ", NOT "NONE CONSUMED", and a caller
+            # must not present it as a count. An earlier version of this comment
+            # asserted that neither caller consults it on this arm; the run path
+            # did, unconditionally, so a safety refusal about a window really
+            # holding seven units told the operator zero had been used. Both
+            # callers now emit a consumed figure only on the arm that read one.
             return ReserveOutcome(False, 0, "lock_unavailable")
-        os.makedirs(self._dir, exist_ok=True)
-        with open(self._lock_path, "w", encoding="utf-8") as lock_file:
+        # A REFUSAL, NOT A TRACEBACK. The lock is acquired BEFORE the decode, and
+        # it has to be: the read, the limit check and the increment all happen
+        # inside one critical section, which is the whole I-1 fix. But that
+        # ordering means an unreadable or unwritable ledger FOLDER is met here
+        # first, and it used to escape as an operating-system error — reaching an
+        # operator this project defines as unable to interpret one, from the
+        # enforced path, while the decoder one step later would have refused in
+        # plain language. Same condition token the decoder uses for a record it
+        # cannot examine, so both routes to "the count is unavailable" answer with
+        # one condition and one repair.
+        try:
+            os.makedirs(self._dir, exist_ok=True)
+            lock_file = open(self._lock_path, "w", encoding="utf-8")
+        except OSError:
+            return ReserveOutcome(
+                False, 0, RESERVE_REFUSAL_LEDGER_UNDECODABLE,
+                LedgerRefusal(
+                    LEDGER_REFUSAL_INACCESSIBLE,
+                    "the folder holding the blast-radius record could not be "
+                    "opened, so how much of the limit has been used cannot be "
+                    "read and no reservation can be committed.",
+                    self._path))
+        with lock_file:
             _fcntl.flock(lock_file.fileno(), _fcntl.LOCK_EX)
             try:
                 decode = self._decode()
@@ -1072,6 +1199,12 @@ class PersistentInvocationLedger:
                     # THE CONSUMPTION BOUND at the one place a write is
                     # authorized: a record that could not be tied to this run may
                     # inform a monotone safety decision, never a reservation.
+                    # AWAITING ITS CONSUMER, and unreachable from here: `_decode`
+                    # always passes this ledger's own scope, so the status this
+                    # refuses cannot be produced on this path. Written at the point
+                    # of use so the bound is not a convention a later caller has to
+                    # rediscover — but it enforces nothing today, and the thing
+                    # that does is the decoder's global refusal above.
                     return ReserveOutcome(
                         False, 0, RESERVE_REFUSAL_LEDGER_UNDECODABLE,
                         LedgerRefusal(
@@ -1709,11 +1842,16 @@ def _enforce_live_funnel(op: Operation, risk_class: str, contract: Optional[Oper
             # trustworthy count to check against, and a record that cannot be
             # read is not evidence that nothing has been used.
             #
-            # THE FIX STEP HAS TO ACTUALLY CLEAR THIS, and it does, without
-            # telling the operator to delete a safety record: a fresh approval
-            # mints a new run, a new run derives a new window, and a new window is
-            # a new file. So the operator is never stuck behind a file they cannot
-            # repair, and the unreadable one stays on disk as evidence.
+            # THE FIX STEP HAS TO ACTUALLY CLEAR THIS, and which fix step does
+            # depends on the condition. For a corrupted or foreign payload a fresh
+            # approval clears it, because a fresh approval mints a new run, a new
+            # run derives a new window, and a new window is a new file — so the
+            # operator is never stuck behind a file they cannot repair, and the
+            # unreadable one stays on disk as evidence. That is NOT true for all of
+            # them: when the FOLDER cannot be opened the new file lands in the same
+            # folder, and when the record is in the earlier format a restored copy
+            # is in the same earlier format. `ledger_repair_instruction` owns that
+            # choice, in one place, for this sentence and the run path's.
             ledger_condition = (outcome.ledger_refusal.condition
                                 if outcome.ledger_refusal is not None else "")
             ledger_detail = (outcome.ledger_refusal.reason
@@ -1731,12 +1869,8 @@ def _enforce_live_funnel(op: Operation, risk_class: str, contract: Optional[Oper
                 f"be enforced. {ledger_detail}{named} A record that cannot be "
                 "read is not evidence that nothing has been used, so this is "
                 "refused rather than counted from zero. Nothing was changed and "
-                "the record was left exactly as it was. Fix step: restore that "
-                "file from a backup if you have one. If you do not have a "
-                "backup, do NOT delete it — get a fresh approval and run again "
-                "instead: a new approval starts a new run with its own new "
-                "record, and the unreadable one stays on disk as evidence of "
-                "what happened.",
+                "the record was left exactly as it was. "
+                f"{ledger_repair_instruction(ledger_condition)}",
                 condition=CONDITION_LEDGER_UNDECODABLE,
                 op_kind=op.op_kind, risk_class=risk_class,
                 blast_radius_cap=effective_cap,
