@@ -1680,8 +1680,15 @@ class TestI3AggregateCeilingComposesWithPerOpCap(unittest.TestCase):
 
 
 # ===========================================================================
-# THE AGGREGATE RESERVATION'S OTHER TWO ANSWERS — an unreadable record, and a
-# record whose own identity is incomplete
+# THE RUN BUDGET'S OTHER TWO ANSWERS — an unreadable record, and a record whose
+# own identity is incomplete
+#
+# (This section used to say "the aggregate reservation's". There is no reservation
+# in the run path any more: the two reserves became ONE transition, in the write
+# gate's tail, checking one counter against both named ceilings. The run's approved
+# budget is still one of those ceilings and this path is still what names it, so the
+# answers below are still reached through this path — but the site the old heading
+# named does not exist.)
 #
 # The write gate has a twin of the first of these and it was tested there. This
 # side of the same pair had no test at all, so neither branch had ever been red:
@@ -1694,9 +1701,10 @@ class TestI3AggregateCeilingComposesWithPerOpCap(unittest.TestCase):
 # ===========================================================================
 
 class TestTheRunPathAnswersAnUnreadableRecordCoherently(unittest.TestCase):
-    """The aggregate reservation has three refusal answers and they must not be
-    told apart by prose alone: the ceiling was reached, the lock is unavailable,
-    and the record could not be read. Only the FIRST has arithmetic to report."""
+    """The reservation made under this run's approved budget has three refusal
+    answers and they must not be told apart by prose alone: the ceiling was reached,
+    the lock is unavailable, and the record could not be read. Only the FIRST has
+    arithmetic to report."""
 
     OP_KIND = "_env_undecodable_probe"
     SURFACE = "fixture_surface"
@@ -1715,9 +1723,9 @@ class TestTheRunPathAnswersAnUnreadableRecordCoherently(unittest.TestCase):
                    "would bring the total to")
 
     def setUp(self):
-        # reversible_external -> not gated by the write gate, so the aggregate
-        # reservation is the ONLY thing that answers here and the sentence under
-        # test is unambiguously the run path's own.
+        # reversible_external -> not gated by the write gate, so the run's approved
+        # budget is the ONLY ceiling in force here and the sentence under test is
+        # unambiguously the one answering for that ceiling.
         contracts_mod.OPERATION_CONTRACTS[self.OP_KIND] = OperationContract(
             op_kind=self.OP_KIND, writes=("Status",), produces=(), dependency_set=(),
             verifier_set=(), introduces_persistent_binding=False,

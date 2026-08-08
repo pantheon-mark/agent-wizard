@@ -61,6 +61,9 @@ from external_write.standing_automation import (  # noqa: E402
 )
 from external_write.acceptance_ceremony import ACCEPTANCE_RECORD_SCHEMA  # noqa: E402
 from external_write.proof_hash import compute_implementation_hash  # noqa: E402
+from test_external_write_write_gate import (  # noqa: E402
+    _DeclaredDurableLedger,   # a counter store DECLARING the window survives
+)
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _ADAPTER_DIR = _REPO_ROOT / "wizard" / "agents" / "lib" / "external_write"
@@ -467,7 +470,7 @@ class TestAcceptanceStaleBlocksAutonomousLiveWrite(unittest.TestCase):
         self.assertTrue(evaluate_write_gate(
             op, target=LIVE_TARGET,
             descriptor_set=[dict(descriptor_set[0], accepted=True)],
-            cap_ledger=InvocationLedger(), capability_id=self.CANONICAL_ID,
+            cap_ledger=_DeclaredDurableLedger(), capability_id=self.CANONICAL_ID,
             bound_surface=op.surface,
             paused_root=str(self.root / ".wizard" / "paused-mechanisms")).permitted)
 

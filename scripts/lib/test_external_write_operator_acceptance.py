@@ -47,6 +47,9 @@ from external_write.proof_hash import (  # noqa: E402
 )
 from external_write.verifiers import POSTWRITE_VERIFICATION_SCHEMA  # noqa: E402
 from external_write.operations import Operation  # noqa: E402
+from test_external_write_write_gate import (  # noqa: E402
+    _DeclaredDurableLedger,   # a counter store DECLARING the window survives
+)
 from external_write.write_gate import (  # noqa: E402
     InvocationLedger,
     load_descriptor_set,
@@ -196,7 +199,7 @@ class OperatorAcceptanceE2ETest(unittest.TestCase):
         # AFTER acceptance: write_gate PERMITS the live write for the accepted capability...
         ds_after = load_descriptor_set(str(self.set_path))
         after = evaluate_write_gate(live_op, target=LIVE_TARGET, descriptor_set=ds_after,
-                                    cap_ledger=InvocationLedger(),
+                                    cap_ledger=_DeclaredDurableLedger(),
                                     capability_id="google_sheets",
                                     bound_surface=live_op.surface)
         self.assertTrue(after.permitted, after.refusal)
@@ -1703,7 +1706,7 @@ class ReconcileOnAcceptTest(unittest.TestCase):
                        field="__record__", new_value="<x>", op_kind=OP_KIND, batch_id="b1")
         decision = evaluate_write_gate(
             op, target=LIVE_TARGET, descriptor_set=descriptor_set_after,
-            cap_ledger=InvocationLedger(), capability_id=self.CAP_ID,
+            cap_ledger=_DeclaredDurableLedger(), capability_id=self.CAP_ID,
             bound_surface=op.surface, paused_root=str(self.marker_dir))
         self.assertTrue(decision.permitted, decision.refusal)
 

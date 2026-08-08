@@ -88,9 +88,14 @@ twin. That is unsound: the write-gate's LIVE_BOUNDED path (``write_gate.py``'s `
 accepted) descriptor entry — the pre-acceptance trial every capability goes through before an
 operator ever approves it. A never-accepted twin can therefore still carry real recorded run
 history of its own via that path, persisted in
-``security/invocation_ledgers/*.ledger.json`` (``write_gate.PersistentInvocationLedger``), keyed by
-``f"{op.surface}::{op.op_kind}"``. ``_ledger_run_history_for_twin`` looks for a ledger key whose
-surface component equals the twin's ``id`` or ``name``.
+``security/invocation_ledgers/*.ledger.json`` (``write_gate.PersistentInvocationLedger``).
+``_ledger_run_history_for_twin`` looks for a ledger key whose surface component equals the twin's
+``id`` or ``name`` — a key of the form ``f"{op.surface}::{op.op_kind}"``, which is the EARLIER
+record format. THAT KEY IS DELETED: a current record holds one ``reserved_units`` count named by
+the window's own declared scope, carries no per-operation key, and is SKIPPED by that check rather
+than read as damaged. So the attribution below answers about earlier-format records — which is
+every record already on an operator's disk, and everything a project that has not upgraded still
+writes — and attribution from a current record's declared scope is separate, unbuilt work.
 
 DISCLOSED BOUND, not silent: that surface component does NOT establish which descriptor entry
 authorized the write. The write-gate lookups (``_covering_entry``, ``_declared_entry``,
@@ -298,6 +303,16 @@ ACCEPTANCE_LOG_REL = "security/capability_acceptance_log.jsonl"
 # run history via the write-gate's LIVE_BOUNDED pre-acceptance trial path, persisted here by
 # `write_gate.PersistentInvocationLedger`.
 LEDGER_DIR_REL = "security/invocation_ledgers"
+
+# The CURRENT ledger record's declared schema tag -- duplicated by value from
+# write_gate.LEDGER_SCHEMA_V2, pinned equal by
+# TestPathConstantsAntiDrift.test_ledger_schema_current_matches_write_gate_ledger_schema_v2, the
+# same discipline as every constant above it. Used ONLY by `_ledger_run_history_for_twin`, to
+# recognise the shape it cannot attribute by key. It is the record's DECLARED value: which shape a
+# record is must never be inferred from which fields happen to be present in it, and the strict
+# decoder joins on this same declaration. If the owner bumps the tag without this copy following,
+# the anti-drift test above fails rather than every current record silently reading as damaged.
+LEDGER_SCHEMA_CURRENT = "invocation_ledger-v2"
 
 # Bounded so a hung/broken capability import can never hang this checker.
 IMPORT_TIMEOUT_SECONDS = 20
@@ -533,9 +548,14 @@ def _ledger_run_history_for_twin(project_root: Path, capability_id: str,
     """(Fix 2, A4 post-merge review) Returns ``(has_run, read_error)``: ``has_run`` is True iff
     ANY persisted blast-radius invocation ledger
     (``security/invocation_ledgers/*.ledger.json`` — ``write_gate.PersistentInvocationLedger``'s
-    own write target) carries a counts key whose surface component
-    (``write_gate._ledger_key``'s ``f"{op.surface}::{op.op_kind}"``) equals ``capability_id`` or
-    ``declared_name``. Used ONLY to classify a descriptor-only identity TWIN (see
+    own write target) in the EARLIER RECORD FORMAT carries a ``counts`` key whose surface
+    component (``f"{op.surface}::{op.op_kind}"``) equals ``capability_id`` or
+    ``declared_name``. That per-operation key, and the helper that built it, are DELETED: a
+    current record holds one ``reserved_units`` count named by the window's own declared scope
+    and carries no key to match against anything, so a record declaring the current schema is
+    skipped by the loop below and attribution from its declared scope is a separate piece of
+    work. This function therefore answers about the earlier format only, and answers
+    ``(False, False)`` — not "damaged" — for the current one. Used ONLY to classify a descriptor-only identity TWIN (see
     ``_find_identity_twin``) as carrying real history (``identity_conflict``) rather than being
     safely tombstone-eligible (``pending``) -- see the module docstring's "Ledger-attributed run
     history" section for why a never-accepted twin can still have real run history via the
@@ -594,7 +614,15 @@ def _ledger_run_history_for_twin(project_root: Path, capability_id: str,
         # -- which is the correct join and is available in this shape -- is the
         # separate task that rewrites this function; wiring it in here would be a
         # second implementation of it.
-        if "reserved_units" in data and isinstance(data.get("scope"), dict):
+        #
+        # WHICH SHAPE THIS IS, JOINED ON THE VALUE THE RECORD DECLARES. This
+        # tested two field presences (`reserved_units` present and `scope` a
+        # dict), which is identity inferred from incidental structure: it read a
+        # record declaring some other schema as current whenever those two fields
+        # happened to be there, and read a record declaring the current schema as
+        # DAMAGED whenever one of them was not. The record states its own schema
+        # and the strict decoder joins on that same statement.
+        if data.get("schema") == LEDGER_SCHEMA_CURRENT:
             continue
         counts = data.get("counts")
         if not isinstance(counts, dict):
@@ -935,9 +963,10 @@ def check_capabilities(project_root: Any) -> List[Dict[str, Any]]:
     # docstring for why this is a DIFFERENT check from the normalized-twin classification below.
     same_id_conflict_ids = _same_id_unaccepted_conflict_ids(descriptor_entries)
     # (Fix 2, A4 post-merge review) capability_id -> declared `name`, for the ledger-attributed
-    # run-history check below (`_ledger_run_history_for_twin`). The ledger is keyed on
-    # `op.surface`, which the write-gate's descriptor join does NOT consult, so this check is a
-    # heuristic over both fields rather than an attribution -- see that function's docstring.
+    # run-history check below (`_ledger_run_history_for_twin`). An EARLIER-FORMAT ledger record
+    # keyed its counts on `op.surface`, which the write-gate's descriptor join does NOT consult,
+    # so that check is a heuristic over both fields rather than an attribution. A CURRENT record
+    # has no such key at all and is skipped there -- see that function's docstring.
     descriptor_name_by_id: Dict[str, Any] = {
         entry.get("id"): entry.get("name")
         for entry in descriptor_entries

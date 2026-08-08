@@ -142,6 +142,13 @@ TRIAL_DECLARATION_APPROVAL_KEY = "declared_trial_target_approval"
 # even attempt a live write — it can never reach live by omission.
 LIVE_TARGET = "live"
 
+# The preview target. Defined HERE, in the module that owns the target vocabulary and for the
+# same reason TRIAL_TARGET is, and imported by the modules that ask "is this a preview?" — the
+# gate skips the blast-radius reservation for one, `write_authorization` skips the pure plan()
+# hoist for one, and the adapter returns before any write for one. Three comparisons that must
+# agree, so they compare against one name rather than three spellings of a string.
+DRY_RUN_TARGET = "dry_run"
+
 # copy_run_proof's copy-surface convention (copy_run_proof._synthetic_op). An Operation on this
 # surface is inherently a copy target. Reusing it is why this module introduces no parallel mechanism.
 COPY_SURFACE = "copy_surface"
@@ -531,12 +538,14 @@ LEDGER_SCHEMA_V1 = "invocation_ledger-v1"
 # rather than deleted. That note was written for a change to a SHIPPED payload:
 # the decoder accepts an unknown top-level field, so two shapes sharing one tag
 # could both validate and the unknown-schema arm could not police the boundary.
-# Measured before relying on it: `invocation_ledger-v2` appears in no released
-# bundle and in no operator record anywhere — the only occurrences are this
-# module and the build's own notes — so no file in the wild is in the map-shaped
-# v2 form and there is no boundary to police. Its consumption field is
-# `reserved_units` and it never had another one in a shipped artifact. A change
-# after this one ships DOES have to bump the tag.
+# Measured before relying on it, with the population stated because a count whose
+# population is not named is not a measurement: over ALL 17 released copies of
+# this module and ALL 15 ledger records on the operator estate this was checked
+# against, `invocation_ledger-v2` appears in ZERO — while `invocation_ledger-v1`
+# appears in 13 of those 17 and in all 15 records. So no file in the wild is in
+# the map-shaped v2 form and there is no boundary to police. Its consumption
+# field is `reserved_units` and it never had another one in a shipped artifact. A
+# change after this one ships DOES have to bump the tag.
 LEDGER_SCHEMA_V2 = "invocation_ledger-v2"
 
 # WHICH IMPLEMENTATION OF THE WINDOW A LEDGER IS, AS A DECLARED VALUE — never
@@ -1008,7 +1017,11 @@ def _first_exceeded(consumed: int, units: int,
     """The ceiling that refuses this reservation, or None if every one of them
     admits it. SILENCE REFUSES: an empty ceiling tuple is not "no limit" — a
     caller with nothing to enforce must not reach a reserve at all, so this
-    treats the empty case as a limit of zero and refuses any positive request.
+    treats the empty case as a limit of zero and refuses, without looking at the
+    request. (It refuses a request of zero units too. The sentence here said "any
+    positive request", which read as though a zero-unit request came through the
+    empty tuple; measured, it does not, and the stricter behaviour is the one this
+    paragraph's own reason asks for.)
 
     WHICH one is named when several are exceeded is decided by the SMALLEST
     limit, not by the order the caller happened to pass them — the same
@@ -2369,6 +2382,21 @@ def evaluate_write_gate(op: Operation, *, target: Optional[str] = None,
     if not decision.permitted:
         return decision
 
+    # A PREVIEW SPENDS NOTHING, and this is the one place that has to say so now
+    # that there is one counter. A dry run is a preview of whether the real write
+    # WOULD be permitted: the gate and the receipt check run in full, and the
+    # adapter then returns before anything reaches the outside system. Nothing is
+    # changed, so nothing is counted — otherwise previewing an operation can
+    # refuse the operation being previewed, which is what happened when the two
+    # reservations first became one.
+    #
+    # IT KEYS ON THE EFFECTIVE TARGET, so an operation on the copy-surface
+    # convention resolves to `copy` however it was asked for and is NOT treated as
+    # a preview here: a copy still consumes, exactly as it did when the run path
+    # held the reservation. This narrows what is counted; it widens nothing.
+    if resolve_effective_target(op, target) == DRY_RUN_TARGET:
+        return decision
+
     ceilings: List[ReserveCeiling] = []
     if run_ceiling is not None:
         ceilings.append(ReserveCeiling(CEILING_RUN_APPROVAL, run_ceiling))
@@ -2385,6 +2413,21 @@ def evaluate_write_gate(op: Operation, *, target: Optional[str] = None,
         # rather than made against an absent limit, because reserving against no
         # ceiling would write a count nothing ever checks.
         return decision
+
+    # NO COUNTER STORE AT ALL IS ITS OWN FINDING, and it is answered FIRST. "There
+    # is no record" and "the record will not survive this program" are different
+    # things, with different sentences and different repairs: telling a caller that
+    # supplied nothing that its record "is being kept only for as long as this one
+    # run" describes a record that does not exist, and hands it a repair — stop
+    # supplying your own — addressed to something it never did.
+    if cap_ledger is None:
+        return _refuse(
+            "live gated op refused: no invocation ledger supplied, so the "
+            f"blast-radius limit ({min(c.limit for c in ceilings)}) cannot be "
+            "enforced. Refusing rather than running an untracked gated action.",
+            condition=CONDITION_LEDGER_ABSENT,
+            op_kind=op.op_kind,
+            blast_radius_cap=min(c.limit for c in ceilings))
 
     # THE COUNTER STORE MUST OUTLIVE THE INVOCATION ON A LIVE WRITE, and this is
     # the check for it. `run_enveloped_operation` accepts a caller-supplied
@@ -2408,18 +2451,34 @@ def evaluate_write_gate(op: Operation, *, target: Optional[str] = None,
     # identity inferred from a position in an inheritance chain; each
     # implementation states its own `WINDOW_DURABILITY`, and a store that declares
     # nothing is not disk-authoritative by omission.
-    # ★ SCOPE, STATED RATHER THAN IMPLIED: it applies to a live target that is
-    # running UNDER A RUN's approved budget — which is the population where the
-    # count must survive more than one invocation by design, because a run is
-    # chunked, resumed and restarted, and where an OUTER caller supplies the
-    # counter store. A direct call on a live target with no run bounding it is NOT
-    # refused here; that population is test-only in this codebase today (measured:
-    # the only production caller that reaches a live target through this gate is
-    # the sanctioned enveloped run path, which supplies the budget), and closing it
-    # would require every gate test that stands a process-local counter in for a
-    # real one to build a disk-authoritative window first. Named as a residual
-    # rather than left to look closed.
-    if run_ceiling is not None and resolve_effective_target(op, target) == LIVE_TARGET:
+    #
+    # ★ SCOPE, STATED RATHER THAN IMPLIED: EVERY live write this gate reserves
+    # against, whether or not a run's approved budget is one of the limits. It
+    # briefly required a run budget to be present, on the reasoning that a durable
+    # counter is needed where the count must survive more than one invocation by
+    # design because a run is chunked, resumed and restarted. THAT REASON DOES NOT
+    # HOLD: a live write bounded only by a per-operation cap needs a durable
+    # counter identically — with a process-local store that cap restarts on every
+    # invocation, and a limit that restarts is not a limit. The narrower form was
+    # also defended as unreachable by any production caller today, and that
+    # argument has been falsified three times in this family: freshly built
+    # projects turned out to share a read gap they were assumed to be outside of;
+    # a provisioner hook was absent in every deployment with its consuming branch
+    # never once executed; and an operator's adapter filename diverged from the
+    # convention every consumer of it assumed. "No production caller today" is not
+    # a durable safety argument, so the state is refused rather than reasoned
+    # about.
+    #
+    # WHAT IT STILL DOES NOT REACH, said plainly so this does not read as closed:
+    # a LIVE_BOUNDED test target is a REAL write to a bounded subset of the live
+    # resource and its effective target is not LIVE_TARGET, so this check does not
+    # fire for one. That is deliberate for the trial target — the per-invocation
+    # window there is argued and disclosed where the trial path builds it — and
+    # this gate cannot tell a journaled trial from a direct call naming the same
+    # target, because the execution intent is not a parameter here. Carried as a
+    # residual with a named owner rather than closed by a check that would break
+    # the trial path it cannot distinguish.
+    if resolve_effective_target(op, target) == LIVE_TARGET:
         durability = getattr(cap_ledger, "WINDOW_DURABILITY", None)
         if durability != WINDOW_DURABILITY_DISK_AUTHORITATIVE:
             return _refuse(
@@ -2433,15 +2492,6 @@ def evaluate_write_gate(op: Operation, *, target: Optional[str] = None,
                 "the count for it, rather than supplying its own.",
                 condition=CONDITION_LEDGER_NOT_DISK_AUTHORITATIVE,
                 op_kind=op.op_kind)
-
-    if cap_ledger is None:
-        return _refuse(
-            "live gated op refused: no invocation ledger supplied, so the "
-            f"blast-radius limit ({min(c.limit for c in ceilings)}) cannot be "
-            "enforced. Refusing rather than running an untracked gated action.",
-            condition=CONDITION_LEDGER_ABSENT,
-            op_kind=op.op_kind,
-            blast_radius_cap=min(c.limit for c in ceilings))
 
     # I-1: the ceiling CHECKS and the consume are ONE atomic reserve — never a
     # lockless read followed by a separate record. Two concurrent runners can no
@@ -2477,22 +2527,37 @@ def evaluate_write_gate(op: Operation, *, target: Optional[str] = None,
         })
 
 
-def ceiling_repair_instruction(ceiling_name: str) -> str:
+def ceiling_repair_instruction(ceiling_name: Optional[str]) -> str:
     """What actually clears a ceiling refusal, chosen by WHICH ceiling refused —
     because the two do not clear the same way and a blocking condition whose named
     repair does not clear it is a state the operator cannot leave.
 
     ONE implementation, so the two ceilings cannot drift into disagreeing about
     their own repairs, and so a third ceiling added later has to make a decision
-    here rather than inherit a sentence written about someone else's limit."""
+    here rather than inherit a sentence written about someone else's limit. THAT
+    LAST PART IS NOW TRUE: the two declared names are matched EXPLICITLY and the
+    fall-through says only what is true of any limit, so an unrecognised name — or
+    a counter store that refused on a ceiling without saying which — no longer
+    silently receives the per-operation limit's sentence."""
     if ceiling_name == CEILING_RUN_APPROVAL:
         return ("Re-confirm a further batch with the person who approved this "
                 "before continuing: this run has used everything it was approved "
                 "for, and a fresh approval is what grants more.")
-    return ("This capability has used its whole allowance for this run. A fresh "
-            "approval starts a new run with its own allowance; raising the "
-            "allowance itself is a change to what this capability is permitted "
-            "to do, which has to be approved separately.")
+    if ceiling_name == CEILING_OPERATION:
+        return ("This capability has used its whole allowance for this run. A "
+                "fresh approval starts a new run with its own allowance; raising "
+                "the allowance itself is a change to what this capability is "
+                "permitted to do, which has to be approved separately.")
+    # NEITHER DECLARED NAME. Say what clears any limit here and nothing that is
+    # specific to one of them: a fresh approval starts a new run with a new
+    # allowance either way, and raising an allowance is a separate approval either
+    # way. Naming the wrong limit sends the operator to a repair that does not
+    # clear the one that stopped them.
+    return ("Re-confirm with the person who approved this before continuing: a "
+            "fresh approval starts a new run, with a new allowance. If it is this "
+            "capability's own allowance that has run out, raising that allowance "
+            "is a change to what this capability is permitted to do, which has to "
+            "be approved separately.")
 
 
 def _reserve_refusal(op: Operation, outcome: ReserveOutcome,
@@ -2558,21 +2623,51 @@ def _reserve_refusal(op: Operation, outcome: ReserveOutcome,
     # it has cardinality 1 over the whole population and cannot tell the run's
     # budget from the capability's own limit. `ceiling_exceeded` can, and the
     # repair differs between them.
-    name = outcome.ceiling_exceeded or CEILING_OPERATION
-    limit = next((c.limit for c in ceilings if c.name == name), 0)
     consumed = outcome.consumed_before
-    detail["ceiling_exceeded"] = name
-    detail["ceiling_limit"] = limit
     detail["units_consumed_before"] = consumed
-    subject = ("the amount approved for this run"
-               if name == CEILING_RUN_APPROVAL
-               else "this capability's allowance for this run")
-    return _refuse(
-        f"refused: this operation would exceed {subject} ({limit} item(s)). The "
-        "allowance is counted in items changed, not in the number of times the "
-        f"capability runs: {consumed} item(s) have already been reserved against "
-        f"it, this operation plans {n_units} more, which would bring the total to "
-        f"{consumed + n_units}. Nothing was changed. "
-        f"{ceiling_repair_instruction(name)}",
-        condition=CONDITION_BLAST_RADIUS_CAP_REACHED,
-        op_kind=op.op_kind, blast_radius_cap=limit, **detail)
+    name = outcome.ceiling_exceeded
+    limit = next((c.limit for c in ceilings if c.name == name), None)
+    if name is None or limit is None:
+        # AN UNNAMED CEILING NAMES NOTHING, rather than defaulting to one of them.
+        # Both implementations of `reserve` in this module always name the ceiling
+        # they refused on, so this arm is not reachable through either — but
+        # `ReserveOutcome` deliberately keeps a three-argument construction
+        # working and the counter store is now joined on a DECLARED property
+        # rather than a type, so a third implementation is an invited shape. The
+        # arms this replaces defaulted the name to the per-operation limit and the
+        # limit to ZERO, which handed an operator "would exceed this capability's
+        # allowance for this run (0 item(s))" against a real allowance of 25, and
+        # selected the wrong one of the two repair sentences. A number an operator
+        # cannot act on is worse than an absent one, so neither the name nor the
+        # limit is invented here, and the two fields that would carry an invented
+        # one are OMITTED rather than filled: the limits in force are already
+        # carried in `detail["ceilings"]`.
+        reason = (
+            "refused: this operation would exceed a limit on how much this "
+            "capability may change in this run. Which limit was not reported by "
+            "the record that keeps the count, so it is not named here rather "
+            f"than named wrongly: {consumed} item(s) have already been reserved "
+            f"in this run and this operation plans {n_units} more. Nothing was "
+            f"changed. {ceiling_repair_instruction(name)}")
+    else:
+        detail["ceiling_exceeded"] = name
+        detail["ceiling_limit"] = limit
+        detail["blast_radius_cap"] = limit
+        subject = ("the amount approved for this run"
+                   if name == CEILING_RUN_APPROVAL
+                   else "this capability's allowance for this run")
+        reason = (
+            f"refused: this operation would exceed {subject} ({limit} item(s)). "
+            "The allowance is counted in the items this run has set out to "
+            "change, not in the number of times the capability runs: "
+            f"{consumed} item(s) have already been reserved against it, this "
+            f"operation plans {n_units} more, which would bring the total to "
+            f"{consumed + n_units}. Nothing was changed. "
+            f"{ceiling_repair_instruction(name)}")
+    # ONE `_refuse` SITE FOR THIS TOKEN. A condition token emitted from two sites
+    # has cardinality 2 over the refusal population and discriminates no better
+    # than the shared gate literal does, which is a property this module pins with
+    # a test — so the two arms above build the sentence and the arm's own fields,
+    # and the refusal itself is constructed once.
+    return _refuse(reason, condition=CONDITION_BLAST_RADIUS_CAP_REACHED,
+                   op_kind=op.op_kind, **detail)

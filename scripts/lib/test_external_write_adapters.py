@@ -21,6 +21,9 @@ sys.path.insert(0, str(_AGENTS_LIB))
 
 from external_write.operations import Operation, Result, EffectUnit  # noqa: E402
 from external_write.adapters import run_operation          # noqa: E402
+from test_external_write_write_gate import (  # noqa: E402
+    _DeclaredDurableLedger,   # a counter store DECLARING the window survives
+)
 from external_write import contracts as contracts_mod       # noqa: E402
 from external_write.contracts import OperationContract       # noqa: E402
 from external_write.adapter_registry import (                # noqa: E402
@@ -844,9 +847,6 @@ class TestUnitAwareBlastRadiusWindow(unittest.TestCase):
             "accepted": True,
         }
 
-    def _ledger_key(self):
-        return f"{self.SURFACE}::{self.OP_KIND}"
-
     def test_aggregate_window_bounded_by_units_not_invocations(self):
         # cap=25; three ops of 10 units each. Bounded by UNITS: the first two
         # (10, then 20 units consumed) are permitted; the third would reach
@@ -858,8 +858,7 @@ class TestUnitAwareBlastRadiusWindow(unittest.TestCase):
         adapter = _UnitPlanAdapter(10)
         register_adapter(self.OP_KIND, adapter)
         ds = [self._accepted_entry()]
-        led = InvocationLedger()
-        key = self._ledger_key()
+        led = _DeclaredDurableLedger()
 
         op1 = self._op("b1")
         r1 = run_operation(op1, _receipt(op1), _AcceptingClient(),
@@ -895,12 +894,11 @@ class TestUnitAwareBlastRadiusWindow(unittest.TestCase):
     def test_contrast_one_slot_per_invocation_window_would_have_passed_all_three(self):
         # Direct contrast proof (per the task brief): replay the exact same
         # 3-invocation sequence against the LEGACY one-slot-per-invocation
-        # counting convention (InvocationLedger.record(key) with no explicit
+        # counting convention (InvocationLedger.record() with no explicit
         # n -- the pre-NF3 default) and show it would sit at 3/25, nowhere
         # near refusal -- i.e. the bound genuinely is unit-based now, not
         # merely coincidentally stricter.
         legacy_ledger = InvocationLedger()
-        key = self._ledger_key()
         for _ in range(3):
             legacy_ledger.record()  # legacy call site: n defaults to 1
         self.assertEqual(legacy_ledger.reserved_units, 3)
@@ -913,8 +911,14 @@ class TestUnitAwareBlastRadiusWindow(unittest.TestCase):
 
 
 class TestTheLedgerKeyBindingReachesTheAdapterPath(unittest.TestCase):
-    """The ledger-key check refuses BEFORE any unit is applied and before the write
+    """The surface-binding check refuses BEFORE any unit is applied and before the write
     client is even resolved -- through the ordinary executor, not only at the gate.
+
+    THE CLASS NAME IS HISTORICAL. The check arrived to protect the blast-radius
+    ledger's per-operation KEY, which is deleted -- one window, one counter. What it
+    holds now is that an operation may only name the outside system its capability
+    declares, because the grant and the limit were made for that system. The name is
+    kept so these tests stay attached to the finding that produced them.
 
     Reuses TestUnitAwareBlastRadiusWindow's fixture shape (a GATED op_kind with an
     ACCEPTED covering entry) so the operation genuinely reaches the live-enforcement
@@ -977,7 +981,7 @@ class TestTheLedgerKeyBindingReachesTheAdapterPath(unittest.TestCase):
         # Without this the two refusals above could be produced by any broken fixture.
         adapter = _UnitPlanAdapter(3)
         register_adapter(self.OP_KIND, adapter)
-        led = InvocationLedger()
+        led = _DeclaredDurableLedger()
         op = self._op()
         result = run_operation(op, _receipt(op), _AcceptingClient(),
                                target=LIVE_TARGET, descriptor_set=[self._entry()],

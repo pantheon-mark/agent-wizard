@@ -252,10 +252,14 @@ class _Base(unittest.TestCase):
     def authorize_trial(self, op, *, descriptor_set=_UNSET, cap_ledger=_UNSET,
                         receipt=_UNSET, capsules=_UNSET, target="native_undo",
                         paused_root=None, capability_id=CAPABILITY_ID,
-                        bound_surface=_UNSET):
+                        bound_surface=_UNSET, run_ceiling=None):
         # `_UNSET` (not None) marks "use the working default", so a test can pass
         # an explicit None to exercise an ABSENT ledger / receipt — the fail-safe
         # branch a None-means-default helper would have quietly filled in.
+        #
+        # `run_ceiling` defaults to None because a trial runs under NO envelope:
+        # nothing has granted this invocation a run budget, which is the trial
+        # path's real shape. A test naming one is exercising the other ceiling.
         return wa.authorize_operation(
             op, _receipt(op) if receipt is _UNSET else receipt,
             intent=wa.EXECUTION_INTENT_TRIAL, target=target,
@@ -264,7 +268,8 @@ class _Base(unittest.TestCase):
             recovery_capsules=(self.capsules(op) if capsules is _UNSET
                                else capsules),
             paused_root=paused_root, capability_id=capability_id,
-            bound_surface=(op.surface if bound_surface is _UNSET else bound_surface))
+            bound_surface=(op.surface if bound_surface is _UNSET else bound_surface),
+            run_ceiling=run_ceiling)
 
     def assertRefused(self, authorization, *, contains=None):
         self.assertFalse(authorization.authorized,
@@ -1096,16 +1101,36 @@ class TrialTraversesTheSharedLiveFunnelTests(_Base):
 
     def test_a_trial_is_still_refused_over_the_cap(self):
         self.register(blast_radius_cap=1)
-        self.assertRefused(
+        refusal = self.assertRefused(
             self.authorize_trial(self.op(n=2),
-                                 descriptor_set=[_entry(blast_radius_cap=1)]),
-            # RETARGETED: this pinned a prose fragment of the refusal sentence.
-            # The two copies of that sentence (this gate's and the enveloped run
-            # path's) became one, and the surviving one names the ceiling that
-            # refused rather than repeating the words "blast-radius cap". The
-            # clause pinned here is the one that only the ceiling arm carries.
-            contains="would exceed this capability's allowance for this run "
-                     "(1 item(s))")
+                                 descriptor_set=[_entry(blast_radius_cap=1)]))
+        # RETARGETED TWICE, and the second time onto the typed field. It first
+        # pinned the prose "blast-radius cap of 1 reached"; when the two copies of
+        # that sentence became one, it was re-pinned onto a longer prose fragment
+        # of the surviving sentence — still a substring match on a sentence, which
+        # is the vacuous-pass class, while a typed discriminator was available.
+        # These three fields are it: the condition, WHICH ceiling refused, and its
+        # limit. `ceiling_exceeded` has two values over the cap arms and is absent
+        # from every other refusal condition, so the pin cannot be satisfied by the
+        # sibling outcomes this call could have produced.
+        self.assertEqual(refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_BLAST_RADIUS_CAP_REACHED)
+        self.assertEqual(refusal.detail["ceiling_exceeded"],
+                         write_gate.CEILING_OPERATION)
+        self.assertEqual(refusal.detail["ceiling_limit"], 1)
+        self.assertEqual(refusal.detail["units_consumed_before"], 0)
+        # The impostor for the pin above, differing in exactly one respect: the
+        # run's budget is the binding ceiling instead of the capability's own
+        # limit. The same three fields answer differently, so a pin that could not
+        # tell the two apart would be satisfied by both.
+        other = self.assertRefused(
+            self.authorize_trial(self.op(n=2),
+                                 descriptor_set=[_entry(blast_radius_cap=25)],
+                                 run_ceiling=1))
+        self.assertEqual(other.detail["ceiling_exceeded"],
+                         write_gate.CEILING_RUN_APPROVAL)
+        self.assertNotEqual(other.detail["ceiling_exceeded"],
+                            refusal.detail["ceiling_exceeded"])
 
     def test_a_trial_is_still_bound_by_the_non_graduating_recovery_floor(self):
         self.register(risk_class="standing_automation")

@@ -62,6 +62,33 @@ class _AcceptingClient:
         return getattr(self, "_store", {}).get((object_id, field))
 
 
+class _DeclaredDurableLedger(InvocationLedger):
+    """A counter store that DECLARES the window survives the invocation.
+
+    Why this exists, stated so it is not mistaken for a fix to the class it
+    subclasses. A live write through the gate now requires its counter store to
+    declare `WINDOW_DURABILITY == disk_authoritative`: a process-local counter on
+    a live target restarts the limit on every invocation, and a limit that
+    restarts is not a limit. The disk-backed window is what production supplies —
+    the sanctioned run path constructs one, and a fresh build never passes a store
+    at all.
+
+    Every test using this one is about something else (a paused marker, a
+    descriptor join, an injected clock, the cap arithmetic itself) and stood a
+    plain in-memory counter in for the real window. They keep standing something
+    in; it now declares what the gate requires, so the assertion each test makes
+    is unchanged and the declaration is visible at the call site rather than
+    implied. Nothing here is durable: the DECLARATION is what the gate joins on,
+    and a test that is about durability builds a real disk-backed window instead
+    (see the one-reserve-transition module) or supplies a store that declares
+    nothing.
+
+    Imported by the sibling test modules that need it rather than re-spelled in
+    each one."""
+
+    WINDOW_DURABILITY = write_gate.WINDOW_DURABILITY_DISK_AUTHORITATIVE
+
+
 def _receipt(op):
     import hashlib
     from datetime import timedelta
@@ -330,7 +357,7 @@ class TestDeleteRecordGating(unittest.TestCase):
         ds = [_accepted_entry(risk_class="irreversible_external")]
         result = run_operation(op, _receipt(op), _AcceptingClient(),
                                target=LIVE_TARGET, descriptor_set=ds,
-                               cap_ledger=InvocationLedger(), capability_id=CAPABILITY_ID,
+                               cap_ledger=_DeclaredDurableLedger(), capability_id=CAPABILITY_ID,
                           bound_surface=BOUND_SURFACE)
         self.assertEqual(result.status, "written")
 
@@ -368,7 +395,7 @@ class TestDeleteRecordGating(unittest.TestCase):
 class TestBlastRadiusCap(unittest.TestCase):
     def test_cap_boundary_nth_allowed_n_plus_1_refused(self):
         ds = [_accepted_entry(risk_class="irreversible_external")]  # cap from contract = 5
-        led = InvocationLedger()
+        led = _DeclaredDurableLedger()
         cap = get_contract("delete_record").blast_radius_cap
         self.assertEqual(cap, 5)
         for i in range(cap):
@@ -388,7 +415,7 @@ class TestBlastRadiusCap(unittest.TestCase):
 
     def test_descriptor_cap_overrides_contract_cap_downward(self):
         ds = [_accepted_entry(risk_class="irreversible_external", blast_radius_cap=2)]
-        led = InvocationLedger()
+        led = _DeclaredDurableLedger()
         for i in range(2):
             op = _op("delete_record", object_id=f"obj:{i}", batch_id=f"b{i}")
             r = run_operation(op, _receipt(op), _AcceptingClient(),
@@ -571,7 +598,7 @@ class TestF29StandingAutomation(unittest.TestCase):
                               recovery_profile_ref="recovery_profiles/backup_v1")]
         r = run_operation(op, _receipt(op), _AcceptingClient(),
                           target=LIVE_TARGET, descriptor_set=ds,
-                          cap_ledger=InvocationLedger(), capability_id=CAPABILITY_ID,
+                          cap_ledger=_DeclaredDurableLedger(), capability_id=CAPABILITY_ID,
                           bound_surface=BOUND_SURFACE)
         self.assertEqual(r.status, "written")
 
@@ -587,7 +614,7 @@ class TestF22SystemClock(unittest.TestCase):
         ds = [_accepted_entry(risk_class="irreversible_external")]
         r = run_operation(op, _receipt(op), _AcceptingClient(),
                           target=LIVE_TARGET, descriptor_set=ds,
-                          cap_ledger=InvocationLedger(), clock=lambda: fixed, capability_id=CAPABILITY_ID,
+                          cap_ledger=_DeclaredDurableLedger(), clock=lambda: fixed, capability_id=CAPABILITY_ID,
                           bound_surface=BOUND_SURFACE)
         self.assertEqual(r.status, "written")
         ack = r.detail["irreversibility_acknowledgement"]
@@ -1030,7 +1057,7 @@ class TestR5MandatoryCapAllGatedClasses(unittest.TestCase):
         ds = [_accepted_entry(risk_class="sensitive_data", blast_radius_cap=3)]
         r = run_operation(op, _receipt(op), _AcceptingClient(),
                           target=LIVE_TARGET, descriptor_set=ds,
-                          cap_ledger=InvocationLedger(), capability_id=CAPABILITY_ID,
+                          cap_ledger=_DeclaredDurableLedger(), capability_id=CAPABILITY_ID,
                           bound_surface=BOUND_SURFACE)
         self.assertEqual(r.status, "written")
 
@@ -1053,7 +1080,7 @@ class TestR5MandatoryCapAllGatedClasses(unittest.TestCase):
                               recovery_profile_ref="recovery_profiles/backup_v1")]
         r = run_operation(op, _receipt(op), _AcceptingClient(),
                           target=LIVE_TARGET, descriptor_set=ds,
-                          cap_ledger=InvocationLedger(), capability_id=CAPABILITY_ID,
+                          cap_ledger=_DeclaredDurableLedger(), capability_id=CAPABILITY_ID,
                           bound_surface=BOUND_SURFACE)
         self.assertEqual(r.status, "written")
 
@@ -1065,7 +1092,7 @@ class TestR5MandatoryCapAllGatedClasses(unittest.TestCase):
 class TestSingleObjectCapSlotInvariant(unittest.TestCase):
     def test_one_operation_consumes_exactly_one_slot(self):
         ds = [_accepted_entry(risk_class="irreversible_external", blast_radius_cap=5)]
-        led = InvocationLedger()
+        led = _DeclaredDurableLedger()
         op = _op("delete_record", object_id="obj:solo")
         r = run_operation(op, _receipt(op), _AcceptingClient(),
                           target=LIVE_TARGET, descriptor_set=ds, cap_ledger=led, capability_id=CAPABILITY_ID,
@@ -1153,7 +1180,7 @@ class TestPausedOpKindDenyBranch(unittest.TestCase):
         ds = [_accepted_entry(risk_class="irreversible_external")]
         d = evaluate_write_gate(_op("delete_record", surface="google_sheets"),
                                 target=LIVE_TARGET, descriptor_set=ds,
-                                cap_ledger=InvocationLedger(), paused_root=str(self.marker_dir), capability_id=CAPABILITY_ID,
+                                cap_ledger=_DeclaredDurableLedger(), paused_root=str(self.marker_dir), capability_id=CAPABILITY_ID,
                           bound_surface=BOUND_SURFACE)
         self.assertTrue(d.permitted)
 
@@ -1185,7 +1212,7 @@ class TestPausedOpKindDenyBranch(unittest.TestCase):
         ds = [_accepted_entry(risk_class="irreversible_external")]
         d = evaluate_write_gate(_op("delete_record", surface="google_sheets"),
                                 target=LIVE_TARGET, descriptor_set=ds,
-                                cap_ledger=InvocationLedger(), paused_root=str(self.marker_dir), capability_id=CAPABILITY_ID,
+                                cap_ledger=_DeclaredDurableLedger(), paused_root=str(self.marker_dir), capability_id=CAPABILITY_ID,
                           bound_surface=BOUND_SURFACE)
         self.assertTrue(d.permitted)
 
@@ -1213,7 +1240,7 @@ class TestPausedOpKindDenyBranch(unittest.TestCase):
         ds = [_accepted_entry(risk_class="irreversible_external")]
         d = evaluate_write_gate(_op("delete_record", surface="google_sheets"),
                                 target=LIVE_TARGET, descriptor_set=ds,
-                                cap_ledger=InvocationLedger(), paused_root=absent, capability_id=CAPABILITY_ID,
+                                cap_ledger=_DeclaredDurableLedger(), paused_root=absent, capability_id=CAPABILITY_ID,
                           bound_surface=BOUND_SURFACE)
         self.assertTrue(d.permitted)
 
@@ -1301,7 +1328,7 @@ class TestPausedOpKindDenyBranch(unittest.TestCase):
         ds = [_accepted_entry(risk_class="irreversible_external")]
         op = _op("delete_record", surface="google_sheets", object_id="obj:absentregress")
         d = evaluate_write_gate(op, target=LIVE_TARGET, descriptor_set=ds,
-                                cap_ledger=InvocationLedger(), paused_root=absent, capability_id=CAPABILITY_ID,
+                                cap_ledger=_DeclaredDurableLedger(), paused_root=absent, capability_id=CAPABILITY_ID,
                           bound_surface=BOUND_SURFACE)
         self.assertTrue(d.permitted)
 
@@ -1393,7 +1420,7 @@ class TestDescriptorJoinIsIdentitySelected(unittest.TestCase):
     # operation is on some other surface pass the matching value explicitly.
     def _live(self, op, ds, capability_id=None, *, bound_surface=BOUND_SURFACE, **kw):
         return evaluate_write_gate(op, target="live", descriptor_set=ds,
-                                   cap_ledger=InvocationLedger(),
+                                   cap_ledger=_DeclaredDurableLedger(),
                                    capability_id=capability_id,
                                    bound_surface=bound_surface, **kw)
 
@@ -1763,24 +1790,33 @@ class TestTheJoinIsSpelledExactlyOnce(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# The BLAST-RADIUS LEDGER KEY is bound to the RUNNING capability's own surface
+# The operation's SURFACE is bound to the RUNNING capability's own declared surface
 # ---------------------------------------------------------------------------
 #
-# `_ledger_key(op)` is f"{op.surface}::{op.op_kind}", and `cap_ledger.reserve(key, ...)`
-# is the atomic reserve-under-cap. `Operation.surface` is a plain caller-supplied string
-# (unlike op_kind, which the kernel derives), so an operation that varies it writes to a
-# DIFFERENT ledger key -- one whose consumed count is zero. The cap would restart on every
-# distinct string, which is the cap not existing.
+# ★ WHY THE STATED REASON CHANGED, and the section's own name with it. This check arrived
+# to protect the blast-radius ledger's KEY: `_ledger_key(op)` was f"{op.surface}::{op.op_kind}"
+# and the reserve was keyed by it, so an operation that varied `Operation.surface` -- a plain
+# caller-supplied string, unlike op_kind, which the kernel derives -- reserved against a
+# DIFFERENT key whose consumed count was zero, and the cap restarted on every distinct
+# string. THAT KEY NO LONGER EXISTS: one window holds one counter named by the window id
+# alone. The key-integrity reason is spent and is not left standing here as a rationale that
+# no longer holds.
+#
+# THE CHECK IS KEPT, AND ON ITS OWN MERITS, which is what the tests below now assert:
+# permission for a live change of this kind, and the per-operation limit that comes with it,
+# were granted to a capability for the outside system it DECLARES it works on. An operation
+# naming a different system would be authorized by, and counted against, a grant that was
+# never about that system.
 #
 # Until the descriptor join was identity-selected, the join itself constrained the surface:
 # both lookups required the op's surface to equal a descriptor entry's id or name, so an
 # arbitrary surface found no entry and was refused. Once the join stopped reading the
 # surface, nothing was left holding it -- so the check below is what holds it now.
 #
-# The check runs at the ONE place the ledger key is consumed: the shared live-enforcement
-# funnel, reached by an effective target of 'live', 'bounded_sample' or 'native_undo'. The
-# isolated targets ('copy', 'dry_run') permit BEFORE the ledger is reached and are out of
-# scope -- the predicate never runs on them, so the question does not arise there.
+# The check runs at the ONE place it can: the shared live-enforcement funnel, reached by an
+# effective target of 'live', 'bounded_sample' or 'native_undo'. The
+# isolated targets ('copy', 'dry_run') permit BEFORE the descriptor's limit is resolved and
+# are out of scope -- the predicate never runs on them, so the question does not arise there.
 #
 # `bound_surface` is the surface the RUNNING capability itself declares, supplied by a
 # trusted caller that read it off that capability's own module. It is deliberately not
@@ -1793,7 +1829,13 @@ def _funnel_entry(*, declared_test_target="copy", blast_radius_cap=2, accepted=T
 
 
 class TestLedgerKeyIsBoundToTheRunningCapabilitysSurface(unittest.TestCase):
-    """The refusal matrix, on every branch that consumes the ledger key."""
+    """The refusal matrix, on every branch that reaches the funnel.
+
+    THE CLASS NAME IS KEPT AND IS NOW A HISTORICAL NAME. The ledger key it was
+    written about is deleted; the guard it exercises is the surface binding, whose
+    surviving reason is stated in the section comment above. Renaming it would
+    detach these tests from the finding that produced them, which is the only
+    reason it still reads "LedgerKey"."""
 
     # (target, descriptor entry) for each branch that reaches the funnel.
     def _branches(self):
@@ -1860,7 +1902,7 @@ class TestLedgerKeyIsBoundToTheRunningCapabilitysSurface(unittest.TestCase):
 
     def test_an_exact_match_continues(self):
         for target, entry in self._branches():
-            led = InvocationLedger()
+            led = _DeclaredDurableLedger()
             d = self._gate(target=target, ds=entry, led=led, surface=BOUND_SURFACE,
                            bound_surface=BOUND_SURFACE)
             self.assertTrue(d.permitted, target)
@@ -1869,11 +1911,15 @@ class TestLedgerKeyIsBoundToTheRunningCapabilitysSurface(unittest.TestCase):
     # -- the fail-open this closes -------------------------------------------------
 
     def test_a_varied_surface_can_no_longer_restart_the_blast_radius_count(self):
-        # The bypass in full: a capability with a cap of 1 runs once, then runs again
-        # with a different `surface` on the operation. The second call lands on a
-        # DIFFERENT ledger key whose consumed count is zero, so the cap never binds.
+        # The bypass in full, AS IT WAS: a capability with a cap of 1 runs once, then
+        # runs again with a different `surface` on the operation. The second call used
+        # to land on a DIFFERENT ledger key whose consumed count was zero, so the cap
+        # never bound. That key is deleted and one window now holds one counter, so the
+        # count itself can no longer be restarted this way -- what the second call would
+        # still do without this check is get itself authorized against a grant made for
+        # another outside system, and spend that grant's limit. Either way it refuses.
         entry = _funnel_entry(blast_radius_cap=1)
-        led = InvocationLedger()
+        led = _DeclaredDurableLedger()
 
         first = self._gate(target="live", ds=entry, led=led, surface=BOUND_SURFACE,
                            bound_surface=BOUND_SURFACE)
@@ -1884,16 +1930,16 @@ class TestLedgerKeyIsBoundToTheRunningCapabilitysSurface(unittest.TestCase):
                             bound_surface=BOUND_SURFACE)
         self.assertFalse(
             second.permitted,
-            "a second operation carrying a different surface must not open a fresh "
-            "ledger key and restart the blast-radius count at zero")
+            "a second operation carrying a different surface must not be authorized "
+            "against the limit granted for the system this capability declares")
         self.assertEqual(self._spent(led), 1,
-                         "the refused operation must consume nothing, under any key")
+                         "the refused operation must consume nothing")
 
     def test_the_cap_still_binds_on_the_capabilitys_own_surface(self):
         # The positive control for the test above: with the surface held to what the
         # capability declares, the cap does exactly what it always did.
         entry = _funnel_entry(blast_radius_cap=1)
-        led = InvocationLedger()
+        led = _DeclaredDurableLedger()
         self.assertTrue(self._gate(target="live", ds=entry, led=led,
                                    bound_surface=BOUND_SURFACE).permitted)
         second = self._gate(target="live", ds=entry, led=led, bound_surface=BOUND_SURFACE)
@@ -2141,7 +2187,7 @@ _A3_GRID = (
 def _a3_gate(target, ds, capability_id, *, surface=BOUND_SURFACE, cap=25):
     return evaluate_write_gate(
         _op(_A3_GATED_KIND, surface=(COPY_SURFACE if target == "copy" else surface)),
-        target=target, descriptor_set=ds, cap_ledger=InvocationLedger(),
+        target=target, descriptor_set=ds, cap_ledger=_DeclaredDurableLedger(),
         capability_id=capability_id,
         bound_surface=(COPY_SURFACE if target == "copy" else surface))
 
@@ -2394,7 +2440,7 @@ class TestContractOwnerCorroboration(unittest.TestCase):
               else _accepted_entry(risk_class="irreversible_external", blast_radius_cap=5)]
         return evaluate_write_gate(
             op, target=LIVE_TARGET, descriptor_set=ds,
-            cap_ledger=ledger if ledger is not None else InvocationLedger(),
+            cap_ledger=ledger if ledger is not None else _DeclaredDurableLedger(),
             capability_id=CAPABILITY_ID, bound_surface=BOUND_SURFACE)
 
     # -- the refusal, and the one-respect control ---------------------------

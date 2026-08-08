@@ -47,6 +47,9 @@ from external_write.proof_hash import (  # noqa: E402
 from external_write.copy_run_proof import COPY_RUN_PROOF_SCHEMA  # noqa: E402
 from external_write.verifiers import POSTWRITE_VERIFICATION_SCHEMA  # noqa: E402
 from external_write.operations import Operation  # noqa: E402
+from test_external_write_write_gate import (  # noqa: E402
+    _DeclaredDurableLedger,   # a counter store DECLARING the window survives
+)
 from external_write import write_gate  # noqa: E402
 from external_write.write_gate import (  # noqa: E402
     InvocationLedger,
@@ -647,7 +650,7 @@ class AcceptanceCeremonyTest(unittest.TestCase):
         self.assertTrue(res.accepted, res.reason)
 
         ds = load_descriptor_set(str(c.set_path))
-        ledger = InvocationLedger()
+        ledger = _DeclaredDurableLedger()
         # The surface is deliberately not the capability id, so the permit below can only
         # have come from the identity.
         live_op = Operation(surface="a_shared_place", object_id="row:1", field="__record__",

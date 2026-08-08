@@ -50,6 +50,9 @@ from external_write import write_gate  # noqa: E402
 # a second parallel copy of _proof/_receipt/_descriptor's shapes.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_external_write_acceptance_ceremony as _ace_fixtures  # noqa: E402
+from test_external_write_write_gate import (  # noqa: E402
+    _DeclaredDurableLedger,   # a counter store DECLARING the window survives
+)
 
 # The throwaway op_kind + fixture adapter this file's staleness tests mutate to flip a hash --
 # SAME reuse pattern as test_external_write_effects_manifest.py's own fixture (a real,
@@ -1041,7 +1044,7 @@ class CompleteMigrationTests(unittest.TestCase):
                        object_id="row-1", field="__record__", new_value=None)
         decision = write_gate.evaluate_write_gate(
             op, target="live", descriptor_set=descriptor_set,
-            cap_ledger=write_gate.InvocationLedger(), capability_id=cap_id,
+            cap_ledger=_DeclaredDurableLedger(), capability_id=cap_id,
             bound_surface=op.surface,
             paused_root=str(Path(root) / lifecycle_state.PAUSED_MECHANISMS_DIR_REL))
         return decision.permitted

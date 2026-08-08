@@ -36,7 +36,8 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from external_write.operations import Operation, Result
 from external_write.verifiers import validate_postwrite_verification
-from external_write.write_gate import InvocationLedger, resolve_effective_cap
+from external_write.write_gate import (
+    DRY_RUN_TARGET, InvocationLedger, resolve_effective_cap)
 from external_write.write_authorization import (
     EXECUTION_INTENT_ORDINARY, authorize_operation,
 )
@@ -665,7 +666,7 @@ def run_operation(op: Operation, receipt: Any, client: Any,
     # Reuses status="written" (see the adapters and write_gate test modules, which
     # already assert status=="written" for dry_run) with an unambiguous dry_run=True
     # detail marker — no consumer of Result.status distinguishes a real write from this.
-    if target == "dry_run":
+    if target == DRY_RUN_TARGET:
         detail: dict = {"dry_run": True, "simulated_value": op.new_value}
         return Result(status="written", detail=detail)
 

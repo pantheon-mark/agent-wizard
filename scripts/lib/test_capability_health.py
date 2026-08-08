@@ -842,10 +842,16 @@ class IdentityTwinTestBase(CapabilityHealthTestBase):
     def _write_ledger_run(self, surface: str, op_kind: str = "field_write",
                           window_id: str = "test_window", n: int = 1):
         """(Fix 2, A4 post-merge review) Write a persisted blast-radius invocation ledger file in
-        the SAME shape ``write_gate.PersistentInvocationLedger`` writes -- a ``counts`` dict keyed
-        by ``f"{surface}::{op_kind}"`` (``write_gate._ledger_key``'s own convention) -- so a test
-        can simulate a real LIVE_BOUNDED pre-acceptance trial run having happened for a
-        capability_id/name without going through the whole write-gate call stack."""
+        the EARLIER record format -- a ``counts`` dict keyed by ``f"{surface}::{op_kind}"`` -- so a
+        test can simulate a real LIVE_BOUNDED pre-acceptance trial run having happened for a
+        capability_id/name without going through the whole write-gate call stack.
+
+        THIS IS NO LONGER THE SHAPE ``write_gate.PersistentInvocationLedger`` WRITES, and the
+        docstring said it was. That key, and the helper that built it, are deleted; a current
+        record holds one ``reserved_units`` count named by its own declared scope. This fixture
+        is deliberately kept in the earlier format because the attribution loop it exercises is
+        the one that reads earlier-format records -- which are what a project that has not
+        upgraded still writes, and what every record already on an operator's disk is."""
         ledger_dir = self.project_root / LEDGER_DIR_REL
         ledger_dir.mkdir(parents=True, exist_ok=True)
         path = ledger_dir / f"{window_id}.ledger.json"
@@ -855,6 +861,95 @@ class IdentityTwinTestBase(CapabilityHealthTestBase):
             "counts": {f"{surface}::{op_kind}": n},
         }
         path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+class TestLedgerAttributionJoinsOnTheDeclaredSchema(IdentityTwinTestBase):
+    """The attribution loop splits a per-operation dictionary key to guess which
+    capability a run belonged to. The current record has no such key — one
+    ``reserved_units`` count named by the window's own scope — so it cannot be
+    attributed that way, and being unattributable is NOT the same finding as being
+    damaged: only damage may raise a health signal.
+
+    WHICH RECORDS ARE THE CURRENT SHAPE IS ANSWERED BY THE TAG THE RECORD DECLARES,
+    never by which fields happen to be present. Two field presences are incidental
+    structure; the ``schema`` value is the declaration, and it is the same rule the
+    strict decoder joins on."""
+
+    def _write_record(self, payload: dict, window_id: str = "w1"):
+        ledger_dir = self.project_root / LEDGER_DIR_REL
+        ledger_dir.mkdir(parents=True, exist_ok=True)
+        (ledger_dir / f"{window_id}.ledger.json").write_text(
+            json.dumps(payload), encoding="utf-8")
+
+    def _history(self, capability_id="cap-alpha", declared_name="cap-alpha"):
+        return capability_health._ledger_run_history_for_twin(
+            self.project_root, capability_id, declared_name)
+
+    def test_a_current_shape_record_is_skipped_and_is_not_a_read_error(self):
+        self._write_record({
+            "schema": write_gate.LEDGER_SCHEMA_V2,
+            "ledger_window_id": "w1",
+            "scope": {"run_id": "r", "capability_id": "cap-alpha", "op_kind": "k",
+                      "contract_hash": "ch", "implementation_hash": "ih",
+                      "reviewed_set_digest": "rsd"},
+            "reserved_units": 3,
+        })
+        self.assertEqual(self._history(), (False, False))
+
+    def test_a_current_shape_record_whose_scope_is_not_a_dict_is_still_recognised(self):
+        # THE DISCRIMINATOR IN ONE DIRECTION. A predicate keyed on two field
+        # PRESENCES sends this record on to the deleted key map, finds no `counts`
+        # dict and reports the file DAMAGED — a false health signal about a record
+        # that declares exactly which shape it is. The declaration decides.
+        self._write_record({
+            "schema": write_gate.LEDGER_SCHEMA_V2,
+            "ledger_window_id": "w1",
+            "scope": "not-a-dict",
+            "reserved_units": 3,
+        })
+        self.assertEqual(self._history(), (False, False))
+
+    def test_a_record_that_merely_looks_current_is_not_treated_as_current(self):
+        # THE DISCRIMINATOR IN THE OTHER DIRECTION, and it is the one the standing
+        # rule is about: a record declaring some other schema, which happens to
+        # carry both of the fields the presence test looked for, must NOT be
+        # silently skipped as though it were the current shape. It is a shape this
+        # attribution does not understand, and that is a read error.
+        self._write_record({
+            "schema": "invocation_ledger-v0-from-somewhere-else",
+            "ledger_window_id": "w1",
+            "scope": {"capability_id": "cap-alpha"},
+            "reserved_units": 3,
+        })
+        self.assertEqual(self._history(), (False, True))
+
+    def test_the_earlier_format_is_still_attributed_by_its_key(self):
+        # The positive control: the loop still does its job for the shape that HAS
+        # a key, so the two assertions above measure the skip and not a function
+        # that returns (False, False) for everything.
+        self._write_ledger_run(surface="cap-alpha", op_kind="field_write")
+        self.assertEqual(self._history(), (True, False))
+
+    def test_a_current_shape_record_does_not_manufacture_history_for_a_twin(self):
+        # End to end, because the tuple above is only interesting for what it does
+        # to the operator-visible verdict: a twin with no history of its own stays
+        # `pending` (safe to retire) rather than becoming an identity conflict on
+        # the strength of a record that says nothing about it either way.
+        self._write_capability(
+            "cap_alpha", _CLEAN_CAPABILITY_SOURCE.format(display_name="Cap Alpha"))
+        self._write_descriptor_set([
+            {"id": "cap-alpha", "name": "cap-alpha", "accepted": False},
+        ])
+        self._write_record({
+            "schema": write_gate.LEDGER_SCHEMA_V2,
+            "ledger_window_id": "w1",
+            "scope": {"run_id": "r", "capability_id": "cap_alpha", "op_kind": "k",
+                      "contract_hash": "ch", "implementation_hash": "ih",
+                      "reviewed_set_digest": "rsd"},
+            "reserved_units": 3,
+        })
+        records = capability_health.check_capabilities(self.project_root)
+        self.assertEqual(self._record_for(records, "cap-alpha")["health"], "pending")
 
 
 class TestIdentityTwinNeverBuiltNeverAcceptedIsPending(IdentityTwinTestBase):
@@ -1051,6 +1146,17 @@ class TestPathConstantsAntiDrift(unittest.TestCase):
         self.assertEqual(
             capability_health.PAUSED_MECHANISMS_DIR_REL,
             write_gate.PAUSED_MECHANISMS_DIR,
+        )
+
+    def test_ledger_schema_current_matches_write_gate_ledger_schema_v2(self):
+        # The fifth duplicated-by-value constant, and the reason it is one: the
+        # ledger-attribution loop has to recognise the CURRENT record shape to
+        # skip it, and it recognises it by the tag the record DECLARES. If the
+        # owner bumps the tag and this copy does not follow, every current record
+        # stops being recognised and starts being reported as damaged.
+        self.assertEqual(
+            capability_health.LEDGER_SCHEMA_CURRENT,
+            write_gate.LEDGER_SCHEMA_V2,
         )
 
     def test_migration_queue_rel_matches_upgrade_reconcile_constant(self):

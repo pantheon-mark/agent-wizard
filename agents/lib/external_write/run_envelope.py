@@ -124,13 +124,22 @@ DEFAULT_ENVELOPE_DIR = "security/run_envelopes"
 # is a SEPARATE persisted artifact from the envelope's own `consent` field.
 RUN_CONSENT_RECEIPT_SCHEMA = "run_consent_receipt-v1"
 
-# I-3: the persistent-ledger key under which the envelope's AGGREGATE Knob B
-# ceiling (``ceiling.granted_this_approval``) is enforced across the whole run.
-# It is deliberately NOT of the form ``surface::op_kind`` (the per-op gate key),
-# so the aggregate bound and the per-op cap occupy DISTINCT slots in the same
-# per-window ledger file and compose — neither masks the other. This bound is
-# enforced for EVERY op_kind regardless of the write gate's risk-class gating, so
-# a reversible bulk run (which the gate does not cap) is still bounded.
+# The key an EARLIER-FORMAT ledger record filed the run's aggregate count under.
+#
+# ★ DECLARED, AND AWAITING ITS CONSUMER — this constant has NO production loader
+# today, and saying so is the point of this paragraph. It used to be the key the
+# envelope's aggregate ceiling was enforced under, alongside a per-operation key of
+# the form ``surface::op_kind``, in a ledger record whose payload was a map. That
+# map is deleted: a window now holds ONE ``reserved_units`` count, named by the
+# window id alone, checked against named ceilings in one transition. So there is no
+# second slot, nothing to compose with, and nothing for this literal to key.
+#
+# IT IS KEPT BECAUSE THE RECORDS ARE STILL ON DISK. Every released copy of this
+# library that a project has not upgraded past writes the earlier format, and the
+# records already written carry this exact string — so the reader that decodes an
+# earlier-format record for its history needs the anchor, and it is that reader,
+# not this module, that will load it again. Deleting the name would delete the only
+# spelling of a key that exists in operator data.
 AGGREGATE_LEDGER_KEY = "__run_envelope_aggregate__"
 
 # The gate tag every refusal from the envelope-to-operation identity binding
@@ -1575,9 +1584,13 @@ def _refuse_unbound_operation(envelope: RunEnvelope, op: Any,
     preview and every ungated operation -- which consult no identity at all -- for
     want of a value they never read.
 
-    Ordering is part of the contract: this runs BEFORE the aggregate reservation.
-    Refusing after it would still be fail-safe, but it would spend budget on an
-    operation that was never going to run."""
+    Ordering is part of the contract: this runs BEFORE anything is reserved
+    against the run's budget. (The reservation itself is no longer made in this
+    module — the one transition that makes it runs in the write gate's tail, which
+    this path reaches only after this check has passed. The property is unchanged;
+    the site it used to name is not here any more.) Refusing after it would still
+    be fail-safe, but it would spend budget on an operation that was never going to
+    run."""
     # Deferred, matching every other cross-module reach in this module: the run
     # path stays free of import-order coupling at package load. Deliberately
     # OUTSIDE the try below -- a kernel module that will not import is not "this
@@ -1733,18 +1746,20 @@ def run_enveloped_operation(
     so a run could carry out a different kind of change from the one approved, on
     the very units the operator reviewed (the frozen-set membership check binds
     WHICH items, never WHAT is done to them), or run under a more permissive
-    capability's record. Both are bound HERE, before the aggregate reservation
-    below, so a refusal spends none of the approved budget.
+    capability's record. Both are bound HERE, before anything is reserved against
+    the approved budget, so a refusal spends none of it.
     ``_refuse_unbound_operation`` carries the full rationale, the scope of the
     capability half, and what it does NOT establish.
 
     ``project_root``: where this project's capabilities live. Used for one purpose --
     reading what the capability the envelope's own ``capability_id`` names DECLARES,
     by loading that module and reading its constants off it: the surface it works on
-    (which the gate needs, because the blast-radius count is kept per surface and the
-    operation's own surface is a plain caller-supplied string, so an operation could
-    otherwise start a fresh count by naming a different one) and the kind of change it
-    makes (which the identity binding above needs). Both values have to come from
+    (which the gate needs, because permission for a live change of this kind -- and
+    the per-operation limit that comes with it -- was granted to this capability for
+    the outside system it DECLARES it works on, and the operation's own surface is a
+    plain caller-supplied string, so an operation naming a different system would
+    otherwise be authorized by a grant that was never about that system) and the kind
+    of change it makes (which the identity binding above needs). Both values have to come from
     somewhere the code that built the operation does not choose. Defaults to the current
     directory, which is the project root every agent runs from -- the same convention
     the descriptor set and the ledger directory resolve against. A caller that must not
@@ -1784,11 +1799,14 @@ def run_enveloped_operation(
 
     # THE RECORD'S IDENTITY, BOUND TO THE OPERATION IT IS ABOUT TO RUN. Placed
     # here deliberately: after the DISK reload (so the record being compared is the
-    # ceremony-minted one, never the caller's in-memory copy) and BEFORE the
-    # aggregate reservation below, so an operation this record never approved
-    # spends none of the budget it was approved for. Refusing after the reservation
-    # would still be fail-safe, but it would consume budget for an operation that
-    # was never going to run. See `_refuse_unbound_operation` for what each half
+    # ceremony-minted one, never the caller's in-memory copy) and BEFORE anything
+    # is reserved against the approved budget, so an operation this record never
+    # approved spends none of it. The reservation is not made in this module any
+    # more — one transition in the write gate's tail makes it, and this path
+    # reaches the gate only below this check — so the ordering property is
+    # unchanged while the site it used to name is gone. Refusing after the
+    # reservation would still be fail-safe, but it would consume budget for an
+    # operation that was never going to run. See `_refuse_unbound_operation` for what each half
     # establishes and, just as important, what neither of them does.
     identity_refusal = _refuse_unbound_operation(envelope, op, project_root)
     if identity_refusal is not None:
@@ -1883,15 +1901,23 @@ def run_enveloped_operation(
         bound_surface = None
         surface_unavailable_reason = str(exc)
 
-    # I-3: enforce the aggregate Knob B ceiling BEFORE applying. Size the
-    # reservation by the same planned unit ids run_operation will use.
+    # NAME THE RUN'S APPROVED CEILING AND SIZE THE REQUEST, so the one transition
+    # below the gate can check both limits against one counter. This used to READ
+    # "enforce the aggregate Knob B ceiling BEFORE applying" and it used to be where
+    # the reservation was made; the reservation moved and the enforcement point with
+    # it, so what happens here is resolution, not enforcement. The units are the
+    # same planned unit ids `run_operation` will apply.
     ids = planned_unit_ids(op)
     n_units = None if ids is None else len(ids)
     granted = envelope.ceiling.granted_this_approval if envelope.ceiling else 0
 
     if n_units is None:
         # plan() failed / malformed params: nothing will be applied, so consume
-        # no aggregate budget — let run_operation return the clean refusal.
+        # none of the approved budget — let run_operation return the clean refusal.
+        # The ceiling IS still threaded, and nothing is reserved against it anyway:
+        # the authorization step plans before it reaches the gate and turns a plan()
+        # failure into the refusal, so the one transition in the gate's tail is
+        # never reached on this arm.
         result = run_operation(
             op, receipt, client, target=target, descriptor_set=descriptor_set,
             cap_ledger=ledger, clock=clock, read_only_client=read_only_client,

@@ -64,6 +64,9 @@ from external_write.write_gate import (  # noqa: E402
     LIVE_TARGET,
     load_descriptor_set,
 )
+from test_external_write_write_gate import (  # noqa: E402
+    _DeclaredDurableLedger,   # a counter store DECLARING the window survives
+)
 
 
 CAPABILITIES_DIR_REL = "agents/capabilities"
@@ -244,7 +247,7 @@ class _IsolationFixtureBase(unittest.TestCase):
                        new_value="<x>", op_kind=op_kind, batch_id="b1")
         decision = evaluate_write_gate(
             op, target=LIVE_TARGET, descriptor_set=descriptor_set,
-            cap_ledger=InvocationLedger(), capability_id=cap_id,
+            cap_ledger=_DeclaredDurableLedger(), capability_id=cap_id,
             bound_surface=op.surface, paused_root=str(self.marker_dir))
         return decision.permitted
 

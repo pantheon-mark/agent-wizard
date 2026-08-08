@@ -223,7 +223,7 @@ from external_write import trial_eligibility
 from external_write.adapter_registry import get_dispatch
 from external_write.operations import Operation, Result
 from external_write.write_gate import (
-    LIVE_BOUNDED_TEST_TARGETS, TRIAL_TARGET, InvocationLedger,
+    DRY_RUN_TARGET, LIVE_BOUNDED_TEST_TARGETS, TRIAL_TARGET, InvocationLedger,
     evaluate_write_gate, resolve_effective_target,
 )
 
@@ -661,9 +661,15 @@ def authorize_operation(op: Operation, receipt: Any, *,
     bound_surface:
         the surface the RUNNING capability itself declares, threaded straight into
         the gate, which requires `op.surface` to equal it for any operation that
-        reaches the shared live-enforcement funnel. The gate's blast-radius ledger
-        key is built from `op.surface`, so an operation free to name any surface is
-        an operation free to start a fresh count. Read off the capability's own
+        reaches the shared live-enforcement funnel. Permission for a live change of
+        this kind, and the per-operation limit that comes with it, were granted to
+        this capability for the outside system it DECLARES it works on, so an
+        operation free to name any surface is an operation authorized by, and
+        counted against, a grant that was never about that system. (This used to
+        say the gate's blast-radius ledger key was built from `op.surface`, which
+        was why an operation could otherwise start a fresh count. That key is
+        deleted — one window, one counter — so the reason is spelled here as the
+        gate itself now spells it, and the check is kept on those merits.) Read off the capability's own
         module by the trusted entrypoint, NEVER off the operation — a value the
         operation-building code also supplied would compare equal to itself.
         Optional in the SIGNATURE for the same reason `capability_id` is: absence
@@ -702,7 +708,7 @@ def authorize_operation(op: Operation, receipt: Any, *,
     dispatch = get_dispatch(op.op_kind)
     planned_units: Optional[list] = None
     n_units = 1
-    if dispatch is not None and target != "dry_run":
+    if dispatch is not None and target != DRY_RUN_TARGET:
         try:
             planned_units = dispatch.plan(dispatch.instance, op.params)
             # plan() is contractually a List[EffectUnit], but nothing upstream
