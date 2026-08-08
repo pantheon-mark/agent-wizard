@@ -707,20 +707,76 @@ class RunEnvelopeSummary:
     tranche_count: int
 
 
-def enumerate_run_envelopes(project_root=".", *, envelope_dir=None):
-    """Best-effort survey of every run-envelope record on disk.
+@dataclass(frozen=True)
+class RunEnvelopeSurvey:
+    """WHAT THE SURVEY SAW, AND WHAT IT COULD NOT SEE — the second half being the
+    whole reason this type exists.
 
-    Reads the RAW json per file (not load_run_envelope) so an old-format
-    record with no ``run_state`` key is distinguishable (raw_had_run_state).
-    Fail-soft: an unreadable/malformed file is skipped, never raised.
-    """
+    ``enumerate_run_envelopes`` answers "which runs are on disk" and has always
+    answered a directory it could not list, and a file it could not read, with
+    SILENCE: an empty list, indistinguishable from a project that has never run
+    anything. That is honest for a best-effort survey feeding an advisory list,
+    and it is the wrong input for anything that must FAIL CLOSED, because "no
+    runs" and "nothing could be read" are opposite findings and only one of them
+    licenses proceeding. A caller that needs the difference reads it here.
+
+    ``directory_absent`` is the ONE sound absence: no run-envelope directory has
+    ever been created, so no run has ever been minted. ``directory_unreadable``
+    is its opposite — the directory is there and its contents could not be
+    established — and the two are told apart with ``os.lstat`` rather than an
+    ``isdir`` test, so a symlink whose target is gone reads as unreadable rather
+    than as "nothing was ever run": something made that link, and what it pointed
+    at is no longer there.
+
+    ``unreadable_names`` carries every entry that exists and could not be turned
+    into a summary — unreadable, not JSON, or JSON that is not an object. Those
+    entries are STILL omitted from ``summaries``, because a summary cannot be
+    invented for a record nobody could read; they are named here instead of
+    dropped."""
+    summaries: Tuple[RunEnvelopeSummary, ...]
+    directory_absent: bool
+    directory_unreadable: bool
+    unreadable_names: Tuple[str, ...]
+
+    @property
+    def fully_established(self) -> bool:
+        """True IFF every run record on disk was read. A fail-closed caller
+        proceeds only on this; anything else means the survey is a floor, not a
+        census, and "no active runs" cannot be concluded from it."""
+        return not (self.directory_unreadable or self.unreadable_names)
+
+
+def survey_run_envelopes(project_root=".", *, envelope_dir=None) -> RunEnvelopeSurvey:
+    """THE survey. Reads every run-envelope record on disk and reports what it
+    could not read alongside what it could.
+
+    Reads the RAW json per file (not load_run_envelope) so an old-format record
+    with no ``run_state`` key is distinguishable (raw_had_run_state).
+
+    This never raises: an unreadable directory or file is REPORTED, not thrown,
+    because the callers that must fail closed need a verdict they can compose
+    with other evidence rather than an exception to catch. Fail-soft in what it
+    returns, fail-honest in what it says it saw."""
     base = envelope_dir if envelope_dir is not None else os.path.join(
         str(project_root), DEFAULT_ENVELOPE_DIR)
     out = []
+    unreadable = []
+    try:
+        os.lstat(base)
+    except FileNotFoundError:
+        return RunEnvelopeSurvey(summaries=(), directory_absent=True,
+                                 directory_unreadable=False, unreadable_names=())
+    except OSError:
+        return RunEnvelopeSurvey(summaries=(), directory_absent=False,
+                                 directory_unreadable=True, unreadable_names=())
     try:
         names = sorted(os.listdir(base))
     except OSError:
-        return out
+        # The path EXISTS (the lstat above succeeded) and its contents could not
+        # be established — a mode-000 directory, a dangling link, a plain file
+        # where a directory belongs. None of those is "no runs".
+        return RunEnvelopeSurvey(summaries=(), directory_absent=False,
+                                 directory_unreadable=True, unreadable_names=())
     for name in names:
         if not name.endswith(".json") or name.endswith(".consent_receipt.json"):
             continue
@@ -729,8 +785,10 @@ def enumerate_run_envelopes(project_root=".", *, envelope_dir=None):
             with open(path, "r", encoding="utf-8") as fh:
                 raw = json.load(fh)
         except (OSError, ValueError):
+            unreadable.append(name)
             continue
         if not isinstance(raw, dict):
+            unreadable.append(name)
             continue
         raw_had = isinstance(raw.get("run_state"), str) and bool(raw.get("run_state"))
         tranches = raw.get("tranches") or []
@@ -743,7 +801,25 @@ def enumerate_run_envelopes(project_root=".", *, envelope_dir=None):
             minted_at=str(raw.get("minted_at") or ""),
             tranche_count=len(tranches) if isinstance(tranches, list) else 0,
         ))
-    return out
+    return RunEnvelopeSurvey(summaries=tuple(out), directory_absent=False,
+                             directory_unreadable=False,
+                             unreadable_names=tuple(unreadable))
+
+
+def enumerate_run_envelopes(project_root=".", *, envelope_dir=None):
+    """Best-effort survey of every run-envelope record on disk.
+
+    Reads the RAW json per file (not load_run_envelope) so an old-format
+    record with no ``run_state`` key is distinguishable (raw_had_run_state).
+    Fail-soft: an unreadable/malformed file is skipped, never raised.
+
+    A VIEW over ``survey_run_envelopes``, not a second walk of the directory —
+    the summaries this returns and the ones the survey reports are the same
+    objects in the same order. What it drops is the survey's account of what
+    could NOT be read, which is exactly the distinction its own callers do not
+    need and a fail-closed caller must never be handed this shape to guess at.
+    """
+    return list(survey_run_envelopes(project_root, envelope_dir=envelope_dir).summaries)
 
 
 def nonfinalized_runs(project_root=".", *, envelope_dir=None):

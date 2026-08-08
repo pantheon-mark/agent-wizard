@@ -82,6 +82,10 @@ from upgrade import (  # type: ignore
     sha256_file,
     target_escapes_engine_dir,
 )
+from upgrade_ledger_epoch import (  # type: ignore
+    ledger_epoch_refusal_sentence,
+    survey_ledger_epoch,
+)
 
 
 def _content_hash(text: str) -> str:
@@ -1187,9 +1191,25 @@ def apply_upgrade(
             "Refresh the update tool first, then try again. No files were changed."
         )
 
+    # --- 1c. Open-run fence (pre-apply, fail-closed, writes nothing) ----------
+    # An apply replaces this project's copy of the external-write kernel, including
+    # the reader for the blast-radius records. A newer reader REFUSES an earlier-
+    # format record instead of reading it as a count — correct, and a behaviour
+    # change underneath any run that is still open. Refuse here, BEFORE the first
+    # staged write, so the operator can close that run under the library they still
+    # have. Both apply paths (the operator's bundle apply and the self-update's
+    # apply) reach this one function, so this is the only place it needs to sit.
+    #
+    # Scoped so it cannot brick an upgrade it has no business in: a project with no
+    # run-state directories at all — every freshly emitted system — returns an empty
+    # survey with nothing imported and nothing checked. See survey_ledger_epoch.
+    epoch = survey_ledger_epoch(operator_project_dir, build_repo_root)
+    if epoch.refuses:
+        raise UpgradeApplyError(ledger_epoch_refusal_sentence(epoch))
+
     capsule = load_replay_capsule(operator_project_dir)
     capsule_inputs = capsule["foundation_doc_inputs"]
-    # --- 1c. Read-side JIT backfill (Cut-1 upgrade-path fix) ------------------
+    # --- 1d. Read-side JIT backfill (Cut-1 upgrade-path fix) ------------------
     # Repair an already-emitted (pre-fix) capsule missing CAPABILITY_DESCRIPTORS_JSON,
     # IN MEMORY ONLY, before the replay-conformance gate re-renders below. A fresh
     # (post-fix) capsule already carries the key, so this is a no-op for it. A

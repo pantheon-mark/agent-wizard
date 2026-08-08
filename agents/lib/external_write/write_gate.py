@@ -212,6 +212,17 @@ DESCRIPTOR_SET_PATH: Optional[str] = "security/capability_descriptors.json"
 # gate — see PersistentInvocationLedger._read_counts.
 DEFAULT_LEDGER_DIR = "security/invocation_ledgers"
 
+# THE SUFFIX A LEDGER RECORD'S FILENAME ENDS IN, and its one spelling here.
+# `PersistentInvocationLedger` builds every record path from it below, so a
+# reader that has to pick the records out of that directory joins on the value
+# the WRITER declares rather than re-spelling it. That matters more than tidiness
+# here: the same directory also holds one zero-byte `<record>.lock` per window —
+# 15 records and 15 locks on a real operator estate — and a reader that enumerates
+# it without this filter hands a lock file to the record decoder, which correctly
+# refuses it as unreadable. A fail-closed reader would then refuse every project
+# that has ever run one operation.
+LEDGER_FILE_SUFFIX = ".ledger.json"
+
 # The project-root-relative directory the emitted upgrade-reconcile step
 # (wizard/scripts/lib/upgrade_reconcile.py, build-side) writes per-mechanism
 # pause-state JSON into (F-55 B2). BUILD<->RUNTIME VALUE CONTRACT: that module
@@ -1534,7 +1545,7 @@ class PersistentInvocationLedger:
         # escape the ledger directory.
         safe = "".join(ch if (ch.isalnum() or ch in "-_.") else "_"
                        for ch in self._window_id)
-        self._path = os.path.join(self._dir, f"{safe}.ledger.json")
+        self._path = os.path.join(self._dir, safe + LEDGER_FILE_SUFFIX)
         self._lock_path = self._path + ".lock"
 
     @property
