@@ -82,6 +82,11 @@ BLOCKING_SAFETY_CODE_UNAVAILABLE = "safety_code_could_not_be_loaded"
 RETAINED_FINALIZED_V1 = "retained_finalized_v1"
 RETAINED_V1_RUN_NOT_RESUMABLE = "retained_v1_run_not_resumable"
 RETAINED_V1_WITHOUT_A_RUN_RECORD = "retained_v1_without_a_run_record"
+# Two tokens, because the run record being ON DISK and being GONE are different
+# facts and this is a join key. One token said "without a run record" of a record
+# whose run record was present and readable, which is a claim the next consumer
+# would have joined on.
+RETAINED_UNREADABLE_RUN_NOT_RESUMABLE = "retained_unreadable_run_not_resumable"
 RETAINED_UNREADABLE_WITHOUT_A_RUN_RECORD = "retained_unreadable_without_a_run_record"
 RETAINED_RECORDS_NOT_LISTED = "retained_records_could_not_be_listed"
 
@@ -274,9 +279,10 @@ def _classify_run(summary, *, run_envelope, write_gate, env_dir: Path,
         return
     if not earlier_format:
         # A closed run whose record cannot be read changes nothing about the
-        # upgrade: no code path can spend under it either way.
+        # upgrade: no code path can spend under it either way. Its run record IS on
+        # disk — that is how we got here — so this is not the orphaned token.
         retained.append(LedgerEpochFinding(
-            RETAINED_UNREADABLE_WITHOUT_A_RUN_RECORD, ledger.path, condition))
+            RETAINED_UNREADABLE_RUN_NOT_RESUMABLE, ledger.path, condition))
         return
     retained.append(LedgerEpochFinding(
         RETAINED_FINALIZED_V1 if summary.run_state == run_envelope.RUN_STATE_FINALIZED
@@ -340,37 +346,175 @@ def _earlier_format_conditions(write_gate) -> frozenset:
     ) | {write_gate.LEDGER_REFUSAL_SCHEMA_LEGACY_V1}
 
 
-_OPEN_RUN_CONDITIONS = frozenset({
+# ★ THE CLAUSE EVERY REFUSAL CARRIES. It used to sit on ONE of the two shapes, and
+# not the one that asked the operator to act. See ledger_epoch_refusal_sentence.
+RECORDS_ARE_NOT_TO_BE_DELETED = (
+    "Nothing in this system's security folder should be deleted: those files are "
+    "the record of what this system changed outside itself.")
+
+# --- One repair per finding ------------------------------------------------
+# Findings are grouped by THE REPAIR THAT CLEARS THEM, never by which branch of the
+# sentence they happened to fall into. Every group present gets its own clause, so a
+# project with one open run AND one unreadable record is told about both instead of
+# having the second silently folded into the first.
+
+_GROUP_OPEN_WORK = "open_work"
+_GROUP_UNREADABLE_EVIDENCE = "unreadable_evidence"
+_GROUP_DAMAGED_RECORD = "damaged_record"
+_GROUP_UPDATE_TOOL = "update_tool"
+
+# The order the operator reads them in. This is also the ONE declared list of the
+# conditions the sentence knows how to speak about — the group order is derived
+# from it rather than spelled a second time.
+_CONDITION_ORDER = (
     BLOCKING_OPEN_RUN_EARLIER_FORMAT,
     BLOCKING_OPEN_RUN_RECORD_UNREADABLE,
-})
+    BLOCKING_OPEN_RUNS_NOT_ESTABLISHED,
+    BLOCKING_RUN_RECORD_UNREADABLE,
+    BLOCKING_RUN_RECORD_MISPLACED,
+    BLOCKING_OPEN_RUN_IDENTITY_UNUSABLE,
+    BLOCKING_SAFETY_CODE_UNAVAILABLE,
+)
+
+_REPAIR_GROUP_BY_CONDITION = {
+    BLOCKING_OPEN_RUN_EARLIER_FORMAT: _GROUP_OPEN_WORK,
+    BLOCKING_OPEN_RUN_RECORD_UNREADABLE: _GROUP_OPEN_WORK,
+    BLOCKING_OPEN_RUNS_NOT_ESTABLISHED: _GROUP_UNREADABLE_EVIDENCE,
+    BLOCKING_RUN_RECORD_UNREADABLE: _GROUP_UNREADABLE_EVIDENCE,
+    BLOCKING_RUN_RECORD_MISPLACED: _GROUP_DAMAGED_RECORD,
+    BLOCKING_OPEN_RUN_IDENTITY_UNUSABLE: _GROUP_DAMAGED_RECORD,
+    BLOCKING_SAFETY_CODE_UNAVAILABLE: _GROUP_UPDATE_TOOL,
+}
+
+_GROUP_ORDER = tuple(dict.fromkeys(
+    _REPAIR_GROUP_BY_CONDITION[c] for c in _CONDITION_ORDER))
+
+_FINDING_CLAUSE = {
+    BLOCKING_OPEN_RUN_EARLIER_FORMAT: (
+        "There is work that was started and has not been closed out: {subjects}. "
+        "The record of how much that work has already used is in an earlier "
+        "format. The safety code this system has now can read it; a newer version "
+        "cannot, which is why an update is held back until the work is closed "
+        "out."),
+    BLOCKING_OPEN_RUN_RECORD_UNREADABLE: (
+        "There is work that was started and has not been closed out: {subjects}. "
+        "The record of how much that work has already used could not be read, so "
+        "how much of its limit is left cannot be established, and an update is "
+        "held back until the work is closed out."),
+    BLOCKING_OPEN_RUNS_NOT_ESTABLISHED: (
+        "The folder holding this system's record of work that may still be open "
+        "could not be read: {subjects}."),
+    BLOCKING_RUN_RECORD_UNREADABLE: (
+        "A record of work that may still be open could not be read, or is not in "
+        "the shape this system writes: {subjects}."),
+    BLOCKING_RUN_RECORD_MISPLACED: (
+        "A record of work is stored under a name that does not match the work it "
+        "says it is, so what is still open cannot be established: {subjects}."),
+    BLOCKING_OPEN_RUN_IDENTITY_UNUSABLE: (
+        "Work that can still make changes is described by a record this system "
+        "cannot make sense of, so the record of how much it has already used "
+        "cannot be found: {subjects}."),
+    BLOCKING_SAFETY_CODE_UNAVAILABLE: (
+        "This system could not load the safety code that the update tool itself "
+        "carries, so what is still open cannot be established. The update tool is "
+        "at: {subjects}."),
+}
+
+_REPAIR_CLAUSE = {
+    # Finishing is real. STOPPING IS NOT — see the docstring below.
+    _GROUP_OPEN_WORK: (
+        "Finish that work using the system exactly as it is now, then run this "
+        "update again."),
+    _GROUP_UNREADABLE_EVIDENCE: (
+        "Make those readable — they are inside this system's own security folder "
+        "— and run this update again. If one of them is damaged rather than "
+        "unreadable, restoring this project's security folder from a backup is "
+        "what clears it."),
+    _GROUP_DAMAGED_RECORD: (
+        "This system cannot repair that on its own. If you have a backup of this "
+        "project's security folder from before this happened, restoring it will "
+        "clear this; then run this update again."),
+    _GROUP_UPDATE_TOOL: (
+        "Refresh the update tool on this machine, then run this update again."),
+}
+
+# A condition this module gains WITHOUT a clause of its own still has to reach the
+# operator. Silence would hand them a refusal that names nothing to act on, which is
+# the same failure as naming an action that does not exist.
+_UNNAMED_FINDING_CLAUSE = (
+    "Something this system checks before an update could not be established: "
+    "{subjects}.")
+_UNNAMED_REPAIR_CLAUSE = "Run this update again once that is resolved."
+
+
+def _named(findings) -> str:
+    """The subjects of these findings, in order, without repeats. Capped, and the
+    cap is disclosed rather than silent."""
+    subjects: List[str] = []
+    for finding in findings:
+        if finding.subject and finding.subject not in subjects:
+            subjects.append(finding.subject)
+    return ", ".join(subjects[:5]) + (" and others" if len(subjects) > 5 else "")
 
 
 def ledger_epoch_refusal_sentence(survey: LedgerEpochSurvey) -> str:
     """The operator-facing refusal. Plain language, names the subjects, names the
-    action that clears it, and says what was NOT touched.
+    action that clears each finding, and says what was NOT touched.
 
-    TWO SHAPES, because there are two findings and one repair does not fit both:
-    work that is still open, and evidence that could not be read at all. Telling an
-    operator to close out a run when the actual problem is that a folder is
-    unreadable is the class of instruction this project bans — the one that cannot
-    work for the state it is handed to.
+    ★ IT NAMES NO ACTION THIS SYSTEM CANNOT PERFORM. An earlier draft told the
+    operator to finish the open work "or stop it". Finishing is real and a test
+    performs it. There is no stop: nothing in the shipped system closes out a run
+    that cannot be completed, so half the named repair had no command behind it. An
+    operator who is told to do something and cannot find the command improvises, and
+    the improvisation available at a folder of safety records is to delete one —
+    which clears this fence AND resets the count of what that window has already
+    used to zero. That is the reading-zero-when-the-truth-is-more failure this check
+    exists to prevent, reached by an operator doing what the system told them to.
+    Saying nothing about stopping is defensible and true; naming it is not.
+
+    ★ EVERY REFUSAL CARRIES THE DO-NOT-DELETE CLAUSE. It used to sit on one of two
+    shapes, and not the one that asked the operator to act — silence about deletion
+    is not the same as a warning against it, and the silent branch was the one that
+    sent them looking for something to do.
+
+    ONE REPAIR PER FINDING, not one sentence per branch. The selection used to be
+    "is any open run among the findings", so a single open run routed EVERY finding
+    into the open-run sentence: a run record that could not be read was named as
+    work that had been started, and the repair that fits it was suppressed
+    entirely. Telling an operator to close out a run when the actual problem is that
+    a folder is unreadable is the class of instruction this project bans — the one
+    that cannot work for the state it is handed to — and choosing per branch
+    produced exactly that whenever the two arrived together. Findings are grouped by
+    the repair that CLEARS them, and every group present gets its own clause.
 
     NO CLAIM ABOUT WHAT THIS PARTICULAR UPDATE DELIVERS. An earlier draft said the
     update "would replace the safety code that is keeping track of it", which this
     function cannot know: it is not given the target and not every version carries
     that code. What it says instead is true of the records themselves — the format
     they are in, and which readers can read it — and true whatever the target turns
-    out to be.
-
-    NOTHING HERE TELLS AN OPERATOR TO DELETE A RECORD. Those files are the evidence
-    of what was changed outside their project."""
-    subjects = []
+    out to be."""
+    by_condition = {}
     for finding in survey.blocking:
-        if finding.subject and finding.subject not in subjects:
-            subjects.append(finding.subject)
-    named = ", ".join(subjects[:5]) + (" and others" if len(subjects) > 5 else "")
-    open_runs = [f for f in survey.blocking if f.condition in _OPEN_RUN_CONDITIONS]
+        by_condition.setdefault(finding.condition, []).append(finding)
+
+    parts = ["this update is held back. Nothing was changed."]
+    for group in _GROUP_ORDER:
+        clauses = [
+            _FINDING_CLAUSE[condition].format(
+                subjects=_named(by_condition.pop(condition)))
+            for condition in _CONDITION_ORDER
+            if _REPAIR_GROUP_BY_CONDITION[condition] == group
+            and condition in by_condition
+        ]
+        if clauses:
+            parts.extend(clauses)
+            parts.append(_REPAIR_CLAUSE[group])
+    leftover = [f for findings in by_condition.values() for f in findings]
+    if leftover:
+        parts.append(_UNNAMED_FINDING_CLAUSE.format(subjects=_named(leftover)))
+        parts.append(_UNNAMED_REPAIR_CLAUSE)
+    parts.append(RECORDS_ARE_NOT_TO_BE_DELETED)
+
     # THE COUNT IS OF RECORDS, and the claim made about them is the one property
     # every retained class shares. An earlier draft said they "belong to runs that
     # are already closed", which is true of only one of the four classes; measured
@@ -386,28 +530,4 @@ def ledger_epoch_refusal_sentence(survey: LedgerEpochSurvey) -> str:
     if len(records) != len(survey.retained):
         retained_note += (" Some records could not be listed and were not "
                           "examined.")
-    if not open_runs:
-        return (
-            "this system's record of work that may still be open could not be "
-            f"read, so an update is held back. Nothing was changed. What could not "
-            f"be read: {named}. Make those readable — they are inside this "
-            "system's own security folder — and run this update again. Nothing "
-            "here should be deleted: those files are the record of what this "
-            "system changed outside itself."
-            + retained_note)
-    earlier_format = any(f.condition == BLOCKING_OPEN_RUN_EARLIER_FORMAT
-                         for f in open_runs)
-    why = (
-        "The record of how much that work has already used is in an earlier "
-        "format. The safety code this system has now can read it; a newer version "
-        "cannot, which is why an update is held back until the work is closed out."
-        if earlier_format else
-        "The record of how much that work has already used could not be read, so "
-        "how much of its limit is left cannot be established, and an update is "
-        "held back until the work is closed out.")
-    return (
-        "this system has work that was started and has not been closed out. "
-        f"Nothing was changed. What is still open: {named}. {why} "
-        "Finish that work — or stop it — using the system exactly as it is now, "
-        "then run this update again."
-        + retained_note)
+    return " ".join(parts) + retained_note

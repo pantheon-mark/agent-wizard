@@ -63,6 +63,14 @@ CAP_ID = "inbox_management"
 OP_KIND = "inbox.labels.modify"
 LEDGER_KEY_SURFACE = "inbox-labels"
 
+# THE LITERAL IS THE ASSERTION, not the constant. Asserting only that the sentence
+# contains the module's own constant holds for any value that constant might take,
+# including an empty one — the tautology this file already refuses elsewhere for the
+# record suffix. This is the sentence an operator has to be handed.
+_DO_NOT_DELETE = (
+    "Nothing in this system's security folder should be deleted: those files are "
+    "the record of what this system changed outside itself.")
+
 
 class _RegisteredAction(unittest.TestCase):
     """Registers the action under test for the life of one test, so the real minter
@@ -119,6 +127,39 @@ def _write_current_format_record(led_dir, scope, *, units=3):
         json.dumps(wg.encode_ledger_document(scope, reserved_units=units), indent=2),
         encoding="utf-8")
     return ledger.path
+
+
+def _mint_with_an_unusable_identity(env_dir, run_id):
+    """A run that can still make changes whose identity cannot be built.
+
+    Built as a COHERENT tamper, because an incoherent one does not reach the branch:
+    a record with one identity part blanked is refused as not-spendable by the
+    stored-versus-derived window check, so the blank part has to be carried through
+    into the stored id as well. That is what makes this class reachable at all, and
+    it is why the fence checks it separately from spendability."""
+    _mint(env_dir, run_id)
+    path = env_dir / (run_id + ".json")
+    intact = run_envelope.load_run_envelope(run_id, envelope_dir=str(env_dir))
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw["capability_id"] = ""
+    raw["ledger_window_id"] = run_envelope.derive_ledger_window_id(
+        run_id=run_id, capability_id="", op_kind=OP_KIND, contract_hash="ch",
+        implementation_hash="ih", reviewed_set_digest=intact.reviewed_set_digest)
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    return run_envelope.load_run_envelope(run_id, envelope_dir=str(env_dir))
+
+
+def _break_the_resolver(case):
+    """Patch the RESOLUTION POINT, never point at a bogus root — the shipped
+    importer answers from the import cache once anything has imported the package,
+    so a bogus root passes for a reason it does not claim."""
+    real = fence._external_write
+
+    def unavailable(_root):
+        raise ImportError("no external_write package under that root")
+
+    fence._external_write = unavailable
+    case.addCleanup(setattr, fence, "_external_write", real)
 
 
 class _Project:
@@ -392,6 +433,30 @@ class TestARecordWithNoRunOnDiskIsNotOpen(_RegisteredAction):
         self.assertEqual([f.condition for f in s.retained],
                          [fence.RETAINED_UNREADABLE_WITHOUT_A_RUN_RECORD])
 
+    def test_an_unreadable_record_whose_run_IS_on_disk_does_not_say_otherwise(self):
+        """The classification is a typed JOIN KEY, and the next consumer will join
+        on it. ``..._without_a_run_record`` was being applied to a run whose record
+        is on disk and readable — the token asserted something false about the one
+        thing it exists to state. The two states differ in exactly one respect and
+        are told apart here."""
+        env = _mint(self.p.env_dir, "run-done")
+        run_envelope.finalize_run("run-done", envelope_dir=str(self.p.env_dir))
+        ledger = wg.PersistentInvocationLedger(env.ledger_scope,
+                                               ledger_dir=str(self.p.led_dir))
+        Path(ledger.path).write_text("{not json", encoding="utf-8")
+        s = self.p.survey()
+        self.assertTrue((self.p.env_dir / "run-done.json").exists())
+        self.assertEqual(s.blocking, ())
+        self.assertEqual([f.condition for f in s.retained],
+                         [fence.RETAINED_UNREADABLE_RUN_NOT_RESUMABLE])
+
+        # The control: the same record with its run record removed is the OTHER
+        # token. One difference, two answers.
+        shutil.rmtree(str(self.p.env_dir))
+        s2 = self.p.survey()
+        self.assertEqual([f.condition for f in s2.retained],
+                         [fence.RETAINED_UNREADABLE_WITHOUT_A_RUN_RECORD])
+
 
 class TestNothingPassesFromEvidenceThatCouldNotBeRead(_RegisteredAction):
 
@@ -657,9 +722,20 @@ class TestTheRefusalSentence(_RegisteredAction):
         self.assertIn("1 other blast-radius record(s)", text)
         self.assertIn("nothing can resume the work they belong to", text)
         self.assertIn("earlier format", text)
-        # It must not tell an operator to delete their own audit evidence.
-        self.assertNotIn("should be deleted", text.lower())
-        self.assertNotIn("remove ", text.lower())
+        # ★ It must not tell an operator to delete their own audit evidence — and
+        # SILENCE IS NOT WHAT THAT MEANS. This assertion used to be
+        # `assertNotIn("should be deleted")`, applied to the one branch that asks
+        # the operator to ACT, and it passed because that branch said nothing about
+        # deletion at all: every outcome that is merely silent satisfied it. The
+        # branch that says nothing is the dangerous one, because an operator who is
+        # asked to act on a folder of safety records and cannot find the command
+        # improvises, and the improvisation available is to delete one. So the pin
+        # is now positive — the warning must be PRESENT — and the anti-pin is
+        # scoped to the text outside it.
+        self.assertIn(_DO_NOT_DELETE, text)
+        outside = text.replace(fence.RECORDS_ARE_NOT_TO_BE_DELETED, "")
+        self.assertNotIn("delet", outside.lower())
+        self.assertNotIn("remove ", outside.lower())
 
     def test_it_makes_no_claim_about_what_the_update_would_deliver(self):
         """This function is not given the target version, and not every version
@@ -740,6 +816,225 @@ class TestTheRefusalSentence(_RegisteredAction):
         impostor = text.replace("then run this update again", "")
         self.assertNotEqual(impostor, text)
         self.assertNotIn("run this update again", impostor)
+
+
+class TestEveryFindingGetsARepairThatFitsIt(_RegisteredAction):
+    """★ ONE REPAIR PER FINDING, and the three failures that forced it.
+
+    (1) THE SENTENCE NAMED AN ACTION THIS SYSTEM CANNOT PERFORM. It told the
+    operator to finish the open work "or stop it". Finishing is real. There is no
+    stop: nothing in the shipped system closes out a run that cannot be completed,
+    so half the named repair had no command behind it. An operator who is told to do
+    something and cannot find the command improvises, and the improvisation
+    available at a folder of safety records is to delete one — which clears this
+    fence AND resets the count of what that window has already used to zero. That is
+    the reading-zero-when-the-truth-is-more failure this check exists to prevent,
+    reached by an operator doing what the system told them to.
+
+    (2) THE BRANCH THAT ASKED THE OPERATOR TO ACT WAS THE ONE WITH NO WARNING
+    AGAINST DELETION. Its sibling carried one. Every refusal carries it now,
+    because silence about deletion is not the same as warning against it.
+
+    (3) THE REPAIR WAS CHOSEN PER BRANCH, NOT PER FINDING. The selection was "is any
+    open run among the findings", so a single open run routed EVERY finding into the
+    open-run sentence: a run record that could not be read was named as work that
+    had been started, and "Make those readable" — the only repair that fits it — was
+    suppressed. Three further classes were handed a repair that cannot clear them at
+    all: a run id is not something an operator can make readable, and the update
+    tool's own folder is not inside the project's security folder.
+
+    A blocking condition whose named repair does not clear it is a state the
+    operator cannot leave, which is the one thing a gate must never create."""
+
+    def _fresh(self):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        return _Project(td.name)
+
+    def _every_blocking_class_from_real_state(self):
+        """``(condition, survey)`` for all seven blocking classes, each reached from
+        a real project state rather than a hand-built survey — so what is pinned
+        below is what an operator can actually be handed. The resolver case is last
+        because breaking the resolver stays broken for the rest of the test."""
+        out = []
+
+        p = self._fresh()
+        env = _mint(p.env_dir, "run-open")
+        _write_earlier_format_record(p.led_dir, env.ledger_scope)
+        out.append((fence.BLOCKING_OPEN_RUN_EARLIER_FORMAT, p.survey()))
+
+        p = self._fresh()
+        env = _mint(p.env_dir, "run-open")
+        path = _write_earlier_format_record(p.led_dir, env.ledger_scope)
+        os.chmod(path, 0)
+        try:
+            out.append((fence.BLOCKING_OPEN_RUN_RECORD_UNREADABLE, p.survey()))
+        finally:
+            os.chmod(path, 0o600)
+
+        p = self._fresh()
+        _mint(p.env_dir, "run-open")
+        os.chmod(str(p.env_dir), 0)
+        try:
+            out.append((fence.BLOCKING_OPEN_RUNS_NOT_ESTABLISHED, p.survey()))
+        finally:
+            os.chmod(str(p.env_dir), 0o700)
+
+        p = self._fresh()
+        _mint(p.env_dir, "run-open")
+        (p.env_dir / "corrupted-run.json").write_text("{not json", encoding="utf-8")
+        out.append((fence.BLOCKING_RUN_RECORD_UNREADABLE, p.survey()))
+
+        p = self._fresh()
+        _mint(p.env_dir, "run-open")
+        (p.env_dir / "run-open.json").rename(p.env_dir / "elsewhere.json")
+        out.append((fence.BLOCKING_RUN_RECORD_MISPLACED, p.survey()))
+
+        p = self._fresh()
+        _mint_with_an_unusable_identity(p.env_dir, "run-blank")
+        out.append((fence.BLOCKING_OPEN_RUN_IDENTITY_UNUSABLE, p.survey()))
+
+        p = self._fresh()
+        _mint(p.env_dir, "run-open")
+        _break_the_resolver(self)
+        out.append((fence.BLOCKING_SAFETY_CODE_UNAVAILABLE, p.survey()))
+        return out
+
+    def test_all_seven_classes_are_reachable_from_a_real_project_state(self):
+        """The precondition of every sweep below. A sweep over states that do not
+        produce the class they are labelled with measures nothing."""
+        seen = []
+        for condition, survey in self._every_blocking_class_from_real_state():
+            self.assertEqual([f.condition for f in survey.blocking], [condition])
+            seen.append(condition)
+        self.assertEqual(len(seen), 7)
+        self.assertEqual(len(set(seen)), 7)
+
+    def test_every_blocking_condition_has_a_clause_and_a_repair_of_its_own(self):
+        """Derived from the module by prefix, not listed here: an eighth blocking
+        condition added without a clause fails HERE rather than reaching an operator
+        as a refusal that names nothing."""
+        declared = {v for n, v in vars(fence).items()
+                    if n.startswith("BLOCKING_") and isinstance(v, str)}
+        self.assertEqual(len(declared), 7)
+        self.assertEqual(declared, set(fence._CONDITION_ORDER))
+        for condition in declared:
+            self.assertIn(condition, fence._REPAIR_GROUP_BY_CONDITION)
+            self.assertIn(condition, fence._FINDING_CLAUSE)
+        for group in fence._REPAIR_GROUP_BY_CONDITION.values():
+            self.assertIn(group, fence._REPAIR_CLAUSE)
+
+    def test_every_refusal_says_the_records_are_not_to_be_deleted(self):
+        """★ The one that closes the route. Not one branch: all seven."""
+        for condition, survey in self._every_blocking_class_from_real_state():
+            text = fence.ledger_epoch_refusal_sentence(survey)
+            self.assertIn(_DO_NOT_DELETE, text, condition)
+
+    def test_no_refusal_names_a_way_to_stop_work_this_system_cannot_stop(self):
+        """There is no operator-reachable close-out for a run that cannot be
+        completed. Saying nothing about stopping is defensible and true; naming it
+        is what sends an operator looking for a command that is not there."""
+        for condition, survey in self._every_blocking_class_from_real_state():
+            text = fence.ledger_epoch_refusal_sentence(survey).lower()
+            for banned in ("or stop it", "stop it", "abandon", "cancel"):
+                self.assertNotIn(banned, text, condition)
+
+    def test_make_those_readable_is_offered_only_where_it_clears_the_finding(self):
+        fits = {fence.BLOCKING_OPEN_RUNS_NOT_ESTABLISHED,
+                fence.BLOCKING_RUN_RECORD_UNREADABLE}
+        for condition, survey in self._every_blocking_class_from_real_state():
+            text = fence.ledger_epoch_refusal_sentence(survey)
+            self.assertEqual("Make those readable" in text,
+                             condition in fits, condition)
+            self.assertEqual(
+                "they are inside this system's own security folder" in text,
+                condition in fits, condition)
+
+    def test_finish_that_work_is_offered_only_where_it_clears_the_finding(self):
+        fits = {fence.BLOCKING_OPEN_RUN_EARLIER_FORMAT,
+                fence.BLOCKING_OPEN_RUN_RECORD_UNREADABLE}
+        for condition, survey in self._every_blocking_class_from_real_state():
+            text = fence.ledger_epoch_refusal_sentence(survey)
+            self.assertEqual("Finish that work" in text, condition in fits, condition)
+            self.assertEqual("has not been closed out" in text,
+                             condition in fits, condition)
+
+    def test_a_mixed_state_names_each_subject_under_the_repair_that_fits_it(self):
+        """The branch selection used to be "is any open run present", so this state
+        — one open run AND one unreadable run record — named a corrupt file as work
+        that had been started and suppressed the only repair that fits it."""
+        p = self._fresh()
+        env = _mint(p.env_dir, "run-open")
+        _write_earlier_format_record(p.led_dir, env.ledger_scope)
+        (p.env_dir / "corrupted-run.json").write_text("{not json", encoding="utf-8")
+        survey = p.survey()
+        self.assertEqual(sorted(f.condition for f in survey.blocking),
+                         sorted([fence.BLOCKING_OPEN_RUN_EARLIER_FORMAT,
+                                 fence.BLOCKING_RUN_RECORD_UNREADABLE]))
+        text = fence.ledger_epoch_refusal_sentence(survey)
+        self.assertIn("Finish that work", text)
+        self.assertIn("Make those readable", text)
+        # The open-work clause names the run and NOTHING ELSE: the corrupt file is
+        # not work that was started.
+        self.assertIn("has not been closed out: run-open.", text)
+        self.assertIn("corrupted-run.json", text)
+
+    def test_the_update_tool_is_not_described_as_the_projects_own_records(self):
+        """Its subject is the update tool's own folder. It is not a record of work,
+        it is not inside the project's security folder, and no permission change
+        clears it — three false claims in one sentence, with a repair that cannot
+        work. The repair that does work is refreshing the tool, which is reachable:
+        the toolkit-currency command touches only the toolkit directory and does not
+        route through the apply this fence sits in."""
+        p = self._fresh()
+        _mint(p.env_dir, "run-open")
+        _break_the_resolver(self)
+        survey = p.survey()
+        text = fence.ledger_epoch_refusal_sentence(survey)
+        self.assertIn("could not load the safety code", text)
+        self.assertIn("Refresh the update tool", text)
+        self.assertNotIn("Make those readable", text)
+        self.assertNotIn("they are inside this system's own security folder", text)
+
+    def test_a_record_stored_under_the_wrong_name_is_not_called_unreadable(self):
+        p = self._fresh()
+        _mint(p.env_dir, "run-open")
+        (p.env_dir / "run-open.json").rename(p.env_dir / "elsewhere.json")
+        text = fence.ledger_epoch_refusal_sentence(p.survey())
+        self.assertIn("does not match", text)
+        self.assertIn("backup", text)
+        self.assertNotIn("Make those readable", text)
+
+    def test_a_stray_json_that_is_not_an_object_is_not_only_called_unreadable(self):
+        """A readable file holding a JSON array lands in the same class as a file
+        that cannot be opened, and "make it readable" does nothing for it. The
+        clause covers both without pretending to tell them apart."""
+        p = self._fresh()
+        _mint(p.env_dir, "run-open")
+        (p.env_dir / "stray.json").write_text("[1, 2]", encoding="utf-8")
+        survey = p.survey()
+        self.assertEqual([f.condition for f in survey.blocking],
+                         [fence.BLOCKING_RUN_RECORD_UNREADABLE])
+        text = fence.ledger_epoch_refusal_sentence(survey)
+        self.assertIn("is not in the shape this system writes", text)
+        self.assertIn("restoring this project's security folder from a backup", text)
+
+    def test_these_pins_reject_the_sentence_they_replaced(self):
+        """GC-3: how many outcomes would satisfy the pins above? The impostor is the
+        exact sentence that shipped before this fix — silent about deletion, and
+        offering a stop with no command behind it."""
+        impostor = (
+            "this system has work that was started and has not been closed out. "
+            "Nothing was changed. What is still open: run-open. Finish that work "
+            "— or stop it — using the system exactly as it is now, then run this "
+            "update again.")
+        self.assertNotIn(_DO_NOT_DELETE, impostor)
+        self.assertIn("stop it", impostor.lower())
+        real = fence.ledger_epoch_refusal_sentence(
+            self._every_blocking_class_from_real_state()[0][1])
+        self.assertIn(_DO_NOT_DELETE, real)
+        self.assertNotIn("stop it", real.lower())
+        self.assertNotEqual(real, impostor)
 
 
 class TestTheDeclaredSetsAreDerivedNotRespelled(unittest.TestCase):
