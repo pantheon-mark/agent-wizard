@@ -25,6 +25,7 @@ capability_ids are exercised at that real path (see
 Uses stub/synthetic capability source only; no network, no real vendor SDK.
 """
 
+import ast
 import hashlib
 import json
 import os
@@ -41,6 +42,7 @@ sys.path.insert(0, str(_AGENTS_LIB))
 
 from external_write import capability_health  # noqa: E402
 from external_write import write_gate  # noqa: E402
+from external_write import run_envelope  # noqa: E402
 from external_write import lifecycle_state  # noqa: E402
 
 # Build-side owners of the four values capability_health.py duplicates by
@@ -839,41 +841,95 @@ class IdentityTwinTestBase(CapabilityHealthTestBase):
         with log_path.open("a", encoding="utf-8") as f:
             f.write(json.dumps({"capability_id": capability_id, "note": "test fixture"}) + "\n")
 
-    def _write_ledger_run(self, surface: str, op_kind: str = "field_write",
-                          window_id: str = "test_window", n: int = 1):
-        """(Fix 2, A4 post-merge review) Write a persisted blast-radius invocation ledger file in
-        the EARLIER record format -- a ``counts`` dict keyed by ``f"{surface}::{op_kind}"`` -- so a
-        test can simulate a real LIVE_BOUNDED pre-acceptance trial run having happened for a
-        capability_id/name without going through the whole write-gate call stack.
+    def _write_run_envelope(self, capability_id: str, op_kind: str = "field_write",
+                            run_id=None, run_state=None):
+        """Write ONE real run record on disk and return the blast-radius window identity it
+        names. Built through the run record's OWN dataclass and its OWN serializer, never a
+        hand-assembled dict, so the six inputs the window id is derived from are exactly the six
+        the shipped loader reads back.
 
-        THIS IS NO LONGER THE SHAPE ``write_gate.PersistentInvocationLedger`` WRITES, and the
-        docstring said it was. That key, and the helper that built it, are deleted; a current
-        record holds one ``reserved_units`` count named by its own declared scope. This fixture
-        is deliberately kept in the earlier format because the attribution loop it exercises is
-        the one that reads earlier-format records -- which are what a project that has not
-        upgraded still writes, and what every record already on an operator's disk is."""
+        FINALIZED by default, which is what every run record on the measured operator estate is
+        (26 of 26) -- and it matters twice: a finalized run is NOT spendable, so an attribution
+        that required spendability would attribute nothing on a real estate; and a finalized run
+        never appears in the orphaned-run list, so a fixture that adds one does not move the
+        project's overall verdict."""
+        run_id = run_id or f"run-for-{capability_id}"
+        reviewed_set = ({"id": "unit-1"},)
+        env = run_envelope.RunEnvelope(
+            run_id=run_id,
+            capability_id=capability_id,
+            op_kind=op_kind,
+            contract_hash="contract-hash",
+            implementation_hash="implementation-hash",
+            reviewed_set=reviewed_set,
+            reviewed_set_digest=run_envelope.compute_reviewed_set_digest(reviewed_set),
+            population_count=1,
+            stratification_summary={},
+            ceiling=None,
+            consent=None,
+            evidence_policy={},
+            tranches=(),
+            run_state=run_state or run_envelope.RUN_STATE_FINALIZED,
+        )
+        envelope_dir = self.project_root / run_envelope.DEFAULT_ENVELOPE_DIR
+        envelope_dir.mkdir(parents=True, exist_ok=True)
+        path = Path(run_envelope._envelope_path(run_id, str(envelope_dir)))
+        path.write_text(json.dumps(run_envelope._to_disk_dict(env)), encoding="utf-8")
+        return env.ledger_scope
+
+    def _write_ledger_run(self, window_id: str, entries=None, aggregate: int = 1,
+                          file_stem=None):
+        """Write ONE persisted blast-radius record in the EARLIER format -- the shape every
+        record already on an operator's disk is in, and everything a project that has not
+        upgraded still writes.
+
+        THE SHAPE IS THE ONE MEASURED ON THE REAL ESTATE: a whole-run total under the aggregate
+        key, plus (on 13 of the 15 real records) one per-action entry. It used to write a
+        per-action entry and NO total, which no writer has ever produced and which the strict
+        decoder refuses outright -- a fixture that had stopped being the thing it was named for.
+
+        ``file_stem`` defaults to the window id because that is what the real writer produces,
+        and is separable because the FILENAME IS A LOCATOR, NOT AN IDENTITY: on all 15 real
+        records the stem equals the stored window id, but both were written by the same act, so
+        comparing them establishes nothing. A test that varies one against the other is the only
+        way to show which of the two the attribution actually joins on."""
         ledger_dir = self.project_root / LEDGER_DIR_REL
         ledger_dir.mkdir(parents=True, exist_ok=True)
-        path = ledger_dir / f"{window_id}.ledger.json"
+        counts = {write_gate.AGGREGATE_LEDGER_KEY: aggregate}
+        counts.update(entries or {})
         payload = {
-            "schema": "invocation_ledger-v1",
+            "schema": write_gate.LEDGER_SCHEMA_V1,
             "ledger_window_id": window_id,
-            "counts": {f"{surface}::{op_kind}": n},
+            "counts": counts,
         }
+        path = ledger_dir / f"{file_stem or window_id}.ledger.json"
         path.write_text(json.dumps(payload), encoding="utf-8")
+        return path
+
+    def _write_current_format_ledger(self, scope, units: int = 1):
+        """Write ONE persisted blast-radius record in the CURRENT format, through the REAL
+        writer -- so the record under test is the producer's own output, and so the writer's own
+        lock file lands in the same directory (which is the fixture falsifier 2 needs: a
+        directory holding a zero-byte lock beside every record is what every project that has
+        ever run one operation has)."""
+        ledger = write_gate.PersistentInvocationLedger(
+            scope, ledger_dir=str(self.project_root / LEDGER_DIR_REL))
+        ledger.record(units)
+        return Path(ledger.path)
 
 
 class TestLedgerAttributionJoinsOnTheDeclaredSchema(IdentityTwinTestBase):
-    """The attribution loop splits a per-operation dictionary key to guess which
-    capability a run belonged to. The current record has no such key — one
-    ``reserved_units`` count named by the window's own scope — so it cannot be
-    attributed that way, and being unattributable is NOT the same finding as being
-    damaged: only damage may raise a health signal.
+    """WHOSE RECORD IS THIS? Answered from the identity the record DECLARES, or from a
+    recomputation against a run record that the blast-radius record could not have reached
+    -- never from a per-operation dictionary key, which was the outside-system name the
+    caller happened to choose and matched neither the capability's id nor its descriptor
+    name on the one real estate this was measured against.
 
-    WHICH RECORDS ARE THE CURRENT SHAPE IS ANSWERED BY THE TAG THE RECORD DECLARES,
-    never by which fields happen to be present. Two field presences are incidental
-    structure; the ``schema`` value is the declaration, and it is the same rule the
-    strict decoder joins on."""
+    THE THREE ANSWERS ARE THREE, NOT TWO. A record can name this capability (history), name
+    another one (not this capability's history), or name nobody this reader can establish --
+    and the third is reported as a state that could not be determined, never as an absence.
+    An absence is what licenses retiring a stale identity, and retiring one that carried real
+    runs destroys the only evidence they happened."""
 
     def _write_record(self, payload: dict, window_id: str = "w1"):
         ledger_dir = self.project_root / LEDGER_DIR_REL
@@ -881,40 +937,41 @@ class TestLedgerAttributionJoinsOnTheDeclaredSchema(IdentityTwinTestBase):
         (ledger_dir / f"{window_id}.ledger.json").write_text(
             json.dumps(payload), encoding="utf-8")
 
-    def _history(self, capability_id="cap-alpha", declared_name="cap-alpha"):
+    def _history(self, capability_id="cap-alpha"):
         return capability_health._ledger_run_history_for_twin(
-            self.project_root, capability_id, declared_name)
+            self.project_root, capability_id)
 
-    def test_a_current_shape_record_is_skipped_and_is_not_a_read_error(self):
-        self._write_record({
-            "schema": write_gate.LEDGER_SCHEMA_V2,
-            "ledger_window_id": "w1",
-            "scope": {"run_id": "r", "capability_id": "cap-alpha", "op_kind": "k",
-                      "contract_hash": "ch", "implementation_hash": "ih",
-                      "reviewed_set_digest": "rsd"},
-            "reserved_units": 3,
-        })
-        self.assertEqual(self._history(), (False, False))
+    def test_a_current_format_record_is_attributed_to_the_identity_it_declares(self):
+        # THE RECORD ANSWERS FOR ITSELF. The current format carries the whole six-part
+        # window identity and re-derives its own window id from it, so the reader learns
+        # whose record this is from the record, with no run record in hand at all. This
+        # test asserted the opposite -- that such a record is SKIPPED -- which was the
+        # honest answer while the only join available was a key that had been deleted.
+        scope = write_gate.LedgerScope(
+            run_id="r", capability_id="cap-alpha", op_kind="k",
+            contract_hash="ch", implementation_hash="ih", reviewed_set_digest="rsd")
+        self._write_current_format_ledger(scope, units=3)
+        self.assertEqual(self._history(), (True, False))
 
-    def test_a_current_shape_record_whose_scope_is_not_a_dict_is_still_recognised(self):
-        # THE DISCRIMINATOR IN ONE DIRECTION. A predicate keyed on two field
-        # PRESENCES sends this record on to the deleted key map, finds no `counts`
-        # dict and reports the file DAMAGED — a false health signal about a record
-        # that declares exactly which shape it is. The declaration decides.
+    def test_a_current_format_record_whose_scope_is_not_a_dict_is_a_read_error(self):
+        # A record that declares the current format and cannot produce the identity that
+        # format is defined by is DAMAGED, and damage is a finding this check must raise.
+        # It used to be reported as a clean (False, False) -- correct while the shape was
+        # merely unattributable-by-key, and wrong now that the same record is one the
+        # strict decoder refuses.
         self._write_record({
             "schema": write_gate.LEDGER_SCHEMA_V2,
             "ledger_window_id": "w1",
             "scope": "not-a-dict",
             "reserved_units": 3,
         })
-        self.assertEqual(self._history(), (False, False))
+        self.assertEqual(self._history(), (False, True))
 
     def test_a_record_that_merely_looks_current_is_not_treated_as_current(self):
-        # THE DISCRIMINATOR IN THE OTHER DIRECTION, and it is the one the standing
-        # rule is about: a record declaring some other schema, which happens to
-        # carry both of the fields the presence test looked for, must NOT be
-        # silently skipped as though it were the current shape. It is a shape this
-        # attribution does not understand, and that is a read error.
+        # A record declaring some other format, which happens to carry the fields the
+        # current one uses, must NOT be read as though it were current. Which shape a
+        # record is comes from the tag it declares, and the one decoder joins on that same
+        # declaration; a shape this reader cannot read is a state it could not determine.
         self._write_record({
             "schema": "invocation_ledger-v0-from-somewhere-else",
             "ledger_window_id": "w1",
@@ -923,31 +980,180 @@ class TestLedgerAttributionJoinsOnTheDeclaredSchema(IdentityTwinTestBase):
         })
         self.assertEqual(self._history(), (False, True))
 
-    def test_the_earlier_format_is_still_attributed_by_its_key(self):
-        # The positive control: the loop still does its job for the shape that HAS
-        # a key, so the two assertions above measure the skip and not a function
-        # that returns (False, False) for everything.
-        self._write_ledger_run(surface="cap-alpha", op_kind="field_write")
+    def test_the_earlier_format_is_attributed_by_recomputation_against_a_run_record(self):
+        # THE EARLIER FORMAT NAMES NOBODY BY ITSELF -- it carries a stored window id and no
+        # description of the run, so it cannot show whose it is. What can show it is a
+        # window id DERIVED from a run record's own six inputs equalling the id the record
+        # stores: two values from two different files, one of which cannot be forged into
+        # agreement without inverting the digest. This replaces the assertion that the
+        # earlier format is attributed BY ITS KEY, which is the reader being retired.
+        scope = self._write_run_envelope("cap-alpha")
+        self._write_ledger_run(scope.window_id,
+                               entries={"some-outside-system::field_write": 1})
         self.assertEqual(self._history(), (True, False))
+
+    def test_the_earlier_format_with_no_run_record_is_undetermined_never_absence(self):
+        # THE HARD CASE, AND THE WHOLE FAIL-DIRECTION DECISION IN ONE TEST. Run records
+        # are not durable; blast-radius records are. So a real long-lived project can hold
+        # exactly this: a record that certainly belongs to someone, with nothing left on
+        # disk to say who. "I could not determine" and "there is no history" are different
+        # findings and only the second may retire an identity.
+        self._write_ledger_run("some-window-id",
+                               entries={"some-outside-system::field_write": 1})
+        self.assertEqual(self._history(), (False, True))
+
+    def test_an_earlier_format_record_recomputing_to_another_capability_is_excluded(self):
+        # The other direction, and it is what keeps the undetermined answer above from
+        # being a function that blocks on everything: a record whose identity WAS
+        # established, and is somebody else's, is not this capability's history.
+        scope = self._write_run_envelope("cap_alpha")
+        self._write_ledger_run(scope.window_id,
+                               entries={"some-outside-system::field_write": 1})
+        self.assertEqual(self._history("cap-alpha"), (False, False))
+
+    def test_the_bare_total_shape_is_attributed_by_recomputation_like_any_other(self):
+        # The ordinary shape for an action that was never gated, and for a real first run:
+        # a whole-run total and no per-action entry at all (2 of the 15 real records).
+        # Nothing branches on the shape.
+        scope = self._write_run_envelope("cap-alpha")
+        self._write_ledger_run(scope.window_id, aggregate=3)
+        self.assertEqual(self._history(), (True, False))
+
+    def test_the_bare_total_shape_alone_still_establishes_no_identity(self):
+        # ★ THE SAME RECORD, THE SAME CONDITION FROM THE DECODER, TWO DIFFERENT IDENTITY
+        # ANSWERS. With no run record this record reads perfectly cleanly -- the decoder
+        # reports it as sound earlier-format, exactly as in the test above -- and reports
+        # that nobody established whose it is. If this reader keyed on the condition alone
+        # it would attribute this record to whichever capability happened to be asking.
+        # It keys on the identity verdict the decoder declares instead.
+        self._write_ledger_run("some-window-id", aggregate=3)
+        decode = write_gate.decode_ledger_file(
+            str(self.project_root / LEDGER_DIR_REL / "some-window-id.ledger.json"),
+            expected_scope=None)
+        self.assertFalse(decode.decoded)
+        self.assertEqual(decode.refusal.condition, write_gate.LEDGER_REFUSAL_SCHEMA_LEGACY_V1)
+        self.assertEqual(decode.refusal.legacy_history.identity_status,
+                         write_gate.LEDGER_LEGACY_IDENTITY_UNESTABLISHED)
+        self.assertEqual(self._history(), (False, True))
+
+    def test_an_unestablished_identity_never_names_an_owner_even_with_a_run_in_hand(self):
+        # THE IMPOSTOR, run against the pin. The two refusals below are identical in
+        # everything the reader could key on EXCEPT the identity verdict -- same condition,
+        # same total, same run identity supplied -- so a reader that keyed on the condition,
+        # or on the mere presence of a history, accepts both. Today's decoder cannot emit
+        # the first combination (it reports RECOMPUTED whenever it was given a run to
+        # recompute against), which is exactly why this is asserted at this function's own
+        # interface: what must not happen is that a record which says nobody established
+        # its identity gets attributed anyway.
+        scope = write_gate.LedgerScope(
+            run_id="r", capability_id="cap-alpha", op_kind="k",
+            contract_hash="ch", implementation_hash="ih", reviewed_set_digest="rsd")
+
+        def refusal(identity_status):
+            return write_gate.LedgerDecode(False, None, write_gate.LedgerRefusal(
+                write_gate.LEDGER_REFUSAL_SCHEMA_LEGACY_V1, "reason", "path",
+                write_gate.LegacyLedgerHistory(reserved_units=3,
+                                               identity_status=identity_status)))
+
+        self.assertIsNone(capability_health._owner_named_by(
+            refusal(write_gate.LEDGER_LEGACY_IDENTITY_UNESTABLISHED), scope))
+        self.assertEqual(capability_health._owner_named_by(
+            refusal(write_gate.LEDGER_LEGACY_IDENTITY_RECOMPUTED), scope), "cap-alpha")
+        # A refusal carrying no history at all names nobody either.
+        self.assertIsNone(capability_health._owner_named_by(
+            write_gate.LedgerDecode(False, None, write_gate.LedgerRefusal(
+                write_gate.LEDGER_REFUSAL_SCHEMA_LEGACY_V1, "reason", "path")), scope))
+
+    def test_the_filename_is_a_locator_and_the_stored_identity_is_what_is_joined_on(self):
+        # On all 15 real records the file stem EQUALS the stored window id, because the
+        # same act wrote both -- so a check that compared them would agree 15 times out of
+        # 15 and establish nothing. Here they are made to disagree, in both directions.
+        scope = self._write_run_envelope("cap-alpha")
+        # (a) the NAME matches the real window, the record inside says otherwise.
+        self._write_ledger_run("a-different-window", entries={"s::field_write": 1},
+                               file_stem=scope.window_id)
+        self.assertEqual(self._history(), (False, True))
+        # (b) the name is arbitrary and the record inside is this window's.
+        (self.project_root / LEDGER_DIR_REL / f"{scope.window_id}.ledger.json").unlink()
+        self._write_ledger_run(scope.window_id, entries={"s::field_write": 1},
+                               file_stem="not-a-window-id-at-all")
+        self.assertEqual(self._history(), (True, False))
+
+    def test_the_join_on_the_declared_identity_is_exact_never_folded(self):
+        # The two spellings ARE the twin shape this whole classification is about, so
+        # folding them here would hand every twin its canonical sibling's history and no
+        # twin could ever be retired. The question is whether THIS spelling ran.
+        scope = write_gate.LedgerScope(
+            run_id="r", capability_id="cap_alpha", op_kind="k",
+            contract_hash="ch", implementation_hash="ih", reviewed_set_digest="rsd")
+        self._write_current_format_ledger(scope, units=3)
+        self.assertEqual(self._history("cap-alpha"), (False, False))
+        # Anti-vacuous: the same record IS history for the identity it names.
+        self.assertEqual(self._history("cap_alpha"), (True, False))
+
+    def test_the_lock_file_beside_a_record_is_not_read_as_a_record(self):
+        # Every project that has ever run one operation has one of these per window, and
+        # they are zero bytes -- so an enumerator that did not filter would refuse on 15 of
+        # the 30 entries on the real estate and report every project damaged.
+        #
+        # ★ THE RECORD DELIBERATELY BELONGS TO SOMEBODY ELSE. Written the obvious way --
+        # the asking capability's own record -- this test passed whether or not the filter
+        # existed, because the record sorts before its own lock, attributes, and returns
+        # before the lock is ever reached. Measured: dropping the filter left this test
+        # green. The answer that discriminates is (False, False): the lock must be walked
+        # past, not short-circuited around.
+        scope = write_gate.LedgerScope(
+            run_id="r", capability_id="cap_alpha", op_kind="k",
+            contract_hash="ch", implementation_hash="ih", reviewed_set_digest="rsd")
+        record = self._write_current_format_ledger(scope, units=1)
+        lock = Path(str(record) + ".lock")
+        self.assertTrue(lock.exists(), "the real writer did not leave its lock file")
+        self.assertEqual(lock.stat().st_size, 0)
+        self.assertEqual(self._history("cap-alpha"), (False, False))
+
+    def test_an_absent_ledger_directory_is_no_history_and_not_an_error(self):
+        # The one sound absence, and the fresh-emit shape: no directory at all.
+        self.assertFalse((self.project_root / LEDGER_DIR_REL).exists())
+        self.assertEqual(self._history(), (False, False))
+
+    def test_an_unlistable_ledger_directory_is_an_error_not_an_absence(self):
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            self.skipTest("running as root -- permission bits do not block the listing")
+        ledger_dir = self.project_root / LEDGER_DIR_REL
+        ledger_dir.mkdir(parents=True, exist_ok=True)
+        original_mode = ledger_dir.stat().st_mode
+        ledger_dir.chmod(0o000)
+        try:
+            self.assertEqual(self._history(), (False, True))
+        finally:
+            ledger_dir.chmod(original_mode)
+
+    def test_a_record_that_is_not_json_is_an_error_not_an_absence(self):
+        ledger_dir = self.project_root / LEDGER_DIR_REL
+        ledger_dir.mkdir(parents=True, exist_ok=True)
+        (ledger_dir / "w1.ledger.json").write_text("{not json", encoding="utf-8")
+        self.assertEqual(self._history(), (False, True))
 
     def test_a_current_shape_record_does_not_manufacture_history_for_a_twin(self):
         # End to end, because the tuple above is only interesting for what it does
         # to the operator-visible verdict: a twin with no history of its own stays
         # `pending` (safe to retire) rather than becoming an identity conflict on
-        # the strength of a record that says nothing about it either way.
+        # the strength of a record that belongs to its already-built sibling.
+        #
+        # THE FIXTURE IS NOW THE PRODUCER'S OWN OUTPUT. It was a hand-assembled
+        # payload whose stored window id was the string "w1" while its scope derives
+        # a digest -- a record no writer has ever produced and which the strict
+        # decoder calls tampered. It passed anyway while the record was merely
+        # skipped for having no key, so nothing noticed the fixture had stopped being
+        # the shape it was named for.
         self._write_capability(
             "cap_alpha", _CLEAN_CAPABILITY_SOURCE.format(display_name="Cap Alpha"))
         self._write_descriptor_set([
             {"id": "cap-alpha", "name": "cap-alpha", "accepted": False},
         ])
-        self._write_record({
-            "schema": write_gate.LEDGER_SCHEMA_V2,
-            "ledger_window_id": "w1",
-            "scope": {"run_id": "r", "capability_id": "cap_alpha", "op_kind": "k",
-                      "contract_hash": "ch", "implementation_hash": "ih",
-                      "reviewed_set_digest": "rsd"},
-            "reserved_units": 3,
-        })
+        self._write_current_format_ledger(write_gate.LedgerScope(
+            run_id="r", capability_id="cap_alpha", op_kind="k",
+            contract_hash="ch", implementation_hash="ih", reviewed_set_digest="rsd"), units=3)
         records = capability_health.check_capabilities(self.project_root)
         self.assertEqual(self._record_for(records, "cap-alpha")["health"], "pending")
 
@@ -1046,12 +1252,23 @@ class TestIdentityTwinWithStateIsConflict(IdentityTwinTestBase):
         # trial path (a DECLARED, not-yet-accepted descriptor entry is enough to authorize that
         # path -- see write_gate.py's `_declared_entry`). Silently tombstoning that would discard
         # genuine run history -- this must be identity_conflict, never pending.
+        #
+        # THE FIXTURE NOW CARRIES THE RUN RECORD THE ATTRIBUTION JOINS ON. Without it this
+        # test still passed -- through the could-not-determine arm -- which would have made
+        # it agree with a function that attributes nothing at all.
         self._write_capability(
             "cap_alpha", _CLEAN_CAPABILITY_SOURCE.format(display_name="Cap Alpha"))
         self._write_descriptor_set([
             {"id": "cap-alpha", "name": "cap-alpha", "accepted": False},
         ])
-        self._write_ledger_run(surface="cap-alpha", op_kind="field_write")
+        scope = self._write_run_envelope("cap-alpha")
+        self._write_ledger_run(scope.window_id,
+                               entries={"some-outside-system::field_write": 1})
+        self.assertEqual(
+            capability_health._ledger_run_history_for_twin(self.project_root, "cap-alpha"),
+            (True, False),
+            "the fixture must reach identity_conflict through ATTRIBUTED history, not "
+            "through a state that could not be determined")
 
         records = capability_health.check_capabilities(self.project_root)
         twin = self._record_for(records, "cap-alpha")
@@ -1062,39 +1279,66 @@ class TestIdentityTwinWithStateIsConflict(IdentityTwinTestBase):
         real = self._record_for(records, "cap_alpha")
         self.assertEqual(real["health"], "green")
 
-    def test_never_accepted_twin_with_ledger_run_attributed_by_name_is_identity_conflict(self):
-        # `_ledger_run_history_for_twin` matches a ledger key's SURFACE component against the
-        # twin entry's `id` OR its `name` -- so a run attributed via the entry's `name` (rather
-        # than its `id`) must be caught too, not just an exact-id match. (This comment used to
-        # read "the write-gate's own op->capability join matches op.surface against a descriptor
-        # entry's `id` OR `name`". That join is now identity-selected and reads neither the
-        # surface nor the name; the LEDGER is still surface-keyed, which is what this heuristic
-        # -- and the disclosed bound on it in `_ledger_run_history_for_twin`'s docstring --
-        # actually rest on.)
+    def test_a_run_is_never_attributed_by_the_outside_system_name_or_the_descriptor_name(self):
+        # THIS TEST ASSERTED THE OPPOSITE, AND THE THING IT ASSERTED IS THE DEFECT. It
+        # required a run to be attributed to a twin because the record's per-operation key
+        # began with the twin's descriptor NAME. That key is the outside-system name the
+        # caller chose; on the one real operator estate this was measured against it equals
+        # neither the capability's id nor its descriptor name, so the capability with 26
+        # runs and 13 records reported no history at all. Same fixture, inverted: the record
+        # belongs to the built capability whose run record recomputes to it, and the twin
+        # whose descriptor NAME the key happens to carry gets no history from it.
         self._write_capability(
             "cap_alpha", _CLEAN_CAPABILITY_SOURCE.format(display_name="Cap Alpha"))
         self._write_descriptor_set([
             {"id": "cap-alpha", "name": "cap-alpha-display-name", "accepted": False},
         ])
-        self._write_ledger_run(surface="cap-alpha-display-name", op_kind="bounded_sample")
+        scope = self._write_run_envelope("cap_alpha", op_kind="bounded_sample")
+        self._write_ledger_run(
+            scope.window_id,
+            entries={"cap-alpha-display-name::bounded_sample": 1})
 
         records = capability_health.check_capabilities(self.project_root)
         twin = self._record_for(records, "cap-alpha")
-        self.assertEqual(twin["health"], "identity_conflict")
+        self.assertEqual(twin["health"], "pending")
 
     def test_twin_ledger_run_for_a_different_capability_does_not_affect_this_twin(self):
-        # Anti-vacuous contrast: a ledger file with run history for an UNRELATED surface must not
-        # cause a false identity_conflict for this twin.
+        # Anti-vacuous contrast: a ledger record whose identity was ESTABLISHED, and is
+        # somebody else's, must not cause a false identity_conflict for this twin. The run
+        # record is what establishes it; the fixture used to rely on the record's key not
+        # matching a string, which is the join being retired.
         self._write_capability(
             "cap_alpha", _CLEAN_CAPABILITY_SOURCE.format(display_name="Cap Alpha"))
         self._write_descriptor_set([
             {"id": "cap-alpha", "name": "cap-alpha", "accepted": False},
         ])
-        self._write_ledger_run(surface="totally_unrelated_surface", op_kind="field_write")
+        scope = self._write_run_envelope("cap_alpha")
+        self._write_ledger_run(scope.window_id,
+                               entries={"totally_unrelated_surface::field_write": 1})
 
         records = capability_health.check_capabilities(self.project_root)
         twin = self._record_for(records, "cap-alpha")
         self.assertEqual(twin["health"], "pending")
+
+    def test_a_record_nobody_can_be_established_for_blocks_the_retirement(self):
+        # The same project as the test above with the ONE run record removed -- the shape a
+        # long-lived project reaches, because run records are not durable and blast-radius
+        # records are. The twin is no longer safe to retire, and it is not claimed to have
+        # run either: what changed is that this reader can no longer tell.
+        self._write_capability(
+            "cap_alpha", _CLEAN_CAPABILITY_SOURCE.format(display_name="Cap Alpha"))
+        self._write_descriptor_set([
+            {"id": "cap-alpha", "name": "cap-alpha", "accepted": False},
+        ])
+        self._write_ledger_run("some-window-id",
+                               entries={"totally_unrelated_surface::field_write": 1})
+        self.assertEqual(
+            capability_health._ledger_run_history_for_twin(self.project_root, "cap-alpha"),
+            (False, True))
+
+        records = capability_health.check_capabilities(self.project_root)
+        twin = self._record_for(records, "cap-alpha")
+        self.assertEqual(twin["health"], "identity_conflict")
 
 
 class TestNonTwinDescriptorOnlyEntryUnaffected(IdentityTwinTestBase):
@@ -1115,6 +1359,107 @@ class TestNonTwinDescriptorOnlyEntryUnaffected(IdentityTwinTestBase):
         self.assertEqual(ghost["health"], "red")
         self.assertIsNone(ghost["identity_twin_of"])
         self.assertIsNone(ghost["operator_message"])
+
+
+class TestAttributionIsAUxAffordanceAndNotASafetySignal(IdentityTwinTestBase):
+    """Precision is a UX affordance, never a safety input. Whether attribution resolves
+    changes WHAT THE OPERATOR IS TOLD about one descriptor entry; it must not change the
+    project's verdict, because a verdict that moves with how much a reader could work out
+    is a verdict that can be moved by deleting a file."""
+
+    def test_the_projects_verdict_is_identical_whether_or_not_attribution_resolves(self):
+        self._write_capability(
+            "cap_alpha", _CLEAN_CAPABILITY_SOURCE.format(display_name="Cap Alpha"))
+        self._write_descriptor_set([
+            {"id": "cap-alpha", "name": "cap-alpha", "accepted": False},
+        ])
+        scope = self._write_run_envelope("cap_alpha")
+        self._write_ledger_run(scope.window_id,
+                               entries={"some-outside-system::field_write": 1})
+
+        resolved_status = capability_health.overall_status(self.project_root)
+        resolved_health = self._record_for(
+            capability_health.check_capabilities(self.project_root), "cap-alpha")["health"]
+
+        # ONE change: the run record this reader recomputes against is gone.
+        (self.project_root / run_envelope.DEFAULT_ENVELOPE_DIR
+         / f"{run_envelope._safe_run_id('run-for-cap_alpha')}.json").unlink()
+
+        unresolved_status = capability_health.overall_status(self.project_root)
+        unresolved_health = self._record_for(
+            capability_health.check_capabilities(self.project_root), "cap-alpha")["health"]
+
+        # The whole composite status object, not a chosen subset of it.
+        self.assertEqual(resolved_status, unresolved_status)
+        # ...and the fixtures really did differ, so the equality above is not the trivial
+        # equality of two identical runs.
+        self.assertEqual(resolved_health, "pending")
+        self.assertEqual(unresolved_health, "identity_conflict")
+
+
+class TestTheEarlierFormatHasExactlyOneReader(unittest.TestCase):
+    """The strict decoder reads an earlier-format record's numbers by matching a
+    per-operation key against the WHOLE expected action suffix, and refuses the entire
+    record on any entry it cannot recognise. This module used to read the same map with a
+    split on the first separator and a match against a capability id -- two readers of one
+    map, with rules that disagree about which records are readable at all.
+
+    Retired, not reconciled: a second copy of a classification decision IS the defect, and
+    the way to show it is gone is structural."""
+
+    def _tree(self):
+        source = Path(capability_health.__file__).read_text(encoding="utf-8")
+        return ast.parse(source), source
+
+    def _string_constants(self, tree):
+        return [n.value for n in ast.walk(tree)
+                if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+
+    def test_this_module_never_splits_a_ledger_key(self):
+        tree, _ = self._tree()
+        splitters = [
+            (n.lineno, n.func.attr) for n in ast.walk(tree)
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+            and n.func.attr in ("split", "rsplit", "partition", "rpartition")]
+        self.assertEqual(splitters, [])
+
+    def test_this_module_carries_no_second_spelling_of_the_record_format(self):
+        tree, _ = self._tree()
+        constants = self._string_constants(tree)
+        for literal in ("::", "counts", write_gate.AGGREGATE_LEDGER_KEY,
+                        write_gate.LEDGER_SCHEMA_V1, write_gate.LEDGER_SCHEMA_V2):
+            self.assertEqual(constants.count(literal), 0,
+                             f"{literal!r} is spelled in this module again")
+        # POSITIVE CONTROL, and it measures the same thing the assertions above do: the
+        # same query over the same source does find a ledger-related string literal this
+        # module legitimately owns. A zero from a structural query is as suspect as a zero
+        # from a text search. (The record-suffix literal is deliberately NOT the control
+        # any more: this module now takes that value from its owner rather than spelling
+        # it, which is the same rule the assertions above enforce.)
+        self.assertEqual(constants.count(capability_health.LEDGER_DIR_REL), 1)
+
+    def test_the_owner_of_a_record_is_established_through_the_one_decoder(self):
+        # Scoped to the function that answers "whose record is this", not to the module:
+        # a delegation pin that any call anywhere satisfies is satisfied by a module that
+        # also keeps its own parse.
+        tree, _ = self._tree()
+        owner_fns = [n for n in ast.walk(tree)
+                     if isinstance(n, ast.FunctionDef)
+                     and n.name == "_ledger_record_owner"]
+        self.assertEqual(len(owner_fns), 1)
+        called = {n.func.attr for n in ast.walk(owner_fns[0])
+                  if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)}
+        self.assertIn("decode_ledger_file", called)
+        # ...and it is the ONLY thing that function reads a record through.
+        self.assertEqual(called, {"decode_ledger_file"})
+        # POSITIVE CONTROL: the identical query, over a different function in the same
+        # module, recovers that function's own attribute calls -- so the set above is what
+        # this function does, not what the query can see.
+        other = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)
+                 and n.name == "_has_acceptance_audit_record"]
+        self.assertEqual(len(other), 1)
+        self.assertTrue({n.func.attr for n in ast.walk(other[0])
+                         if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)})
 
 
 class TestPathConstantsAntiDrift(unittest.TestCase):
@@ -1148,16 +1493,21 @@ class TestPathConstantsAntiDrift(unittest.TestCase):
             write_gate.PAUSED_MECHANISMS_DIR,
         )
 
-    def test_ledger_schema_current_matches_write_gate_ledger_schema_v2(self):
-        # The fifth duplicated-by-value constant, and the reason it is one: the
-        # ledger-attribution loop has to recognise the CURRENT record shape to
-        # skip it, and it recognises it by the tag the record DECLARES. If the
-        # owner bumps the tag and this copy does not follow, every current record
-        # stops being recognised and starts being reported as damaged.
-        self.assertEqual(
-            capability_health.LEDGER_SCHEMA_CURRENT,
-            write_gate.LEDGER_SCHEMA_V2,
-        )
+    def test_no_record_format_tag_is_duplicated_into_this_module_at_all(self):
+        # THE PIN THIS REPLACES HELD A DUPLICATE THAT NO LONGER EXISTS. A copy of the
+        # current format's tag was kept here so the attribution loop could recognise the
+        # shape it had no key for and skip it. Nothing here recognises a record's format
+        # any more -- the one decoder does, and it joins on the same declaration -- so the
+        # copy is gone, and what is pinned now is that no such copy comes back. A pin over
+        # a deleted duplicate would agree with everything.
+        self.assertFalse(hasattr(capability_health, "LEDGER_SCHEMA_CURRENT"))
+        source = Path(capability_health.__file__).read_text(encoding="utf-8")
+        constants = [n.value for n in ast.walk(ast.parse(source))
+                     if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+        self.assertEqual(constants.count(write_gate.LEDGER_SCHEMA_V2), 0)
+        # Positive control: the query does find the one ledger-related literal this module
+        # still legitimately owns and pins by value in this same class.
+        self.assertEqual(constants.count(capability_health.LEDGER_DIR_REL), 1)
 
     def test_migration_queue_rel_matches_upgrade_reconcile_constant(self):
         self.assertEqual(

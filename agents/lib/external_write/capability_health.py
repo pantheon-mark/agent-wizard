@@ -71,7 +71,7 @@ reused rather than a second hand-rolled fold) to the SAME identity as some OTHER
 a real source file on disk. If it does not, nothing changes — RED, as always. If it does, the twin
 is classified by whether it carries any recorded STATE of its own (``accepted: true`` on its own
 descriptor entry, a pause marker, a queued migration, an acceptance-audit record, a persisted
-blast-radius invocation-ledger run under its own descriptor id/name — see "Ledger-attributed run
+blast-radius invocation-ledger run belonging to a window it opened — see "Ledger-attributed run
 history" below, a never-accepted twin can still have run through the write-gate's LIVE_BOUNDED
 pre-acceptance trial path — or an unreadable/ambiguous read on any of those): no state at all →
 ``PENDING`` (tombstone-eligible — safe to retire, ``"inbox-management"``'s actual estate shape);
@@ -89,24 +89,33 @@ accepted) descriptor entry — the pre-acceptance trial every capability goes th
 operator ever approves it. A never-accepted twin can therefore still carry real recorded run
 history of its own via that path, persisted in
 ``security/invocation_ledgers/*.ledger.json`` (``write_gate.PersistentInvocationLedger``).
-``_ledger_run_history_for_twin`` looks for a ledger key whose surface component equals the twin's
-``id`` or ``name`` — a key of the form ``f"{op.surface}::{op.op_kind}"``, which is the EARLIER
-record format. THAT KEY IS DELETED: a current record holds one ``reserved_units`` count named by
-the window's own declared scope, carries no per-operation key, and is SKIPPED by that check rather
-than read as damaged. So the attribution below answers about earlier-format records — which is
-every record already on an operator's disk, and everything a project that has not upgraded still
-writes — and attribution from a current record's declared scope is separate, unbuilt work.
+``_ledger_run_history_for_twin`` asks, of every record in that directory, WHOSE WINDOW IT IS —
+and it asks the one decoder, which is the only thing in this package that reads a blast-radius
+record. A CURRENT-format record declares its own six-part window identity and re-derives its own
+window id from it, so it names its owner outright. An EARLIER-format record declares nothing: it
+carries a stored window id and no description of the run, so its owner is established by deriving
+a window id from a separate run record's own six inputs and finding it equal to the one the ledger
+stores. Two files, two sources, and a digest over all six inputs between them.
 
-DISCLOSED BOUND, not silent: that surface component does NOT establish which descriptor entry
-authorized the write. The write-gate lookups (``_covering_entry``, ``_declared_entry``,
-``resolve_effective_cap``) select a descriptor entry by the RUNNING CAPABILITY'S IDENTITY at the
-op's effective risk class; ``op.surface`` names the external place the write lands and is not part
-of that selection. A capability whose surface differs from its declared id therefore leaves ledger
-keys this check does not recognise, so an absent match is NOT proof that nothing ran. The check is
-retained because a match is still worth acting on — silently tombstoning a twin that authorized
-real external writes would discard genuine run history, which is exactly the case
-``IDENTITY_CONFLICT`` (never ``PENDING``) exists to catch — but it is a heuristic, and closing the
-gap belongs with the ledger re-key that makes the ledger identity-keyed.
+THREE ANSWERS, NOT TWO, and the third is the point. A record can belong to this capability, belong
+to another one, or belong to somebody this reader cannot establish — and the third is reported as
+a state that could not be determined, never as an absence. Only an absence licenses retiring an
+identity, and retiring one that carried real runs deletes the only evidence they happened. The
+third answer is ordinary rather than exceptional: run records are not durable while blast-radius
+records are, so a long-lived project can hold a record that certainly belongs to someone with
+nothing left on disk to say who.
+
+WHAT WAS RETIRED, because the surface it read is not an identity. This check used to match the
+earlier format's per-operation key — ``f"{op.surface}::{op.op_kind}"`` — against the twin's ``id``
+or its descriptor ``name``. ``op.surface`` names the external place a write lands, is chosen by
+whatever built the operation, and is legitimately many-to-one across capabilities; the write-gate
+lookups (``_covering_entry``, ``_declared_entry``, ``resolve_effective_cap``) never consult it when
+selecting which descriptor entry authorized a write. On the one real operator estate this was
+measured against it equalled neither the capability's id nor its descriptor name, so a capability
+with 26 finalized runs and 13 records holding 25 spent units reported no run history and no error.
+Not a warning and not a degraded answer: a confident false one, in the direction that discards
+evidence.
+
 A missing/absent file (nothing yet written) is a NORMAL, non-error input for
 every one of these checks — it is only an EXISTING-but-unreadable/malformed
 file that signals ``state_read_error`` or the descriptor-enumeration sentinel
@@ -222,7 +231,7 @@ import stat
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 # sys.path bootstrap: mirrors scan.py's own convention so this module also
 # works if ever run/imported in a context where the ``external_write``
@@ -236,6 +245,13 @@ if __package__ in (None, ""):  # pragma: no cover - only true when run as a scri
 
 from external_write import scan  # noqa: E402
 from external_write import run_envelope  # noqa: E402
+# THE ONE READER OF A BLAST-RADIUS RECORD, imported rather than re-implemented.
+# Whether a record can be read, which format it is in, whether its identity holds
+# up and whose window it belongs to are all decided in exactly one place. This
+# surface used to answer the last of those itself, from a per-operation key the
+# record's writer no longer produces, with a rule that disagreed with the
+# decoder's about which records are readable at all -- two readers of one map.
+from external_write import write_gate  # noqa: E402
 # DISCOVERY, and the single home of every instruction this surface hands over.
 #
 # `trial_journal` carries the read-only scan of the durable trial records a killed
@@ -304,15 +320,12 @@ ACCEPTANCE_LOG_REL = "security/capability_acceptance_log.jsonl"
 # `write_gate.PersistentInvocationLedger`.
 LEDGER_DIR_REL = "security/invocation_ledgers"
 
-# The CURRENT ledger record's declared schema tag -- duplicated by value from
-# write_gate.LEDGER_SCHEMA_V2, pinned equal by
-# TestPathConstantsAntiDrift.test_ledger_schema_current_matches_write_gate_ledger_schema_v2, the
-# same discipline as every constant above it. Used ONLY by `_ledger_run_history_for_twin`, to
-# recognise the shape it cannot attribute by key. It is the record's DECLARED value: which shape a
-# record is must never be inferred from which fields happen to be present in it, and the strict
-# decoder joins on this same declaration. If the owner bumps the tag without this copy following,
-# the anti-drift test above fails rather than every current record silently reading as damaged.
-LEDGER_SCHEMA_CURRENT = "invocation_ledger-v2"
+# NO COPY OF THE RECORD FORMAT'S TAG LIVES HERE, and its removal is the point rather
+# than tidying. One was kept while this module recognised the current record shape
+# itself, in order to skip the shape it had no key to attribute. Nothing here
+# recognises a record's format any more: the one decoder does, it joins on the same
+# declaration, and a second copy of a classification decision is the defect it looks
+# like it is protecting against. A test pins that no such copy comes back.
 
 # Bounded so a hung/broken capability import can never hang this checker.
 IMPORT_TIMEOUT_SECONDS = 20
@@ -543,99 +556,200 @@ def _has_acceptance_audit_record(project_root: Path, capability_id: str) -> Tupl
     return False, False
 
 
-def _ledger_run_history_for_twin(project_root: Path, capability_id: str,
-                                 declared_name: Any) -> Tuple[bool, bool]:
-    """(Fix 2, A4 post-merge review) Returns ``(has_run, read_error)``: ``has_run`` is True iff
-    ANY persisted blast-radius invocation ledger
-    (``security/invocation_ledgers/*.ledger.json`` — ``write_gate.PersistentInvocationLedger``'s
-    own write target) in the EARLIER RECORD FORMAT carries a ``counts`` key whose surface
-    component (``f"{op.surface}::{op.op_kind}"``) equals ``capability_id`` or
-    ``declared_name``. That per-operation key, and the helper that built it, are DELETED: a
-    current record holds one ``reserved_units`` count named by the window's own declared scope
-    and carries no key to match against anything, so a record declaring the current schema is
-    skipped by the loop below and attribution from its declared scope is a separate piece of
-    work. This function therefore answers about the earlier format only, and answers
-    ``(False, False)`` — not "damaged" — for the current one. Used ONLY to classify a descriptor-only identity TWIN (see
-    ``_find_identity_twin``) as carrying real history (``identity_conflict``) rather than being
-    safely tombstone-eligible (``pending``) -- see the module docstring's "Ledger-attributed run
-    history" section for why a never-accepted twin can still have real run history via the
-    write-gate's LIVE_BOUNDED pre-acceptance trial path.
+def _verified_run_scopes(project_root: Path) -> List[write_gate.LedgerScope]:
+    """Every run record on disk, as the six-part blast-radius window identity it declares.
 
-    Attribution is a HEURISTIC, not proof -- see the module docstring's disclosed bound. The
-    write-gate lookups (``_covering_entry``, ``_declared_entry``) select a descriptor entry by the
-    RUNNING CAPABILITY'S IDENTITY at the op's effective risk class; ``op.surface`` is not part of
-    that selection, so a ledger key's surface component neither names the authorizing entry nor,
-    when it fails to match, establishes that nothing ran. Both ``capability_id`` and
-    ``declared_name`` (the twin's own descriptor ``name`` field, passed by the caller) are checked
-    so the heuristic catches as much as it can; an absent match is not evidence of absence.
+    WHY THE RUN RECORDS AT ALL, when the reader is asking about a ledger. An EARLIER-FORMAT
+    blast-radius record carries a stored window id and no description of the run, so it
+    cannot show whose it is; the only evidence of ownership that format admits is a window
+    id DERIVED from a run record's own six inputs matching the id the ledger stores. Two
+    files, two sources — and the derivation is a digest over all six inputs, so a run record
+    cannot be edited into claiming somebody else's ledger without inverting it.
 
-    An ABSENT ledger directory is normal: ``(False, False)`` -- nothing has ever run, for this id
-    or any other. An EXISTING-but-unlistable directory, or any EXISTING ledger file that is
-    unreadable, not valid JSON, not a JSON object, or whose ``counts`` is not a JSON object, sets
-    ``read_error=True`` (folded into the twin's ``has_state`` verdict by the caller, exactly like
-    every other state-read failure in this module — never silently "no run history"). A
-    non-string counts key is treated the same way -- unreadable, not absent."""
+    NOT FILTERED ON SPENDABILITY, and that is measured rather than assumed: on the operator
+    estate this was checked against, 26 of 26 run records are FINALIZED and therefore NOT
+    spendable, so a filter on spendability would have attributed nothing at all there.
+    Spendability is about whether a run may still write; this asks who a record belonged to,
+    which a closed run answers as well as an open one.
+
+    FAIL-SOFT ON PURPOSE, because of what the caller does with silence. The survey below
+    reports an unreadable directory or file rather than raising, and a run record this
+    cannot read simply is not in the returned set — which makes some ledger record
+    unattributable, which the caller reports as a state it could not determine. So a run
+    record that could not be read degrades this to "I cannot tell", never to "nothing ran"."""
+    survey = run_envelope.survey_run_envelopes(str(project_root))
+    envelope_dir = os.path.join(str(project_root), run_envelope.DEFAULT_ENVELOPE_DIR)
+    scopes: List[write_gate.LedgerScope] = []
+    for summary in survey.summaries:
+        envelope = run_envelope.load_run_envelope(summary.run_id, envelope_dir=envelope_dir)
+        try:
+            scopes.append(envelope.ledger_scope)
+        except ValueError:
+            # A run record missing part of its identity cannot name a window. The
+            # scope refuses to exist rather than hashing a half-empty identity into
+            # a plausible-looking digest, and that refusal is the right answer here:
+            # this run corroborates nothing.
+            continue
+    return scopes
+
+
+def _owner_named_by(decode: Any, scope: Optional[write_gate.LedgerScope]) -> Optional[str]:
+    """The capability_id one decode of one blast-radius record establishes, or None if that
+    decode establishes nobody. ``scope`` is the run identity that decode was given, if any.
+
+    THE TWO WAYS A RECORD CAN NAME ITS OWNER, and they are different in kind:
+
+      * THE CURRENT FORMAT DECLARES IT. The record carries the whole six-part identity and
+        re-derives its own window id from it, so a reader with no run record in hand still
+        learns whose it is, and learns it from a value the record states rather than from
+        anything incidental to it. That identity is corroborated by nothing outside the
+        record — which is exactly why it may answer "has this capability run" and may never
+        stand behind a write. This function is only ever asked the first question.
+      * THE EARLIER FORMAT DECLARES NOTHING. It reports what it says was set aside and, with
+        it, whether anybody established WHOSE it is — RECOMPUTED when the reader derived a
+        window id from a verified run's own inputs and the record's stored id equalled it,
+        UNESTABLISHED when there was no run to derive anything from. Both arrive under the
+        SAME refusal condition, so keying on the condition would attribute a record that
+        names nobody to whichever capability happened to be asking. The identity verdict is
+        what is joined on.
+
+    A file that is absent by the time it is read names nobody: something listed it a moment
+    ago, so its disappearance is not evidence that nothing ran in it."""
+    if decode.decoded:
+        state = decode.state
+        if state.verification_status == write_gate.LEDGER_STATUS_ABSENT_FILE:
+            return None
+        record_scope = state.scope
+        if record_scope is None:
+            # No status that carries an identity reaches here without one; a future
+            # status that carries none resolves to "could not determine" rather than
+            # to an answer this reader made up.
+            return None
+        return record_scope.capability_id
+    if scope is None:
+        # An earlier-format record holds no identity to return. The name below comes
+        # from the run record that recognised it, so with no run in hand there is
+        # nothing this could answer WITH, let alone answer.
+        return None
+    history = decode.refusal.legacy_history
+    # THE IDENTITY VERDICT IS READ, NOT INFERRED FROM HAVING PASSED A RUN IN. Today the
+    # decoder reports RECOMPUTED whenever it was given a run to recompute against, so
+    # this comparison cannot currently disagree with the condition beside it -- and it
+    # is written this way anyway, because "I supplied a scope, therefore the identity
+    # was established" is a conclusion about the decoder's internals drawn from this
+    # function's own arguments. The verdict is a value the decoder states; a reader that
+    # inferred it instead would attribute silently and wrongly the day the decoder gains
+    # an arm that reads a record cleanly without establishing whose it is.
+    if (decode.refusal.condition == write_gate.LEDGER_REFUSAL_SCHEMA_LEGACY_V1
+            and history is not None
+            and history.identity_status == write_gate.LEDGER_LEGACY_IDENTITY_RECOMPUTED):
+        return scope.capability_id
+    return None
+
+
+def _ledger_record_owner(path: Path,
+                         run_scopes: Sequence[write_gate.LedgerScope]) -> Optional[str]:
+    """Which capability's window this ONE blast-radius record belongs to, or None if that
+    could not be established from what is on disk.
+
+    Read through the one decoder, once with no run identity in hand — which is enough for a
+    record that describes itself — and then, only if that established nobody, against each
+    run record in turn until one recognises it. The join is on the identity the record
+    VALIDATES, never on the file's name: on every record of the real operator estate the
+    file stem equals the stored window id, but the same act wrote both, so they agree by
+    construction and comparing them establishes only which file to open.
+
+    A record the first read refuses can still be recognised by a run record: the earlier
+    format has nothing to check its stored id against until one is supplied. A record in the
+    current format that refused with no run identity in hand refuses with one too — every
+    check it failed comes before the run-identity comparison — so the loop simply finds
+    nobody for it, which is the honest answer for a damaged record."""
+    owner = _owner_named_by(
+        write_gate.decode_ledger_file(str(path), expected_scope=None), None)
+    if owner is not None:
+        return owner
+    for scope in run_scopes:
+        owner = _owner_named_by(
+            write_gate.decode_ledger_file(str(path), expected_scope=scope), scope)
+        if owner is not None:
+            return owner
+    return None
+
+
+def _ledger_run_history_for_twin(project_root: Path,
+                                 capability_id: str) -> Tuple[bool, bool]:
+    """Returns ``(has_run, undetermined)``: ``has_run`` is True iff some persisted
+    blast-radius record (``security/invocation_ledgers/*.ledger.json`` —
+    ``write_gate.PersistentInvocationLedger``'s own write target) belongs to a window
+    ``capability_id`` opened. Used ONLY to classify a descriptor-only identity TWIN (see
+    ``_find_identity_twin``) as carrying real history (``identity_conflict``) rather than
+    being safely tombstone-eligible (``pending``) — see the module docstring's
+    "Ledger-attributed run history" section for why a never-accepted twin can still have
+    real run history via the write-gate's LIVE_BOUNDED pre-acceptance trial path.
+
+    ATTRIBUTION IS NO LONGER A HEURISTIC OVER A NAME, and the two answers it now gives are
+    different in strength, which is stated here rather than averaged into one sentence:
+
+      * A CURRENT-FORMAT record's owner is the identity THE RECORD DECLARES, checked for
+        internal consistency (its own six-part identity must re-derive the window id it
+        files itself under) and corroborated by nothing outside the record. That is enough
+        to answer this question and is explicitly not enough to authorize a write — which
+        this function never does, and could not: it reads no count and returns no number.
+      * An EARLIER-FORMAT record's owner is established by RECOMPUTATION against a separate
+        run record, which is a real join between two independent files.
+
+    What is gone is the guess this used to make: the earlier format's per-operation key was
+    ``f"{op.surface}::{op.op_kind}"``, and ``op.surface`` is the outside system's name,
+    chosen by whatever built the operation. On the one real operator estate this was
+    measured against, that name equalled neither the capability's id nor its descriptor
+    ``name``, so a capability with 26 finalized runs and 13 records holding 25 spent units
+    reported no run history and no error — a confident false answer in the direction that
+    destroys evidence. The descriptor ``name`` is no longer consulted at all; it is a
+    human-readable label, and joining a capability identity against one is the kind of raw
+    string join every trust-critical consumer in this package is forbidden.
+
+    THE FAIL DIRECTION, DECIDED AND STATED. "I could not determine whose this is" and "there
+    is no history" are different findings, and only the second may retire an identity. A
+    record whose owner could not be established therefore sets the SECOND element — the same
+    signal every other unreadable state file in this module raises, and the caller folds it
+    into the twin's ``has_state`` exactly the same way, so the twin is held for a person to
+    look at rather than silently discarded. This is reachable in normal operation and not
+    only under damage: run records are not durable while blast-radius records are, so a
+    long-lived project can hold a record that certainly belongs to someone with nothing left
+    on disk to say who. The cost is a stale descriptor entry that cannot be auto-retired;
+    the cost of the other direction is deleting the only evidence that runs happened.
+
+    An ABSENT ledger directory is normal: ``(False, False)`` — nothing has ever run, for
+    this id or any other, and this is the shape of every freshly built project. An
+    EXISTING-but-unlistable directory sets the second element, because an existing directory
+    nobody can list is not evidence that it is empty.
+
+    THE MATCH ON THE ESTABLISHED IDENTITY IS EXACT, never case- or separator-folded. Two
+    spellings of one identity is precisely the shape this classification exists to resolve,
+    so folding them here would hand every twin its canonical sibling's history and no twin
+    could ever be retired. The question is whether THIS spelling ran."""
     ledger_dir = project_root / LEDGER_DIR_REL
     try:
-        names = sorted(p.name for p in ledger_dir.iterdir() if p.name.endswith(".ledger.json"))
+        # The lock file the ledger takes per window is zero bytes and sits in this same
+        # directory, one per record. Reading one as a record would report every project
+        # that has ever run a single operation as damaged, so only records are read.
+        names = sorted(p.name for p in ledger_dir.iterdir()
+                       if p.name.endswith(write_gate.LEDGER_FILE_SUFFIX))
     except FileNotFoundError:
         return False, False
     except OSError:
         return False, True
 
-    surfaces = {capability_id}
-    if isinstance(declared_name, str) and declared_name:
-        surfaces.add(declared_name)
-
-    read_error = False
+    run_scopes = _verified_run_scopes(project_root)
+    undetermined = False
     for name in names:
-        path = ledger_dir / name
-        try:
-            text = path.read_text(encoding="utf-8")
-        except OSError:
-            read_error = True
+        owner = _ledger_record_owner(ledger_dir / name, run_scopes)
+        if owner is None:
+            undetermined = True
             continue
-        try:
-            data = json.loads(text)
-        except ValueError:
-            read_error = True
-            continue
-        if not isinstance(data, dict):
-            read_error = True
-            continue
-        # THE CURRENT RECORD SHAPE IS NOT ATTRIBUTABLE BY KEY, AND THAT IS NOT A
-        # READ ERROR. The per-operation dictionary key this loop splits was
-        # deleted: the window now holds one `reserved_units` count named by its
-        # own scope block, so there is no `surface::op_kind` string to match a
-        # capability id against. Such a record is SKIPPED here rather than
-        # reported as unreadable, because "I cannot attribute this by key" and
-        # "this file is damaged" are different findings and only the second may
-        # raise a health signal. Attribution from the record's own DECLARED scope
-        # -- which is the correct join and is available in this shape -- is the
-        # separate task that rewrites this function; wiring it in here would be a
-        # second implementation of it.
-        #
-        # WHICH SHAPE THIS IS, JOINED ON THE VALUE THE RECORD DECLARES. This
-        # tested two field presences (`reserved_units` present and `scope` a
-        # dict), which is identity inferred from incidental structure: it read a
-        # record declaring some other schema as current whenever those two fields
-        # happened to be there, and read a record declaring the current schema as
-        # DAMAGED whenever one of them was not. The record states its own schema
-        # and the strict decoder joins on that same statement.
-        if data.get("schema") == LEDGER_SCHEMA_CURRENT:
-            continue
-        counts = data.get("counts")
-        if not isinstance(counts, dict):
-            read_error = True
-            continue
-        for key in counts:
-            if not isinstance(key, str):
-                read_error = True
-                continue
-            surface = key.split("::", 1)[0]
-            if surface in surfaces:
-                return True, read_error
-    return False, read_error
+        if owner == capability_id:
+            return True, undetermined
+    return False, undetermined
 
 
 def _tombstone_eligible_message(cap_id: str, twin_of: str) -> str:
@@ -652,15 +766,24 @@ def _tombstone_eligible_message(cap_id: str, twin_of: str) -> str:
 
 def _identity_conflict_message(cap_id: str, twin_of: str) -> str:
     """(Task A4 / F-72) Plain-language guidance for an ``identity_conflict`` identity twin --
-    blocked, never silently discarded, because it carries real recorded history of its own."""
+    blocked, never silently discarded, because it carries recorded history of its own or
+    because this check could not establish that it does not.
+
+    THE LIST IN THIS SENTENCE NAMES EVERY WAY THIS STATE IS REACHED, including the one where
+    nothing was found and nothing could be ruled out either. That arm was always reachable --
+    any unreadable state file lands here -- and it is reachable in ordinary operation now that
+    a blast-radius record whose run record is gone resolves to "could not be established". A
+    sentence listing only the four positive findings tells an operator their entry carries a
+    flag or a marker it may not carry."""
     return (
         f'"{cap_id}" and "{twin_of}" are the SAME capability identity, spelled two different '
         "ways -- a letter-case or hyphen/underscore difference. But unlike a clean, "
         f'never-touched duplicate, "{cap_id}" carries its own recorded history (an acceptance '
-        "flag, a queued migration, a pause marker, or an acceptance-audit record), so it cannot "
-        f'simply be discarded. This needs a person to look at both "{cap_id}" and "{twin_of}" '
-        "and merge them into one -- decide which spelling is the real one going forward, and "
-        "fold the other one's history into it.")
+        "flag, a queued migration, a pause marker, an acceptance-audit record, or a recorded "
+        "run) -- or some of that could not be read, so it cannot be shown to be clean. Either "
+        f'way it cannot simply be discarded. This needs a person to look at both "{cap_id}" '
+        f'and "{twin_of}" and merge them into one -- decide which spelling is the real one '
+        "going forward, and fold the other one's history into it.")
 
 
 def _capability_source_files(project_root: Path) -> Dict[str, Path]:
@@ -962,16 +1085,6 @@ def check_capabilities(project_root: Any) -> List[Dict[str, Any]]:
     # (Task 4 / F-2) Same-id descriptor twins -- see `_same_id_unaccepted_conflict_ids`'s own
     # docstring for why this is a DIFFERENT check from the normalized-twin classification below.
     same_id_conflict_ids = _same_id_unaccepted_conflict_ids(descriptor_entries)
-    # (Fix 2, A4 post-merge review) capability_id -> declared `name`, for the ledger-attributed
-    # run-history check below (`_ledger_run_history_for_twin`). An EARLIER-FORMAT ledger record
-    # keyed its counts on `op.surface`, which the write-gate's descriptor join does NOT consult,
-    # so that check is a heuristic over both fields rather than an attribution. A CURRENT record
-    # has no such key at all and is skipped there -- see that function's docstring.
-    descriptor_name_by_id: Dict[str, Any] = {
-        entry.get("id"): entry.get("name")
-        for entry in descriptor_entries
-        if isinstance(entry.get("id"), str) and entry.get("id")
-    }
     source_files = _capability_source_files(root)
 
     # F-61 (Task A3): resolve each descriptor-only id to its OWNING module via the capability
@@ -1071,7 +1184,7 @@ def check_capabilities(project_root: Any) -> List[Dict[str, Any]]:
                 # section. Soundness fix: silently tombstoning that would discard genuine run
                 # history, so it must count as state too, exactly like the other four signals.
                 has_ledger_run, ledger_read_error = _ledger_run_history_for_twin(
-                    root, cap_id, descriptor_name_by_id.get(cap_id))
+                    root, cap_id)
                 has_state = (
                     accepted_flag or paused or pending_migration or state_read_error
                     or has_audit_record or audit_read_error
