@@ -129,6 +129,24 @@ def _sound(led, reserved_units):
             "reserved_units": reserved_units}
 
 
+def _sound_earlier_format(led, total=5):
+    """A well-formed EARLIER-FORMAT document for `led`, in the shape the records
+    on a real operator estate are actually in: a schema tag, a stored window id,
+    and a map holding the run's whole-run total.
+
+    IT REPLACES A FIXTURE THAT WAS NEVER AN EARLIER-FORMAT RECORD. The earlier
+    format was previously stood in for by taking the CURRENT document above and
+    swapping its schema tag -- a record carrying a scope block and a single count
+    under the old tag, which no writer has ever produced. That was invisible while
+    the tag alone decided the outcome, and the moment the earlier format started
+    being READ it stopped being the thing it was named for: the same input now
+    refuses for having no counts section at all. Measured on 15 real records, the
+    shape below is the one that exists."""
+    return {"schema": wg.LEDGER_SCHEMA_V1,
+            "ledger_window_id": led.ledger_scope.window_id,
+            "counts": {wg.AGGREGATE_LEDGER_KEY: total}}
+
+
 # ===========================================================================
 # THE LIVE FAIL-OPEN, closed. Driven through the REAL gate, because the claim is
 # about what the cap does -- not about what a decoder returns.
@@ -391,7 +409,11 @@ def _one_document_per_condition(led):
     cases = {
         wg.LEDGER_REFUSAL_NOT_A_MAPPING: ["not", "a", "mapping"],
         wg.LEDGER_REFUSAL_SCHEMA_ABSENT: without("schema"),
-        wg.LEDGER_REFUSAL_SCHEMA_LEGACY_V1: replacing("schema", wg.LEDGER_SCHEMA_V1),
+        # RETARGETED: a real earlier-format record, not the current one with its
+        # tag swapped. See `_sound_earlier_format` for why the old stand-in stopped
+        # exercising this condition the moment the earlier format was read rather
+        # than merely recognised.
+        wg.LEDGER_REFUSAL_SCHEMA_LEGACY_V1: _sound_earlier_format(led),
         wg.LEDGER_REFUSAL_SCHEMA_UNKNOWN: replacing("schema", "invocation_ledger-v9"),
         wg.LEDGER_REFUSAL_WINDOW_ID_ABSENT: without("ledger_window_id"),
         wg.LEDGER_REFUSAL_SCOPE_ABSENT: without("scope"),
@@ -619,9 +641,7 @@ class TestTheGatePinDiscriminatesAgainstItsSiblingRefusals(unittest.TestCase):
                 if document is None:
                     _seed(led, _sound(led, -1000))
                 else:
-                    _seed(led, {"schema": document,
-                                "ledger_window_id": led.ledger_scope.window_id,
-                                "reserved_units": 0})
+                    _seed(led, _sound_earlier_format(led))
                 dec = _gate(led)
                 # Both asserted BEFORE the detail is indexed, so a guard that
                 # stops firing fails on an assertion rather than on a KeyError or
@@ -867,18 +887,19 @@ class TestTheNamedRepairClearsTheConditionItIsNamedFor(unittest.TestCase):
     not cleared by what the other twelve are cleared by."""
 
     def _conditions(self):
-        # Derived from the module rather than re-spelled: a fifteenth condition
-        # added later without a repair decision fails the coverage assertion
-        # below instead of silently inheriting the wrong instruction.
+        # Derived from the module rather than re-spelled: a twenty-seventh
+        # condition added later without a repair decision fails the coverage
+        # assertion below instead of silently inheriting the wrong instruction.
         #
-        # FOURTEEN, not the sixteen this asserted while the record held a map of
-        # per-operation counts. The two that went were both about the map's SHAPE
-        # -- one of them a key that is not a string, which a JSON object cannot
-        # even produce -- and with one integer in its place they describe states
-        # no input can reach. They are deleted rather than kept and skipped.
+        # TWENTY-SIX, not the fourteen this asserted before the earlier format was
+        # READ rather than merely recognised. Twelve conditions were added for it,
+        # and they are separate tokens from their current-format siblings because
+        # the repair differs: restoring an earlier-format record from a backup
+        # produces another earlier-format record, so the general instruction does
+        # not clear any of them.
         found = {v for k, v in vars(wg).items()
                  if k.startswith("LEDGER_REFUSAL_") and isinstance(v, str)}
-        self.assertEqual(len(found), 14)
+        self.assertEqual(len(found), 26)
         return found
 
     def test_every_declared_condition_is_classified_by_the_one_repair_chooser(self):
@@ -887,11 +908,25 @@ class TestTheNamedRepairClearsTheConditionItIsNamedFor(unittest.TestCase):
         for condition in conditions:
             by_repair.setdefault(wg.ledger_repair_instruction(condition),
                                  []).append(condition)
-        # Exactly three repair classes, and the two special ones hold exactly the
-        # conditions they are about.
-        self.assertEqual(len(by_repair), 3)
-        sizes = sorted(len(v) for v in by_repair.values())
-        self.assertEqual(sizes, [1, 1, 12])
+        # Exactly four repair classes, and each is asserted BY NAME rather than by
+        # size. A size check is satisfied by any partition with the right shape, so
+        # a condition that quietly moved from one class to another -- which is
+        # exactly how a repair stops clearing the thing it is named for -- would
+        # pass it. Sizes are stated too, so a class that grows and shrinks by one
+        # in the same edit still fails.
+        self.assertEqual(len(by_repair), 4)
+        classes = {frozenset(v) for v in by_repair.values()}
+        legacy = {v for k, v in vars(wg).items()
+                  if k.startswith("LEDGER_REFUSAL_LEGACY_") and isinstance(v, str)}
+        general = conditions - legacy - {wg.LEDGER_REFUSAL_INACCESSIBLE,
+                                         wg.LEDGER_REFUSAL_SCHEMA_LEGACY_V1}
+        self.assertEqual(classes, {
+            frozenset({wg.LEDGER_REFUSAL_INACCESSIBLE}),
+            frozenset({wg.LEDGER_REFUSAL_SCHEMA_LEGACY_V1}),
+            frozenset(legacy),
+            frozenset(general)})
+        self.assertEqual(sorted(len(v) for v in by_repair.values()),
+                         [1, 1, 12, 12])
 
     def test_an_unreadable_folder_is_not_told_a_fresh_approval_clears_it(self):
         # Measured: a fresh approval derives a NEW window, whose file lands in the
@@ -922,9 +957,7 @@ class TestTheNamedRepairClearsTheConditionItIsNamedFor(unittest.TestCase):
         # repairs differ, and requires each to carry its own.
         with tempfile.TemporaryDirectory() as d:
             led = _led(d)
-            _seed(led, {"schema": wg.LEDGER_SCHEMA_V1,
-                        "ledger_window_id": led.ledger_scope.window_id,
-                        "reserved_units": 0})
+            _seed(led, _sound_earlier_format(led))
             dec = _gate(led)
             self.assertFalse(dec.permitted)
             self.assertEqual(dec.refusal.detail["ledger_condition"],

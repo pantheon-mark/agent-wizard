@@ -83,9 +83,9 @@ from external_write.bounds import (
 from external_write.contracts import get_contract
 from external_write.operations import Result
 from external_write.write_gate import (
-    DEFAULT_LEDGER_DIR, LedgerScope, PersistentInvocationLedger,
-    RESERVE_REFUSAL_LEDGER_UNDECODABLE, derive_ledger_window_id,
-    ledger_repair_instruction)
+    AGGREGATE_LEDGER_KEY, DEFAULT_LEDGER_DIR, LedgerScope,
+    PersistentInvocationLedger, RESERVE_REFUSAL_LEDGER_UNDECODABLE,
+    derive_ledger_window_id, ledger_repair_instruction)
 
 # Schema tag for the persisted envelope.
 RUN_ENVELOPE_SCHEMA = "run_envelope-v1"
@@ -124,23 +124,17 @@ DEFAULT_ENVELOPE_DIR = "security/run_envelopes"
 # is a SEPARATE persisted artifact from the envelope's own `consent` field.
 RUN_CONSENT_RECEIPT_SCHEMA = "run_consent_receipt-v1"
 
-# The key an EARLIER-FORMAT ledger record filed the run's aggregate count under.
-#
-# ★ DECLARED, AND AWAITING ITS CONSUMER — this constant has NO production loader
-# today, and saying so is the point of this paragraph. It used to be the key the
-# envelope's aggregate ceiling was enforced under, alongside a per-operation key of
-# the form ``surface::op_kind``, in a ledger record whose payload was a map. That
-# map is deleted: a window now holds ONE ``reserved_units`` count, named by the
-# window id alone, checked against named ceilings in one transition. So there is no
-# second slot, nothing to compose with, and nothing for this literal to key.
-#
-# IT IS KEPT BECAUSE THE RECORDS ARE STILL ON DISK. Every released copy of this
-# library that a project has not upgraded past writes the earlier format, and the
-# records already written carry this exact string — so the reader that decodes an
-# earlier-format record for its history needs the anchor, and it is that reader,
-# not this module, that will load it again. Deleting the name would delete the only
-# spelling of a key that exists in operator data.
-AGGREGATE_LEDGER_KEY = "__run_envelope_aggregate__"
+# The key an EARLIER-FORMAT ledger record filed the run's whole-run total under is
+# IMPORTED, not declared here — its one home is `write_gate`, beside the schema tag
+# for the record it is a field of and beside the one decoder that now reads it. It
+# was declared in this module while it was the key the envelope's aggregate ceiling
+# was enforced under; that ceiling is now checked as a named limit against a single
+# count, so nothing here keys anything by it. It kept being exported from here only
+# because operator records on disk carry the string, and `write_gate` — which this
+# module imports — could not have read it from here without inverting the
+# dependency. The name still resolves through this module for anything that used
+# it; there is exactly one object behind both spellings and a test pins that by
+# identity rather than by equality.
 
 # The gate tag every refusal from the envelope-to-operation identity binding
 # carries. Named once and imported, never re-spelled at a call site or in a test.

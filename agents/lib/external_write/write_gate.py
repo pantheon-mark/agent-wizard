@@ -516,10 +516,33 @@ class LedgerScope:
 # ---------------------------------------------------------------------------
 
 # v1 — the legacy record: a schema tag, a stored window id, and a counts map. It
-# carries NO scope, so it cannot re-derive its own identity, and it is RECOGNISED
-# here only so it can be refused for what it is rather than as an unknown. This
-# decoder never converts one.
+# carries NO scope, so it cannot re-derive its own identity. It is RECOGNISED here
+# — never converted, never rewritten — and it is READ FOR ITS HISTORY: the decoder
+# validates it and reports what it says was set aside, while still refusing to let
+# it stand behind a write. See `_legacy_v1_refusal` for what that split means and
+# why the history rides on the refusal rather than on a decoded state.
 LEDGER_SCHEMA_V1 = "invocation_ledger-v1"
+
+# THE KEY THE EARLIER FORMAT FILED A RUN'S WHOLE-RUN TOTAL UNDER, and its ONE
+# spelling in this package.
+#
+# IT LIVES HERE NOW, and the move is the point rather than tidying. This is a field
+# of the v1 LEDGER RECORD, and every other thing that describes that record —
+# the schema tag above, every condition it can be wrong in, the decoder that reads
+# it — is in this module. It used to be declared in `run_envelope`, which IMPORTS
+# this module, so the one decoder could not have read it from there without
+# inverting the dependency; a second literal spelled here instead would have been
+# two spellings of a key that exists in operator data, which is precisely the
+# defect this line of work removed from the ledger's own key. `run_envelope`
+# imports the name from here, so the symbol it exported still resolves and there
+# is still exactly one object.
+#
+# IT IS LOADED AGAIN, HERE. It had no production loader for as long as there was
+# nothing to key: a current record holds ONE count named by the window's own scope.
+# The earlier-format records did not go away when the format changed — every
+# released copy of this library that a project has not upgraded past writes them,
+# and they are what the decoder below reads for history.
+AGGREGATE_LEDGER_KEY = "__run_envelope_aggregate__"
 # v2 — the current record: ONE monotone `reserved_units` integer, plus the
 # window's complete immutable scope, so the record re-derives its own window id
 # from its own contents.
@@ -597,6 +620,35 @@ LEDGER_REFUSAL_RESERVED_UNITS_ABSENT = "ledger_reserved_units_absent"
 LEDGER_REFUSAL_RESERVED_UNITS_NOT_AN_INT = "ledger_reserved_units_not_an_int"
 LEDGER_REFUSAL_RESERVED_UNITS_NEGATIVE = "ledger_reserved_units_negative"
 
+# THE EARLIER FORMAT'S OWN CONDITIONS. One token per condition here too, and for
+# the same reason one level down: a single "the earlier-format record is damaged"
+# token would be a FAMILY token, and a family token discriminates no better than
+# the one gate literal every refusal already shares. Twelve conditions, twelve
+# tokens, each produced by an input that differs from a sound record in exactly one
+# respect.
+#
+# THEY ARE SEPARATE FROM THEIR CURRENT-FORMAT SIBLINGS ON PURPOSE, and the reason
+# is the repair rather than tidiness. The current format's missing-window-id
+# condition is cleared by restoring the file from a backup; the earlier format's is
+# NOT, because a restored copy is still in the earlier format and blocks again the
+# moment it is read. Sharing one token would hand half of these an exit that does
+# not open.
+LEDGER_REFUSAL_LEGACY_WINDOW_ID_ABSENT = "ledger_legacy_window_id_absent"
+LEDGER_REFUSAL_LEGACY_WINDOW_ID_DISAGREES_WITH_EXPECTED = (
+    "ledger_legacy_window_id_disagrees_with_expected")
+LEDGER_REFUSAL_LEGACY_COUNTS_ABSENT = "ledger_legacy_counts_absent"
+LEDGER_REFUSAL_LEGACY_COUNTS_NOT_A_MAPPING = "ledger_legacy_counts_not_a_mapping"
+LEDGER_REFUSAL_LEGACY_AGGREGATE_ABSENT = "ledger_legacy_aggregate_absent"
+LEDGER_REFUSAL_LEGACY_AGGREGATE_NOT_AN_INT = "ledger_legacy_aggregate_not_an_int"
+LEDGER_REFUSAL_LEGACY_AGGREGATE_NEGATIVE = "ledger_legacy_aggregate_negative"
+LEDGER_REFUSAL_LEGACY_ENTRY_UNRECOGNISED = "ledger_legacy_entry_unrecognised"
+LEDGER_REFUSAL_LEGACY_ENTRIES_WITHOUT_A_VERIFIED_RUN = (
+    "ledger_legacy_entries_without_a_verified_run")
+LEDGER_REFUSAL_LEGACY_ENTRY_NOT_AN_INT = "ledger_legacy_entry_not_an_int"
+LEDGER_REFUSAL_LEGACY_ENTRY_NEGATIVE = "ledger_legacy_entry_negative"
+LEDGER_REFUSAL_LEGACY_ENTRIES_EXCEED_AGGREGATE = (
+    "ledger_legacy_entries_exceed_aggregate")
+
 # The DERIVED read-time statuses. None of these is ever written to disk: a
 # persisted "verification occurred" is an assertion no reader can check, so the
 # status is recomputed on every read from what the reader could actually see.
@@ -622,6 +674,26 @@ LEDGER_STATUS_ENVELOPE_CORROBORATED = "ledger_scope_corroborated_by_envelope"
 LEDGER_STATUS_SELF_CONSISTENT_ENVELOPE_ABSENT = (
     "ledger_scope_self_consistent_envelope_absent")
 
+# HOW MUCH AN EARLIER-FORMAT RECORD'S IDENTITY IS WORTH TO A READER, and these are
+# deliberately NOT members of the status family above. Those three are statuses of
+# a DECODED STATE; an earlier-format record never produces one, so it never carries
+# one of them and can never be forgotten out of the write-authorizing allowlist.
+# These two say something weaker and different: what the reader was able to
+# establish about WHOSE record it is.
+#
+#   RECOMPUTED — the reader derived a window id from a verified run's six inputs
+#     and the record's stored id equalled it. The record did not show this; the
+#     READER did, from a source the record could not reach. It is the only identity
+#     evidence the earlier format admits, because that format carries no
+#     description of its run for the record to re-derive its own id from.
+#   UNESTABLISHED — there was no verified run to derive anything from, so nobody
+#     established whose record this is. NOT a weaker corroboration: no
+#     corroboration. The file's NAME is not evidence either — the name and the
+#     stored id were written by the same act, so they agree by construction and a
+#     filename is a locator, never an identity.
+LEDGER_LEGACY_IDENTITY_RECOMPUTED = "ledger_legacy_window_id_matches_recomputation"
+LEDGER_LEGACY_IDENTITY_UNESTABLISHED = "ledger_legacy_identity_unestablished"
+
 
 # ---------------------------------------------------------------------------
 # THE REPAIR, CHOSEN BY CONDITION — because ONE repair for all of them is not
@@ -640,12 +712,44 @@ LEDGER_STATUS_SELF_CONSISTENT_ENVELOPE_ABSENT = (
 #     clears it is a fresh approval, whose new run keeps its own record in the
 #     format this version writes.
 #
+#   * THE RECORD IS IN THE EARLIER FORMAT AND ITS OWN NUMBERS COULD NOT BE READ.
+#     A fresh approval clears it, exactly as above — but the sound earlier-format
+#     sentence's closing promise ("leave it where it is: it is the record of what
+#     happened") is FALSE here. A record nobody can read is not a record of what
+#     happened, and telling an operator it is would be an untrue claim about their
+#     own audit evidence. Restoring from a backup does not clear it either: a
+#     restored copy is in the same earlier format and blocks again on the next
+#     read, one condition over.
+#
 # Every other condition is a corrupted or foreign payload in a folder that works,
 # and there BOTH repairs genuinely clear it.
 #
 # ONE implementation, consulted by every operator-facing sentence built from a
 # ledger refusal — this gate's and the run path's — so the two cannot drift into
 # disagreeing about what clears a condition.
+
+# DECLARED, NEVER DERIVED FROM THE TOKENS' SPELLING. Matching a name prefix would
+# be identity inferred from incidental structure — a token renamed for readability
+# would silently fall through to a repair that cannot clear it. Membership is
+# stated, and the coverage test partitions every declared condition by name, so a
+# condition added later lands in the general class and FAILS that test rather than
+# quietly inheriting someone else's exit.
+_LEGACY_UNREADABLE_CONDITIONS = frozenset({
+    LEDGER_REFUSAL_LEGACY_WINDOW_ID_ABSENT,
+    LEDGER_REFUSAL_LEGACY_WINDOW_ID_DISAGREES_WITH_EXPECTED,
+    LEDGER_REFUSAL_LEGACY_COUNTS_ABSENT,
+    LEDGER_REFUSAL_LEGACY_COUNTS_NOT_A_MAPPING,
+    LEDGER_REFUSAL_LEGACY_AGGREGATE_ABSENT,
+    LEDGER_REFUSAL_LEGACY_AGGREGATE_NOT_AN_INT,
+    LEDGER_REFUSAL_LEGACY_AGGREGATE_NEGATIVE,
+    LEDGER_REFUSAL_LEGACY_ENTRY_UNRECOGNISED,
+    LEDGER_REFUSAL_LEGACY_ENTRIES_WITHOUT_A_VERIFIED_RUN,
+    LEDGER_REFUSAL_LEGACY_ENTRY_NOT_AN_INT,
+    LEDGER_REFUSAL_LEGACY_ENTRY_NEGATIVE,
+    LEDGER_REFUSAL_LEGACY_ENTRIES_EXCEED_AGGREGATE,
+})
+
+
 def ledger_repair_instruction(condition: str) -> str:
     """The repair sentence for ``condition``: the one an operator can actually
     perform to clear THIS block. Never a blanket instruction that is true for
@@ -663,6 +767,15 @@ def ledger_repair_instruction(condition: str) -> str:
             "writes. Restoring this file from a backup will not clear it, "
             "because a restored copy is in the same earlier format. Leave this "
             "file where it is: it is the record of what happened.")
+    if condition in _LEGACY_UNREADABLE_CONDITIONS:
+        return (
+            "Fix step: get a fresh approval and run again — that starts a new "
+            "run, which keeps its own new record in the format this version "
+            "writes. Restoring this file from a backup will not clear it, "
+            "because a restored copy is in the same earlier format. Keep this "
+            "file rather than deleting it — its own numbers could not be read, "
+            "so it does not show what was used, but it is still the only trace "
+            "that this run happened.")
     return (
         "Fix step: restore that file from a backup if you have one. If you do "
         "not have a backup, do NOT delete it — get a fresh approval and run "
@@ -671,12 +784,53 @@ def ledger_repair_instruction(condition: str) -> str:
 
 
 @dataclass(frozen=True)
+class LegacyLedgerHistory:
+    """WHAT AN EARLIER-FORMAT RECORD SAYS HAPPENED — and nothing more than that.
+
+    Two fields, and the important thing about this value is what it does NOT
+    carry. There is no action name and no outside-system name on it, because the
+    earlier format's per-entry key is the ONE thing about the record that is not
+    trusted enough to select one: a malformed record may expose no usable key at
+    all, and a record that cannot be tied to a verified run cannot vouch for the
+    key it does expose. A reader that wants to BLOCK on this record therefore has
+    nothing narrower than the project to block — which is the correct answer, and
+    it is enforced by having nothing here to be narrow with rather than by a
+    sentence asking a caller not to.
+
+    ``reserved_units`` is the run's WHOLE-RUN total, never the sum of the
+    per-entry numbers. The total is set aside FIRST on every sanctioned operation,
+    so it is the conservative reading; the per-entry numbers are ambiguous — one
+    total with two entries adding to it fits at least two different histories and
+    the record carries nothing to tell them apart. They are validated (a record
+    whose entries exceed its own total disagrees with itself and is refused) and
+    then discarded.
+
+    RESERVED, NOT APPLIED. The total counts what was set aside; a refusal after a
+    reservation leaves the reservation standing. Any sentence built from this must
+    say set aside, never applied — the second is a claim about an outside system
+    that this number cannot support."""
+    reserved_units: int
+    identity_status: str
+
+
+@dataclass(frozen=True)
 class LedgerRefusal:
     """WHY a ledger record was refused: the one condition, a sentence an operator
-    can act on, and the path the sentence is about."""
+    can act on, and the path the sentence is about.
+
+    ``legacy_history`` is set on exactly ONE arm — an earlier-format record that
+    read cleanly — and is None on every other refusal in this module, including
+    every other earlier-format condition. That is what makes "this record says N"
+    and "this record says nothing anyone can use" different findings rather than
+    one finding with a default number attached. It rides on the REFUSAL rather
+    than on a decoded state on purpose: a decoded state is what the reserve path
+    spends from, and an earlier-format record must never be spendable, so it never
+    becomes one. Read it for history — has this window run, how much was set
+    aside, is there anything here to preserve — never as authority for a write."""
     condition: str
     reason: str
     path: str = ""
+    legacy_history: Optional[LegacyLedgerHistory] = None
 
 
 @dataclass(frozen=True)
@@ -695,9 +849,16 @@ class LedgerState:
 
 # Exactly one of `state` / `refusal` is set, and `decoded` says which. A
 # namedtuple rather than an Optional the caller might read through: a decode that
-# refused has no count at all, and `state.reserved_units` on a refusal must not be
-# reachable as a zero — a zero is the fail-open this whole section exists to
+# refused has no SPENDABLE count, and `state.reserved_units` on a refusal must not
+# be reachable as a zero — a zero is the fail-open this whole section exists to
 # remove.
+#
+# ONE REFUSAL ARM CARRIES A COUNT ANYWAY, and the distinction is the whole reason
+# it sits there rather than on a state. An earlier-format record that read cleanly
+# refuses — it can never be spent — while still reporting what it says was set
+# aside, on `refusal.legacy_history`. Nothing on the reserve path reads that field,
+# and nothing may: the count a limit is checked against comes from `state`, and an
+# earlier-format record never produces one.
 LedgerDecode = namedtuple("LedgerDecode", ["decoded", "state", "refusal"])
 
 
@@ -769,6 +930,172 @@ def _ledger_refuse(condition: str, reason: str, path: str) -> LedgerDecode:
     return LedgerDecode(False, None, LedgerRefusal(condition, reason, path))
 
 
+def _legacy_v1_refusal(document: Dict[str, Any], *,
+                       expected_scope: Optional[LedgerScope],
+                       path: str) -> LedgerRefusal:
+    """READ AN EARLIER-FORMAT RECORD FOR ITS HISTORY, AND REFUSE IT EITHER WAY.
+
+    THE RETURN TYPE IS THE DESIGN. Every arm returns a refusal, so an earlier-format
+    record can never become a `LedgerState` and there is no path from one to a count
+    the reserve could spend. That property is structural rather than a status left
+    out of an allowlist: there is no status to leave out. What varies is WHICH
+    refusal, and whether the record was intact enough to report what it says.
+
+    WHY IT IS READ AT ALL, when the answer is a refusal either way. The refusal it
+    produces is now chosen by what the record actually contains, and the two answers
+    do not share an exit: a record that read cleanly is the operator's own audit
+    evidence and they are told to leave it alone, while a record whose numbers could
+    not be read is not evidence of anything and must not be described as though it
+    were. The history it reports is also the only thing a reader with no envelope in
+    hand — attribution, health reporting, an upgrade deciding whether a window is
+    still open — could ever learn from these files, and there are records like this
+    in every project that has not upgraded past the format.
+
+    EXACT EXPECTED-SUFFIX MATCHING, NEVER A SPLIT. An entry's key is compared
+    against "::" + the verified run's own action, whole. The action has no character
+    validation anywhere — the contract registry documents itself as a plain,
+    unvalidated registration — so an outside-system name containing the separator
+    and an ACTION containing the separator serialize to the SAME key, and each of
+    the two obvious splitters rejects one of those two records as foreign. A record
+    wrongly called foreign here is a record whose already-spent units stop being
+    visible, which is the fail-open direction.
+
+    ANY UNRECOGNISED ENTRY REFUSES THE WHOLE RECORD. Summing only the entries that
+    ARE recognised is unsafe in both directions at once: it over-counts a record
+    whose entries were duplicated by a partial conversion, and under-counts one
+    whose unknown entry was real consumption. The file carries no provenance to tell
+    those apart, so neither reading may be picked.
+
+    WITH NO VERIFIED RUN THERE IS NOTHING TO RECOGNISE AN ENTRY AGAINST, so a record
+    holding any entry refuses. Guessing which action an entry covers would be
+    inferring an identity from the very artifact whose trustworthiness is in
+    question. A record holding only the whole-run total is unaffected: it has no
+    entry to recognise, which is the ordinary shape for an ungated action and for a
+    real first run."""
+    stored_window_id = document.get("ledger_window_id")
+    if not _is_supplied_string(stored_window_id):
+        return LedgerRefusal(
+            LEDGER_REFUSAL_LEGACY_WINDOW_ID_ABSENT,
+            "the blast-radius record is in the earlier format and does not say "
+            "which run it belongs to, so nothing it holds can be tied to a run "
+            "at all.", path)
+    # THE ONLY IDENTITY EVIDENCE THE EARLIER FORMAT ADMITS. The reader derived a
+    # window id from a verified run's own inputs; this compares that against what
+    # the record stores. It is a real join — the two values come from different
+    # places — and it is emphatically not the filename check, which compares two
+    # values written by the same act and establishes only which file to open.
+    if (expected_scope is not None
+            and stored_window_id != expected_scope.window_id):
+        return LedgerRefusal(
+            LEDGER_REFUSAL_LEGACY_WINDOW_ID_DISAGREES_WITH_EXPECTED,
+            "the blast-radius record is in the earlier format and belongs to a "
+            "different run than the one being checked, so its numbers are not "
+            "this run's numbers.", path)
+
+    if "counts" not in document:
+        return LedgerRefusal(
+            LEDGER_REFUSAL_LEGACY_COUNTS_ABSENT,
+            "the blast-radius record is in the earlier format but is missing the "
+            "section that held its numbers, so how much was set aside cannot be "
+            "read from it.", path)
+    entries = document.get("counts")
+    if not isinstance(entries, dict):
+        return LedgerRefusal(
+            LEDGER_REFUSAL_LEGACY_COUNTS_NOT_A_MAPPING,
+            "the blast-radius record is in the earlier format and the section "
+            "that should hold its numbers is not in the shape that format uses, "
+            "so nothing can be read from it.", path)
+
+    if AGGREGATE_LEDGER_KEY not in entries:
+        return LedgerRefusal(
+            LEDGER_REFUSAL_LEGACY_AGGREGATE_ABSENT,
+            "the blast-radius record is in the earlier format and is missing the "
+            "whole-run total that format keeps, so there is no total to read.",
+            path)
+    total = entries[AGGREGATE_LEDGER_KEY]
+    # Same two traps as the current format's one count, for the same two reasons:
+    # a fractional value reads as a smaller whole number once truncated, and a
+    # boolean is an integer in this language.
+    if isinstance(total, bool) or not isinstance(total, int):
+        return LedgerRefusal(
+            LEDGER_REFUSAL_LEGACY_AGGREGATE_NOT_AN_INT,
+            "the blast-radius record is in the earlier format and its whole-run "
+            "total is not a whole number, so how much was set aside cannot be "
+            "read.", path)
+    if total < 0:
+        return LedgerRefusal(
+            LEDGER_REFUSAL_LEGACY_AGGREGATE_NEGATIVE,
+            "the blast-radius record is in the earlier format and its whole-run "
+            "total is negative, which would make a limit larger rather than "
+            "smaller.", path)
+
+    expected_suffix = ("::" + expected_scope.op_kind
+                       if expected_scope is not None else None)
+    entry_total = 0
+    for key, value in entries.items():
+        if key == AGGREGATE_LEDGER_KEY:
+            continue
+        if expected_suffix is None:
+            return LedgerRefusal(
+                LEDGER_REFUSAL_LEGACY_ENTRIES_WITHOUT_A_VERIFIED_RUN,
+                "the blast-radius record is in the earlier format and keeps "
+                "separate numbers per action, but there is no verified run here "
+                "to check them against, so what they cover cannot be "
+                "established.", path)
+        # WHOLE-SUFFIX, and a non-string key cannot satisfy it — which is the right
+        # answer for one rather than a condition of its own, because an entry
+        # nothing can recognise is exactly what this arm is for.
+        if not isinstance(key, str) or not key.endswith(expected_suffix):
+            return LedgerRefusal(
+                LEDGER_REFUSAL_LEGACY_ENTRY_UNRECOGNISED,
+                "the blast-radius record is in the earlier format and holds a "
+                "number for something other than the action being checked, so "
+                "what its numbers cover cannot be established and none of them "
+                "can be trusted.", path)
+        if isinstance(value, bool) or not isinstance(value, int):
+            return LedgerRefusal(
+                LEDGER_REFUSAL_LEGACY_ENTRY_NOT_AN_INT,
+                "the blast-radius record is in the earlier format and one of the "
+                "numbers it keeps per action is not a whole number, so the "
+                "record cannot be read as a whole.", path)
+        if value < 0:
+            return LedgerRefusal(
+                LEDGER_REFUSAL_LEGACY_ENTRY_NEGATIVE,
+                "the blast-radius record is in the earlier format and one of the "
+                "numbers it keeps per action is negative, which would make a "
+                "limit larger rather than smaller.", path)
+        entry_total += value
+    # THE ENTRIES ARE CHECKED AGAINST THE TOTAL AND THEN DISCARDED. A record whose
+    # per-action numbers add up to more than the whole-run total that was set aside
+    # first contradicts itself, and a self-contradicting record is not history.
+    if entry_total > total:
+        return LedgerRefusal(
+            LEDGER_REFUSAL_LEGACY_ENTRIES_EXCEED_AGGREGATE,
+            "the blast-radius record is in the earlier format and the numbers it "
+            "keeps per action add up to more than the whole-run total it also "
+            "holds, so the record disagrees with itself.", path)
+
+    identity = (LEDGER_LEGACY_IDENTITY_RECOMPUTED if expected_scope is not None
+                else LEDGER_LEGACY_IDENTITY_UNESTABLISHED)
+    # THE SENTENCE THAT WAS FALSE, AND IS NOW TRUE. It used to say this format
+    # "does not carry the identity of the run it belongs to". Measured across every
+    # real record on a live operator estate: all of them store one. What the format
+    # lacks is the DESCRIPTION of the run — the inputs the id is derived from — so
+    # the record cannot re-derive its own id and cannot show, for itself, whose it
+    # is. That is a different and narrower fact, and it is the one that makes the
+    # record unspendable.
+    return LedgerRefusal(
+        LEDGER_REFUSAL_SCHEMA_LEGACY_V1,
+        "the blast-radius record is in the earlier format. It does say how much "
+        f"was set aside under it ({total}), but that format carries no "
+        "description of the run it belongs to, so the record cannot show for "
+        "itself whose it is — and a total that the record cannot tie to a run is "
+        "not a total a limit may be checked against. It is left exactly as it is "
+        "and nothing was changed.",
+        path, LegacyLedgerHistory(reserved_units=total,
+                                  identity_status=identity))
+
+
 def decode_ledger_document(document: Any, *,
                            expected_scope: Optional[LedgerScope],
                            path: str = "") -> LedgerDecode:
@@ -802,11 +1129,14 @@ def decode_ledger_document(document: Any, *,
             "the blast-radius record does not say which format it is in, so "
             "there is no way to know what its numbers mean.", path)
     if schema == LEDGER_SCHEMA_V1:
-        return _ledger_refuse(
-            LEDGER_REFUSAL_SCHEMA_LEGACY_V1,
-            "the blast-radius record is in the earlier format, which does not "
-            "carry the identity of the run it belongs to. It is left exactly as "
-            "it is and is not read as a count.", path)
+        # THE EARLIER-FORMAT ARM, AND IT IS A REFUSAL ON EVERY PATH THROUGH IT.
+        # `_legacy_v1_refusal` returns a `LedgerRefusal`, never a state, so this
+        # arm cannot produce a count the reserve could spend no matter what the
+        # record contains. It IS on the enforced path: every earlier-format record
+        # a project still holds reaches it, and what it returns decides which
+        # condition and which repair that project's operator is handed.
+        return LedgerDecode(False, None, _legacy_v1_refusal(
+            document, expected_scope=expected_scope, path=path))
     if schema != LEDGER_SCHEMA_V2:
         return _ledger_refuse(
             LEDGER_REFUSAL_SCHEMA_UNKNOWN,
