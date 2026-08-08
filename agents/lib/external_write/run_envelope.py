@@ -82,7 +82,9 @@ from external_write.bounds import (
 )
 from external_write.contracts import get_contract
 from external_write.operations import Result
-from external_write.write_gate import DEFAULT_LEDGER_DIR, PersistentInvocationLedger
+from external_write.write_gate import (
+    DEFAULT_LEDGER_DIR, LedgerScope, PersistentInvocationLedger,
+    RESERVE_REFUSAL_LEDGER_UNDECODABLE, derive_ledger_window_id)
 
 # Schema tag for the persisted envelope.
 RUN_ENVELOPE_SCHEMA = "run_envelope-v1"
@@ -280,23 +282,12 @@ def compute_reviewed_set_digest(reviewed_set: Any) -> str:
     return hashlib.sha256(canon.encode()).hexdigest()
 
 
-def derive_ledger_window_id(*, run_id: str, capability_id: str, op_kind: str,
-                            contract_hash: str, implementation_hash: str,
-                            reviewed_set_digest: str) -> str:
-    """DERIVE the persistent blast-radius window id from the verified envelope
-    identity. Never read from a mutable stored field — an envelope whose stored
-    ``ledger_window_id`` disagrees with this is not spendable (I1)."""
-    canon = json.dumps(
-        {
-            "run_id": run_id,
-            "capability_id": capability_id,
-            "op_kind": op_kind,
-            "contract_hash": contract_hash,
-            "implementation_hash": implementation_hash,
-            "reviewed_set_digest": reviewed_set_digest,
-        },
-        sort_keys=True, ensure_ascii=True)
-    return hashlib.sha256(canon.encode()).hexdigest()
+# `derive_ledger_window_id` and `LedgerScope` are IMPORTED from write_gate (see
+# the module imports above) rather than defined here. There is exactly one
+# derivation in the package: the record on disk and the envelope in memory have to
+# agree about what a window id IS, and two implementations of one digest are two
+# things that can drift apart. This name stays importable from this module because
+# the envelope is where callers reason about run identity.
 
 
 # ---------------------------------------------------------------------------
@@ -373,8 +364,34 @@ class RunEnvelope:
     minted_at: str = ""
 
     @property
+    def ledger_scope(self) -> LedgerScope:
+        """This run's blast-radius window identity, as ONE immutable value.
+
+        THE one constructor for it: the ledger this envelope spends against is
+        built from this scope, and the scope block the ledger writes into its own
+        record comes from the same object. So the envelope side and the ledger
+        side are two representations of one identity rather than two identities
+        that have to be kept in step."""
+        return LedgerScope(
+            run_id=self.run_id, capability_id=self.capability_id,
+            op_kind=self.op_kind, contract_hash=self.contract_hash,
+            implementation_hash=self.implementation_hash,
+            reviewed_set_digest=self.reviewed_set_digest)
+
+    @property
     def ledger_window_id(self) -> str:
-        """The DERIVED window id (never the stored field)."""
+        """The DERIVED window id (never the stored field).
+
+        DELIBERATELY NOT ROUTED THROUGH ``ledger_scope``, and that is a decision
+        rather than an oversight. ``LedgerScope`` refuses to exist with a blank
+        identity field, and this property is read by ``is_spendable`` — a
+        fail-closed predicate that must return a verdict, never raise. Routing it
+        through the scope would ALSO move the refusal of a record with a blank
+        ``capability_id`` or ``op_kind`` from the operation-identity binding
+        (which names WHICH field is missing, in a sentence an operator can act on)
+        up to a coarse "not spendable", shadowing a finer guard and making its
+        tests vacuous. The derivation itself is the same one function either way,
+        so there is still exactly one implementation of what a window id is."""
         return derive_ledger_window_id(
             run_id=self.run_id, capability_id=self.capability_id,
             op_kind=self.op_kind, contract_hash=self.contract_hash,
@@ -1760,8 +1777,33 @@ def run_enveloped_operation(
     if identity_refusal is not None:
         return envelope, identity_refusal
 
+    # THE WINDOW'S IDENTITY, as one immutable scope, built here and handed to the
+    # ledger — which accepts nothing else, so the record it writes carries the six
+    # inputs its window id is derived from rather than the digest alone.
+    #
+    # A REFUSAL, NOT AN EXCEPTION. Every field of a ceremony-minted envelope is
+    # populated, and the operation-identity binding above has already refused a
+    # record with a blank capability or op_kind by name. What is left is a
+    # hand-assembled record with a blank hash whose stored window id happens to
+    # agree; that must not reach a non-technical operator as a traceback, so the
+    # scope's own construction refusal is turned into the gate's kind of answer
+    # here, BEFORE any budget is reserved.
+    try:
+        ledger_scope = envelope.ledger_scope
+    except ValueError as exc:
+        return envelope, Result(
+            status="refused",
+            detail={
+                "reason": (
+                    "run refused: this run's record does not carry a complete "
+                    f"identity for the limit it spends against ({exc}). Nothing "
+                    "was applied. Fix step: this run needs to be approved again "
+                    "from the start, so its record is written with every part of "
+                    "its identity present."),
+                "gate": "run_envelope_ledger_scope",
+            })
     ledger = cap_ledger if cap_ledger is not None else PersistentInvocationLedger(
-        envelope.ledger_window_id,
+        ledger_scope,
         ledger_dir=ledger_dir if ledger_dir is not None else DEFAULT_LEDGER_DIR)
 
     # Deferred import to avoid any import-order coupling at package load; adapters
@@ -1868,7 +1910,25 @@ def run_enveloped_operation(
 
     outcome = ledger.reserve(AGGREGATE_LEDGER_KEY, n_units, granted)
     if not outcome.reserved:
-        if outcome.refusal == "lock_unavailable":
+        if outcome.refusal == RESERVE_REFUSAL_LEDGER_UNDECODABLE:
+            # The record of what this run has already used could not be read as a
+            # trustworthy count. The ceiling was not reached — there is no count
+            # to compare it to — and answering an unreadable record with zero is
+            # how already-used budget reads as available. The fix step clears
+            # this without deleting a safety record: a fresh approval starts a new
+            # run, which derives a new window and therefore a new file.
+            detail = (outcome.ledger_refusal.reason
+                      if outcome.ledger_refusal is not None else "")
+            reason = (
+                "run refused: the record of how much of this run's approved "
+                f"budget ({granted} unit(s)) has already been used could not be "
+                f"read as a trustworthy count. {detail} A record that cannot be "
+                "read is not evidence that nothing has been used, so nothing was "
+                "applied and the record was left exactly as it was. Fix step: "
+                "restore that file from a backup if you have one; if you do not, "
+                "do NOT delete it — get a fresh approval and run again, which "
+                "starts a new run with its own new record.")
+        elif outcome.refusal == "lock_unavailable":
             reason = (
                 "run refused: the blast-radius ledger's cross-process lock is "
                 "unavailable, so the aggregate approval ceiling cannot be enforced "

@@ -499,7 +499,6 @@ KILL_STATUS = 137
 
 _JOURNAL_SCHEMA = "trial_journal-v1"
 _PROOF_SCHEMA = "copy_run_proof-v1"
-_LEDGER_SCHEMA = "invocation_ledger-v1"
 
 # Which writer a temp-file prefix belongs to. Used ONLY at the mkstemp instants.
 _PREFIX_KIND = {".trial_journal.": "journal",
@@ -552,15 +551,24 @@ def _payload(path):
 
 
 def _site(tmp_path, dst_path):
-    """The write site: a journal STATE, or `open`, or `proof`, or `ledger`."""
+    """The write site: a journal STATE, or `open`, or `proof`, or `ledger`.
+
+    THE LEDGER IS IDENTIFIED BY ITS TEMP-FILE PREFIX, which is the same declared
+    value `_PREFIX_KIND` already uses at the mkstemp instants -- and deliberately
+    NOT by the record's `schema` tag. Keying on the schema meant this fixture
+    re-spelled a production literal, so the instant the ledger's schema was
+    versioned the kill point silently stopped being reachable and the two
+    `ledger.*` cases passed a process that was never killed."""
+    base = os.path.basename(tmp_path)
+    for prefix, kind in _PREFIX_KIND.items():
+        if kind == "ledger" and base.startswith(prefix):
+            return "ledger", None
     payload = _payload(tmp_path)
     if payload is None:
         return None, None
     schema = payload.get("schema")
     if schema == _PROOF_SCHEMA:
         return "proof", None
-    if schema == _LEDGER_SCHEMA:
-        return "ledger", None
     if schema != _JOURNAL_SCHEMA:
         return None, None
     prior = _payload(dst_path) if dst_path else None
@@ -856,7 +864,8 @@ import external_write.read_facades_fixturefaultinjection  # noqa: F401
 from external_write import trial_executor as tx
 from external_write.lifecycle_test_fixtures import hermetic_paused_mechanisms
 from external_write.operations import Operation
-from external_write.write_gate import InvocationLedger, PersistentInvocationLedger
+from external_write.write_gate import (
+    InvocationLedger, LedgerScope, PersistentInvocationLedger)
 
 OP_KIND = "fixture.faultinjection.set_exact_labels"
 
@@ -882,7 +891,11 @@ entry = {"id": "fixture_capability", "name": "fixture_capability",
          "blast_radius_cap": 25, "accepted": False}
 
 if spec.get("ledger") == "persistent":
-    ledger = PersistentInvocationLedger("faultwindow", ledger_dir="security/ledger")
+    ledger = PersistentInvocationLedger(
+        LedgerScope(run_id="faultwindow", capability_id="fixture_capability",
+                    op_kind=OP_KIND, contract_hash="c" * 64,
+                    implementation_hash="i" * 64, reviewed_set_digest="r" * 64),
+        ledger_dir="security/ledger")
 else:
     ledger = InvocationLedger()
 
@@ -988,10 +1001,20 @@ class _Project:
                       .iterdir() if p.name.startswith(".copy_run_proof."))
 
     def ledger_counts(self):
-        path = self.root / "security" / "ledger" / "faultwindow.ledger.json"
-        if not path.exists():
+        """The persistent ledger's counts, found by LOOKING for the file rather
+        than by spelling its name. The filename is the window id derived from the
+        run's six identity inputs, and re-deriving it here would be a second
+        implementation of that derivation -- which is exactly the drift the single
+        derivation exists to prevent. More than one file would make "the" ledger
+        ambiguous, so that is asserted rather than assumed."""
+        ledger_dir = self.root / "security" / "ledger"
+        if not ledger_dir.is_dir():
             return {}
-        return json.loads(path.read_text(encoding="utf-8")).get("counts", {})
+        found = sorted(ledger_dir.glob("*.ledger.json"))
+        assert len(found) <= 1, f"expected at most one ledger, got {found!r}"
+        if not found:
+            return {}
+        return json.loads(found[0].read_text(encoding="utf-8")).get("counts", {})
 
     # -- running -----------------------------------------------------------
 

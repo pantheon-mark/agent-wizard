@@ -30,10 +30,23 @@ sys.path.insert(0, str(_AGENTS_LIB))
 
 from external_write.operations import Operation  # noqa: E402
 from external_write.write_gate import (  # noqa: E402
+    LedgerScope,
     PersistentInvocationLedger,
     evaluate_write_gate,
     _ledger_key,
 )
+
+
+def _window(tag):
+    """A DISTINCT window identity per `tag`. The ledger takes a `LedgerScope` --
+    the six inputs the window id is derived from -- not a bare id, because the
+    record it writes has to carry them. Only `run_id` varies here, which makes
+    every pair of windows in this file differ in exactly ONE respect: two windows
+    that stayed separate for some other reason would prove nothing about the id."""
+    return LedgerScope(run_id=tag, capability_id="ledger_fixture_capability",
+                       op_kind="delete_record", contract_hash="c" * 64,
+                       implementation_hash="i" * 64,
+                       reviewed_set_digest="r" * 64)
 
 
 def _accepted_entry(*, id, risk_class, blast_radius_cap, declared_test_target="native_undo"):
@@ -58,28 +71,28 @@ class TestPersistentLedgerPersistence(unittest.TestCase):
 
     def test_absent_ledger_file_counts_zero(self):
         with tempfile.TemporaryDirectory() as d:
-            led = PersistentInvocationLedger("window_abc", ledger_dir=d)
+            led = PersistentInvocationLedger(_window("window_abc"), ledger_dir=d)
             self.assertEqual(led.count("google_sheets::delete_record"), 0)
 
     def test_count_survives_a_fresh_instance_same_window_simulated_restart(self):
         with tempfile.TemporaryDirectory() as d:
             key = "gmail::gmail.message.trash"
-            led1 = PersistentInvocationLedger("win-1", ledger_dir=d)
+            led1 = PersistentInvocationLedger(_window("win-1"), ledger_dir=d)
             led1.record(key, 20)
             # Simulated restart / regenerated loop: a BRAND NEW ledger object,
             # same window id + dir. The disk count is authoritative.
-            led2 = PersistentInvocationLedger("win-1", ledger_dir=d)
+            led2 = PersistentInvocationLedger(_window("win-1"), ledger_dir=d)
             self.assertEqual(led2.count(key), 20)
             led2.record(key, 3)
-            led3 = PersistentInvocationLedger("win-1", ledger_dir=d)
+            led3 = PersistentInvocationLedger(_window("win-1"), ledger_dir=d)
             self.assertEqual(led3.count(key), 23)
 
     def test_distinct_windows_do_not_share_counts(self):
         with tempfile.TemporaryDirectory() as d:
             key = "gmail::gmail.message.trash"
-            PersistentInvocationLedger("win-A", ledger_dir=d).record(key, 10)
+            PersistentInvocationLedger(_window("win-A"), ledger_dir=d).record(key, 10)
             self.assertEqual(
-                PersistentInvocationLedger("win-B", ledger_dir=d).count(key), 0)
+                PersistentInvocationLedger(_window("win-B"), ledger_dir=d).count(key), 0)
 
 
 # ===========================================================================
@@ -97,7 +110,7 @@ class TestF39FreshLedgerPerChunkCannotReset(unittest.TestCase):
         op = _op(op_kind, surface)
         # A FRESH ledger object per chunk (the F-39 defeat) — but persistent +
         # keyed by the same window id, so it reads the accumulated disk count.
-        fresh_ledger = PersistentInvocationLedger(window_id, ledger_dir=ledger_dir)
+        fresh_ledger = PersistentInvocationLedger(_window(window_id), ledger_dir=ledger_dir)
         return evaluate_write_gate(
             op, target="live", descriptor_set=descriptor_set,
             cap_ledger=fresh_ledger, n_units=n_units, capability_id=capability_id,
@@ -154,7 +167,7 @@ class TestI2AtomicLedger(unittest.TestCase):
                 for _ in range(per_thread):
                     # A fresh instance per record — the worst case for a
                     # read-modify-write race; the lock must still serialize.
-                    PersistentInvocationLedger(window, ledger_dir=d).record(key, 1)
+                    PersistentInvocationLedger(_window(window), ledger_dir=d).record(key, 1)
 
             threads = [threading.Thread(target=worker) for _ in range(n_threads)]
             for t in threads:
@@ -162,7 +175,7 @@ class TestI2AtomicLedger(unittest.TestCase):
             for t in threads:
                 t.join()
 
-            final = PersistentInvocationLedger(window, ledger_dir=d).count(key)
+            final = PersistentInvocationLedger(_window(window), ledger_dir=d).count(key)
             self.assertEqual(final, n_threads * per_thread,
                              "lost updates under concurrency — ledger is not atomic (I2)")
 
@@ -173,7 +186,7 @@ class TestI2AtomicLedger(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             key = "google_sheets::delete_record"
             window = "run-reserve"
-            led = PersistentInvocationLedger(window, ledger_dir=d)
+            led = PersistentInvocationLedger(_window(window), ledger_dir=d)
             led.record(key, 4)
             ok = led.reserve(key, 1, 5)      # 4 -> 5, at the cap
             self.assertTrue(ok.reserved)
@@ -206,13 +219,13 @@ class TestI1NoDoubleSpendThroughGate(unittest.TestCase):
             op = _op("delete_record", "google_sheets")
             key = _ledger_key(op)
             # Pre-consume 4 of 5 so both racers contend for the single last slot.
-            PersistentInvocationLedger(window, ledger_dir=d).record(key, 4)
+            PersistentInvocationLedger(_window(window), ledger_dir=d).record(key, 4)
 
             results = []
             barrier = threading.Barrier(2)
 
             def runner():
-                led = PersistentInvocationLedger(window, ledger_dir=d)
+                led = PersistentInvocationLedger(_window(window), ledger_dir=d)
                 barrier.wait()
                 dec = evaluate_write_gate(op, target="live", descriptor_set=ds,
                                           cap_ledger=led, n_units=1,
@@ -227,7 +240,7 @@ class TestI1NoDoubleSpendThroughGate(unittest.TestCase):
             self.assertEqual(sorted(results), [False, True],
                              "exactly one of two racing gate evaluations may take the "
                              "last slot — the other must refuse (I-1)")
-            final = PersistentInvocationLedger(window, ledger_dir=d).count(key)
+            final = PersistentInvocationLedger(_window(window), ledger_dir=d).count(key)
             self.assertEqual(final, 5,
                              "atomic reserve-under-cap must never let the count exceed the cap")
 
@@ -245,7 +258,7 @@ class TestI2LockUnavailableFailsClosed(unittest.TestCase):
                               blast_radius_cap=5)]
         with tempfile.TemporaryDirectory() as d:
             op = _op("delete_record", "google_sheets")
-            led = PersistentInvocationLedger("run-nolock", ledger_dir=d)
+            led = PersistentInvocationLedger(_window("run-nolock"), ledger_dir=d)
             orig = wg._fcntl
             wg._fcntl = None  # simulate a non-POSIX platform (no cross-process lock)
             try:
@@ -258,7 +271,7 @@ class TestI2LockUnavailableFailsClosed(unittest.TestCase):
             self.assertFalse(dec.permitted,
                              "a gated consume must fail CLOSED when the lock is unavailable")
             self.assertEqual(
-                PersistentInvocationLedger("run-nolock", ledger_dir=d).count(_ledger_key(op)),
+                PersistentInvocationLedger(_window("run-nolock"), ledger_dir=d).count(_ledger_key(op)),
                 0, "nothing may be consumed when the lock is unavailable (I-2)")
 
 

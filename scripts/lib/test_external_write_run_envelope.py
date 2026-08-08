@@ -2280,7 +2280,7 @@ class TestTheEnvelopesIdentityIsBoundToTheOperationItRuns(unittest.TestCase):
 
     def _aggregate_consumed(self, d, env):
         led = write_gate_mod.PersistentInvocationLedger(
-            env.ledger_window_id, ledger_dir=d)
+            env.ledger_scope, ledger_dir=d)
         return led.count(run_envelope.AGGREGATE_LEDGER_KEY)
 
     # -- the operation's KIND, against the record on disk ------------------

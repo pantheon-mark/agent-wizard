@@ -48,6 +48,7 @@ tests in test_external_write_write_gate.py, exactly as contracts.RISK_CLASSES is
 Stdlib only — no third-party dependencies.
 """
 
+import hashlib
 import json
 import os
 import stat as _stat
@@ -55,7 +56,7 @@ import tempfile
 from collections import namedtuple
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 try:  # POSIX advisory file locking (mac/Linux — the operator-project target).
     import fcntl as _fcntl
@@ -343,12 +344,493 @@ def _load_paused_op_kinds(paused_root: str) -> Optional[frozenset]:
 # Blast-radius invocation ledger (deterministic counter, outside the LLM)
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# THE WINDOW'S IDENTITY — one immutable scope, one derivation, one constructor
+#
+# A blast-radius window is identified by SIX values taken from the verified run
+# envelope. The digest over them selects which ledger FILE holds the window's
+# counts. Until this section existed, the ledger was handed only that digest: a
+# LOCATOR, with nothing on the ledger side binding it to the six inputs it came
+# from, and nothing on disk from which it could be recomputed. So a stored digest
+# was trusted because it was stored, which is the one thing a derived identity is
+# supposed to make unnecessary.
+#
+# WHY THE SCOPE LIVES IN THE PAYLOAD AS WELL. The run envelopes are not durable:
+# the emitted gitignore excludes both `security/run_envelopes/` and
+# `security/invocation_ledgers/`, nothing in either directory is tracked, and the
+# operator is free to delete them. A ledger whose only route to its own identity
+# is a foreign key into disposable state cannot answer who consumed what once that
+# state is gone. Carrying the scope in the record makes the record answer for
+# itself: it RE-DERIVES its own window id from its own contents.
+#
+# WHY THAT IS CONTROLLED REDUNDANCY AND NOT A SECOND AUTHORITY — four properties,
+# and all four are load-bearing:
+#
+#   1. ONE constructor builds both representations from ONE `LedgerScope`, and
+#      neither API accepts independently assembled identity fields. The ledger is
+#      constructed FROM a scope, never from a bare window id; the envelope derives
+#      its window id THROUGH its own scope. There is one derivation in the package
+#      and both sides call it.
+#   2. The scope is WRITE-ONCE — a frozen value, so nothing can edit an identity
+#      after the record it identifies has been written.
+#   3. PRESENCE PLUS DISAGREEMENT REFUSES GLOBALLY. When the reader has a scope to
+#      corroborate against and the record's own scope differs from it, the whole
+#      record is refused — never partially accepted, never reconciled.
+#   4. When there is no scope to corroborate against, the outcome is a DERIVED
+#      RUNTIME STATUS computed at read time and never persisted. Nothing writes
+#      "this was verified" to disk, because nothing verified it.
+#
+# THE CONSUMPTION BOUND, which is the half most easily lost. A record that
+# self-validates but has no corroborating scope is an ORPHAN. It may be consumed
+# for MONOTONE SAFETY DECISIONS ONLY: this window has history, so do not tombstone
+# it; raise a pause; report an orphaned run record. It must NEVER authorize a
+# write, clear a pause, prove acceptance, or claim an external effect occurred.
+# `ledger_state_may_authorize_write` below is that bound, expressed as a predicate
+# the reserve path actually consults rather than a sentence in a comment.
+# ---------------------------------------------------------------------------
+
+# The six inputs, in ONE place. The derivation, the scope value, the payload's
+# scope block and every validation below read this tuple, so a seventh input
+# cannot be added to one of them and missed by the others.
+LEDGER_SCOPE_FIELDS: Tuple[str, ...] = (
+    "run_id", "capability_id", "op_kind",
+    "contract_hash", "implementation_hash", "reviewed_set_digest",
+)
+
+
+def derive_ledger_window_id(*, run_id: str, capability_id: str, op_kind: str,
+                            contract_hash: str, implementation_hash: str,
+                            reviewed_set_digest: str) -> str:
+    """DERIVE the persistent blast-radius window id from the verified envelope
+    identity. Never read from a mutable stored field — an envelope whose stored
+    ``ledger_window_id`` disagrees with this is not spendable (I1).
+
+    THE one derivation in this package. It lives here, in the module that owns
+    the ledger, and ``run_envelope`` imports it rather than spelling it again:
+    the record on disk and the envelope in memory must agree about what a window
+    id IS, and two implementations of a digest are two things that can drift."""
+    canon = json.dumps(
+        {
+            "run_id": run_id,
+            "capability_id": capability_id,
+            "op_kind": op_kind,
+            "contract_hash": contract_hash,
+            "implementation_hash": implementation_hash,
+            "reviewed_set_digest": reviewed_set_digest,
+        },
+        sort_keys=True, ensure_ascii=True)
+    return hashlib.sha256(canon.encode()).hexdigest()
+
+
+@dataclass(frozen=True)
+class LedgerScope:
+    """The immutable identity of ONE blast-radius window: all six inputs the
+    window id is derived from, carried together as one value.
+
+    WRITE-ONCE by construction — a frozen dataclass, so assigning to a field
+    raises rather than editing an identity in place.
+
+    VALIDATED AT CONSTRUCTION, never normalised. Every field must be a non-blank
+    string; a blank or missing one refuses here rather than producing a digest
+    over a partially-empty identity that would look like a perfectly good hash.
+    Nothing is trimmed, folded or rewritten: the values go into the digest exactly
+    as the envelope declared them, because a normalisation on one side of a
+    comparison and not the other is how two spellings of one identity appear."""
+
+    run_id: str
+    capability_id: str
+    op_kind: str
+    contract_hash: str
+    implementation_hash: str
+    reviewed_set_digest: str
+
+    def __post_init__(self) -> None:
+        for field in LEDGER_SCOPE_FIELDS:
+            value = getattr(self, field)
+            if not _is_supplied_string(value):
+                raise ValueError(
+                    f"LedgerScope.{field} must be a non-blank string; a window "
+                    f"identity with a missing part still hashes to a plausible "
+                    f"digest, so it is refused at construction (got {value!r})")
+
+    @property
+    def window_id(self) -> str:
+        """The derived window id. A property, not a stored field: there is no
+        value here to tamper with and nothing to keep in step."""
+        return derive_ledger_window_id(**{f: getattr(self, f)
+                                          for f in LEDGER_SCOPE_FIELDS})
+
+    def as_payload_scope(self) -> Dict[str, str]:
+        """The LEDGER-side representation — the scope block a v2 record carries.
+        Built here, from this scope, so the record's identity and the window it is
+        filed under cannot come from two different places."""
+        return {f: getattr(self, f) for f in LEDGER_SCOPE_FIELDS}
+
+    def as_envelope_identity(self) -> Dict[str, str]:
+        """The ENVELOPE-side representation, from the SAME scope as the ledger
+        side above. Two representations, one constructor — which is the whole
+        reason carrying the scope twice is redundancy rather than a second
+        authority."""
+        return {f: getattr(self, f) for f in LEDGER_SCOPE_FIELDS}
+
+    @classmethod
+    def from_payload_scope(cls, block: Any) -> "LedgerScope":
+        """Rebuild a scope from a record's own scope block. Refuses on anything
+        that is not exactly the six declared fields, each a non-blank string —
+        an unknown extra field is refused too, because a record carrying a
+        seventh identity component is not a record this code wrote."""
+        if not isinstance(block, dict):
+            raise ValueError("scope block is not a mapping")
+        if set(block) != set(LEDGER_SCOPE_FIELDS):
+            raise ValueError(
+                "scope block must carry exactly the six declared identity "
+                f"fields; got {sorted(block)!r}")
+        return cls(**{f: block[f] for f in LEDGER_SCOPE_FIELDS})
+
+
+# ---------------------------------------------------------------------------
+# THE LEDGER RECORD'S SCHEMA, and the strict decoder that is the ONLY way in
+# ---------------------------------------------------------------------------
+
+# v1 — the legacy record: a schema tag, a stored window id, and a counts map. It
+# carries NO scope, so it cannot re-derive its own identity, and it is RECOGNISED
+# here only so it can be refused for what it is rather than as an unknown. This
+# decoder never converts one.
+LEDGER_SCHEMA_V1 = "invocation_ledger-v1"
+# v2 — the current record: the same counts map, plus the window's complete
+# immutable scope, so the record re-derives its own window id from its own
+# contents.
+LEDGER_SCHEMA_V2 = "invocation_ledger-v2"
+
+# WHY THESE TOKENS ARE ONE-PER-CONDITION. `detail["gate"]` is a single literal
+# shared by every refusal this module emits, so it has cardinality 1 over the
+# whole refusal population and tells two refusals apart no better than prose. A
+# token that covered a FAMILY of conditions would reintroduce exactly that
+# problem one level down. So there is one per condition, and a test that means to
+# pin a single condition can.
+LEDGER_REFUSAL_INACCESSIBLE = "ledger_file_inaccessible"
+LEDGER_REFUSAL_UNPARSEABLE = "ledger_file_unparseable"
+LEDGER_REFUSAL_NOT_A_MAPPING = "ledger_document_not_a_mapping"
+LEDGER_REFUSAL_SCHEMA_ABSENT = "ledger_schema_absent"
+LEDGER_REFUSAL_SCHEMA_LEGACY_V1 = "ledger_schema_legacy_v1"
+LEDGER_REFUSAL_SCHEMA_UNKNOWN = "ledger_schema_unknown"
+LEDGER_REFUSAL_WINDOW_ID_ABSENT = "ledger_window_id_absent"
+LEDGER_REFUSAL_SCOPE_ABSENT = "ledger_scope_absent"
+LEDGER_REFUSAL_SCOPE_MALFORMED = "ledger_scope_malformed"
+LEDGER_REFUSAL_SCOPE_DOES_NOT_DERIVE_ITS_WINDOW_ID = (
+    "ledger_scope_does_not_derive_its_window_id")
+LEDGER_REFUSAL_SCOPE_DISAGREES_WITH_EXPECTED = (
+    "ledger_scope_disagrees_with_expected")
+LEDGER_REFUSAL_COUNTS_ABSENT = "ledger_counts_absent"
+LEDGER_REFUSAL_COUNTS_NOT_A_MAPPING = "ledger_counts_not_a_mapping"
+LEDGER_REFUSAL_KEY_NOT_A_STRING = "ledger_counts_key_not_a_string"
+LEDGER_REFUSAL_VALUE_NOT_AN_INT = "ledger_counts_value_not_an_int"
+LEDGER_REFUSAL_VALUE_NEGATIVE = "ledger_counts_value_negative"
+
+# The DERIVED read-time statuses. None of these is ever written to disk: a
+# persisted "verification occurred" is an assertion no reader can check, so the
+# status is recomputed on every read from what the reader could actually see.
+#
+#   ABSENT_FILE — nothing was ever consumed in this window. The ONE absence that
+#     is sound, and it is sound because an absent file is positive evidence that
+#     no reservation was ever committed. It is emphatically not the same as a file
+#     that exists and cannot be read.
+#   ENVELOPE_CORROBORATED — the record's own scope was compared, field by field,
+#     against a scope the reader obtained independently, and they agree.
+#   SELF_CONSISTENT_ENVELOPE_ABSENT — the record re-derives its own window id, but
+#     there was no independent scope to corroborate it against. An ORPHAN: good
+#     enough for a monotone safety decision, never good enough to authorize a
+#     write. See `ledger_state_may_authorize_write`.
+LEDGER_STATUS_ABSENT_FILE = "ledger_absent_nothing_consumed"
+LEDGER_STATUS_ENVELOPE_CORROBORATED = "ledger_scope_corroborated_by_envelope"
+LEDGER_STATUS_SELF_CONSISTENT_ENVELOPE_ABSENT = (
+    "ledger_scope_self_consistent_envelope_absent")
+
+
+@dataclass(frozen=True)
+class LedgerRefusal:
+    """WHY a ledger record was refused: the one condition, a sentence an operator
+    can act on, and the path the sentence is about."""
+    condition: str
+    reason: str
+    path: str = ""
+
+
+@dataclass(frozen=True)
+class LedgerState:
+    """A ledger record that PASSED every check, and nothing else ever reaches a
+    caller. ``verification_status`` is derived at read time (see the status
+    constants above) and is never a stored field. ``schema`` and ``scope`` are
+    None for the absent-file case, because there was no record to read a schema or
+    a scope from — stamping a schema onto that state would assert something no
+    file said."""
+    schema: Optional[str]
+    counts: Dict[str, int]
+    scope: Optional[LedgerScope]
+    verification_status: str
+
+
+# Exactly one of `state` / `refusal` is set, and `decoded` says which. A
+# namedtuple rather than an Optional the caller might read through: a decode that
+# refused has no counts at all, and `state.counts` on a refusal must not be
+# reachable as an empty dict — an empty dict is the fail-open this whole section
+# exists to remove.
+LedgerDecode = namedtuple("LedgerDecode", ["decoded", "state", "refusal"])
+
+
+# WHICH read-time statuses may stand behind a write, as an explicit POSITIVE
+# allowlist rather than a list of exclusions — so a status added later does not
+# acquire write authority by being forgotten. Silence refuses.
+#
+#   ABSENT_FILE authorizes because it is positive evidence that nothing was
+#     consumed: no reservation was ever committed in this window.
+#   ENVELOPE_CORROBORATED authorizes because the record's own identity was checked
+#     against one the reader obtained independently.
+#
+# SELF_CONSISTENT_ENVELOPE_ABSENT is deliberately absent from this set.
+_WRITE_AUTHORIZING_LEDGER_STATUSES = frozenset({
+    LEDGER_STATUS_ABSENT_FILE,
+    LEDGER_STATUS_ENVELOPE_CORROBORATED,
+})
+
+
+def ledger_state_may_authorize_write(state: LedgerState) -> bool:
+    """THE CONSUMPTION BOUND, as a predicate rather than a paragraph.
+
+    An ORPHAN — a record that re-derives its own window id but had nothing to
+    corroborate it against — is False here. It remains admissible evidence that
+    this window HAS history (so: do not tombstone it, raise a pause, report an
+    orphaned run record) and is inadmissible as authority for a write, for
+    clearing a pause, for proving acceptance, or for claiming that an external
+    effect occurred.
+
+    Consulted by the reserve path below, so the bound is structural rather than a
+    convention a later caller could be unaware of."""
+    return state.verification_status in _WRITE_AUTHORIZING_LEDGER_STATUSES
+
+
+def encode_ledger_document(scope: LedgerScope,
+                           counts: Dict[str, int]) -> Dict[str, Any]:
+    """Build the record. The window id and the scope block both come from the
+    SAME `LedgerScope`, which is what makes the redundancy checkable rather than
+    two independent claims — and it is why this function takes a scope and not a
+    window id plus some fields."""
+    return {
+        "schema": LEDGER_SCHEMA_V2,
+        "ledger_window_id": scope.window_id,
+        "scope": scope.as_payload_scope(),
+        "counts": dict(counts),
+    }
+
+
+def _ledger_refuse(condition: str, reason: str, path: str) -> LedgerDecode:
+    return LedgerDecode(False, None, LedgerRefusal(condition, reason, path))
+
+
+def decode_ledger_document(document: Any, *,
+                           expected_scope: Optional[LedgerScope],
+                           path: str = "") -> LedgerDecode:
+    """THE strict decoder. Silence REFUSES: there is no arm that answers an
+    unreadable, malformed, unknown, wrong-window or negative record with an empty
+    count, because for a blast-radius CAP an empty count is not the safe
+    direction — reading zero when the truth is twenty-five is inventing headroom.
+
+    ``expected_scope`` is the scope the reader independently holds, when it holds
+    one. Passing ``None`` is NOT a fallback arm and never substitutes the record's
+    own scope for a missing one: it selects a strictly WEAKER outcome (the orphan
+    status) that `ledger_state_may_authorize_write` refuses to authorize a write
+    from. Two values from the same source would compare equal by construction and
+    establish nothing, which is precisely why the corroborating scope has to come
+    from somewhere the record did not.
+
+    Ordering is deliberate. Self-validation (does the record's scope derive the
+    window id the record stores?) is answered BEFORE corroboration (is this the
+    window the reader asked about?), so a tampered record and another window's
+    record are two different findings rather than one."""
+    if not isinstance(document, dict):
+        return _ledger_refuse(
+            LEDGER_REFUSAL_NOT_A_MAPPING,
+            "the blast-radius record is not a JSON object, so it holds no "
+            "counts to read.", path)
+
+    schema = document.get("schema")
+    if not _is_supplied_string(schema):
+        return _ledger_refuse(
+            LEDGER_REFUSAL_SCHEMA_ABSENT,
+            "the blast-radius record does not say which format it is in, so "
+            "there is no way to know what its numbers mean.", path)
+    if schema == LEDGER_SCHEMA_V1:
+        return _ledger_refuse(
+            LEDGER_REFUSAL_SCHEMA_LEGACY_V1,
+            "the blast-radius record is in the earlier format, which does not "
+            "carry the identity of the run it belongs to. It is left exactly as "
+            "it is and is not read as a count.", path)
+    if schema != LEDGER_SCHEMA_V2:
+        return _ledger_refuse(
+            LEDGER_REFUSAL_SCHEMA_UNKNOWN,
+            f"the blast-radius record is in an unrecognised format ({schema!r}), "
+            "so this version of the safety code cannot read it.", path)
+
+    stored_window_id = document.get("ledger_window_id")
+    if not _is_supplied_string(stored_window_id):
+        return _ledger_refuse(
+            LEDGER_REFUSAL_WINDOW_ID_ABSENT,
+            "the blast-radius record does not say which run's limit it is "
+            "counting.", path)
+
+    if "scope" not in document:
+        return _ledger_refuse(
+            LEDGER_REFUSAL_SCOPE_ABSENT,
+            "the blast-radius record carries no run identity, so it cannot show "
+            "that it is the right record for this run.", path)
+    try:
+        record_scope = LedgerScope.from_payload_scope(document.get("scope"))
+    except ValueError as exc:
+        return _ledger_refuse(
+            LEDGER_REFUSAL_SCOPE_MALFORMED,
+            f"the blast-radius record's run identity is not usable ({exc}).",
+            path)
+
+    # SELF-VALIDATION: the record's own identity must produce the window id the
+    # record files itself under. This is the check that makes the record answer
+    # for itself with no envelope present.
+    if record_scope.window_id != stored_window_id:
+        return _ledger_refuse(
+            LEDGER_REFUSAL_SCOPE_DOES_NOT_DERIVE_ITS_WINDOW_ID,
+            "the blast-radius record's run identity does not match the run it "
+            "says it is counting, so at least one of the two has been changed "
+            "since it was written.", path)
+
+    # CORROBORATION, and PRESENCE PLUS DISAGREEMENT REFUSES GLOBALLY: the whole
+    # record is refused, never partly accepted and never reconciled.
+    if expected_scope is not None and record_scope != expected_scope:
+        return _ledger_refuse(
+            LEDGER_REFUSAL_SCOPE_DISAGREES_WITH_EXPECTED,
+            "the blast-radius record belongs to a different run than the one "
+            "being checked, so its count is not this run's count.", path)
+
+    if "counts" not in document:
+        return _ledger_refuse(
+            LEDGER_REFUSAL_COUNTS_ABSENT,
+            "the blast-radius record has no counts section, so how much of the "
+            "limit has been used is unknown — which is not the same as none.",
+            path)
+    counts = document.get("counts")
+    if not isinstance(counts, dict):
+        return _ledger_refuse(
+            LEDGER_REFUSAL_COUNTS_NOT_A_MAPPING,
+            "the blast-radius record's counts section is not a set of "
+            "name-and-number pairs, so no amount can be read from it.", path)
+
+    out: Dict[str, int] = {}
+    for key, value in counts.items():
+        # A JSON object's keys are always strings, so this arm is not reachable
+        # from a file on disk — it is reachable only when this decoder is handed
+        # an in-memory document. It is kept because the check costs nothing and
+        # the alternative is a decoder whose guarantee depends on its caller.
+        if not isinstance(key, str):
+            return _ledger_refuse(
+                LEDGER_REFUSAL_KEY_NOT_A_STRING,
+                "the blast-radius record has a count filed under something that "
+                "is not a name.", path)
+        # NEVER SILENTLY DROPPED. Dropping one non-conforming entry turns it into
+        # a zero while its siblings still count, which presents a partial read as
+        # a whole one — and a float that reads as zero is the same fail-open as a
+        # missing key, arriving by a quieter route.
+        if isinstance(value, bool) or not isinstance(value, int):
+            return _ledger_refuse(
+                LEDGER_REFUSAL_VALUE_NOT_AN_INT,
+                f"the blast-radius record's entry for {key!r} is not a whole "
+                "number, so the amount used cannot be read.", path)
+        # A NEGATIVE IS THE DANGEROUS ONE. The limit test is
+        # `used + wanted > limit`, so a stored negative does not merely read as
+        # zero — it manufactures headroom without bound.
+        if value < 0:
+            return _ledger_refuse(
+                LEDGER_REFUSAL_VALUE_NEGATIVE,
+                f"the blast-radius record's entry for {key!r} is a negative "
+                "amount, which would make the limit larger rather than "
+                "smaller.", path)
+        out[key] = value
+
+    status = (LEDGER_STATUS_ENVELOPE_CORROBORATED if expected_scope is not None
+              else LEDGER_STATUS_SELF_CONSISTENT_ENVELOPE_ABSENT)
+    return LedgerDecode(True, LedgerState(schema=schema, counts=out,
+                                          scope=record_scope,
+                                          verification_status=status), None)
+
+
+def decode_ledger_file(path: str, *,
+                       expected_scope: Optional[LedgerScope]) -> LedgerDecode:
+    """Read a ledger file and decode it strictly. The FILE-level half of the one
+    decoder: it decides absent / inaccessible / unparseable and hands everything
+    else to `decode_ledger_document`, which owns every payload-level condition.
+
+    ABSENT IS DISTINGUISHED FROM INACCESSIBLE, with `os.stat` rather than
+    `os.path.exists`, and the distinction is the whole point. An absent file means
+    nothing was ever consumed, which is sound. A file that exists and cannot be
+    read means nothing at all — and answering it with zero is how spent budget
+    reads as headroom."""
+    try:
+        os.stat(path)
+    except FileNotFoundError:
+        # THE ONE SOUND ABSENCE: nothing was spent, because no reservation was
+        # ever committed.
+        return LedgerDecode(True, LedgerState(
+            schema=None, counts={}, scope=None,
+            verification_status=LEDGER_STATUS_ABSENT_FILE), None)
+    except OSError:
+        return _ledger_refuse(
+            LEDGER_REFUSAL_INACCESSIBLE,
+            "the blast-radius record exists but could not be examined, so how "
+            "much of the limit has been used is unknown.", path)
+    try:
+        with open(path, encoding="utf-8") as f:
+            document = json.load(f)
+    except OSError:
+        return _ledger_refuse(
+            LEDGER_REFUSAL_INACCESSIBLE,
+            "the blast-radius record exists but could not be opened, so how "
+            "much of the limit has been used is unknown.", path)
+    except Exception:
+        return _ledger_refuse(
+            LEDGER_REFUSAL_UNPARSEABLE,
+            "the blast-radius record is not readable as JSON, so no amount can "
+            "be read from it.", path)
+    return decode_ledger_document(document, expected_scope=expected_scope,
+                                  path=path)
+
+
+class LedgerUndecodable(RuntimeError):
+    """Raised by the ledger's non-reserving mutators when the record on disk
+    cannot be read as a trustworthy count. It carries the one condition, so a
+    caller does not have to parse a sentence to find out which."""
+
+    def __init__(self, refusal: LedgerRefusal) -> None:
+        super().__init__(f"{refusal.condition}: {refusal.reason}")
+        self.refusal = refusal
+
+
+# The machine-readable reserve refusal for an undecodable record — a sibling of
+# "cap" and "lock_unavailable", and deliberately NOT either of them: the limit was
+# not reached and the lock was fine; the count could not be read at all, and the
+# repair is different.
+RESERVE_REFUSAL_LEDGER_UNDECODABLE = "ledger_undecodable"
+
+
 # The outcome of an atomic reserve-under-cap (I-1). ``reserved`` is True iff the
 # slots were consumed; ``consumed_before`` is the authoritative count for the key
 # BEFORE this reservation; ``refusal`` is None on success, or a machine-readable
 # cause when refused ("cap" — would exceed the cap; "lock_unavailable" — no
-# cross-process lock, so an atomic reserve cannot be guaranteed, fail-closed I-2).
-ReserveOutcome = namedtuple("ReserveOutcome", ["reserved", "consumed_before", "refusal"])
+# cross-process lock, so an atomic reserve cannot be guaranteed, fail-closed I-2;
+# RESERVE_REFUSAL_LEDGER_UNDECODABLE — the record on disk could not be read as a
+# trustworthy count, so there is no count to check the cap against).
+# ``ledger_refusal`` carries WHICH decoder condition produced the last of those,
+# and is None for every other outcome. Appended LAST and defaulted, so every
+# existing positional construction keeps working.
+ReserveOutcome = namedtuple(
+    "ReserveOutcome", ["reserved", "consumed_before", "refusal", "ledger_refusal"])
+ReserveOutcome.__new__.__defaults__ = (None,)
 
 
 class InvocationLedger:
@@ -419,20 +901,37 @@ class PersistentInvocationLedger:
     Fail-safe: an absent ledger file means zero consumed (nothing spent yet) —
     NOT a permissive open gate. The gate's own fail-safe (an ABSENT ``cap_ledger``
     argument refuses a live gated op) is unchanged and orthogonal: this class is
-    a ledger that exists, with a count of zero until something is recorded."""
+    a ledger that exists, with a count of zero until something is recorded.
+    That absence rule is sound for a missing FILE and is NOT extended to a
+    missing or corrupt key inside a file that exists, nor to a file that exists
+    and cannot be read — see the decoder above, which refuses both.
 
-    SCHEMA = "invocation_ledger-v1"
+    IDENTITY: constructed from a ``LedgerScope``, never from a bare window id. A
+    bare id is a locator with nothing binding it to the six inputs it came from,
+    so a ledger holding only one could not write the scope into its own record and
+    could not check that the record on disk belongs to the window it was asked
+    about. The scope is where both of those come from, and it is the only thing
+    this constructor accepts."""
 
-    def __init__(self, ledger_window_id: str, *, ledger_dir: Optional[str] = None) -> None:
-        if not (isinstance(ledger_window_id, str) and ledger_window_id):
-            raise ValueError("ledger_window_id must be a non-empty string")
-        self._window_id = ledger_window_id
+    SCHEMA = LEDGER_SCHEMA_V2
+
+    def __init__(self, ledger_scope: "LedgerScope", *,
+                 ledger_dir: Optional[str] = None) -> None:
+        if not isinstance(ledger_scope, LedgerScope):
+            raise TypeError(
+                "PersistentInvocationLedger takes a LedgerScope, not an "
+                "independently assembled window identity: the record it writes "
+                "has to carry the six inputs the window id is derived from, and "
+                "a bare id cannot supply them "
+                f"(got {type(ledger_scope).__name__})")
+        self._scope = ledger_scope
+        self._window_id = ledger_scope.window_id
         self._dir = ledger_dir if ledger_dir else DEFAULT_LEDGER_DIR
         # Filenames are derived from the window id (already a hex digest in
         # normal use); sanitize defensively so an unexpected value can never
         # escape the ledger directory.
         safe = "".join(ch if (ch.isalnum() or ch in "-_.") else "_"
-                       for ch in ledger_window_id)
+                       for ch in self._window_id)
         self._path = os.path.join(self._dir, f"{safe}.ledger.json")
         self._lock_path = self._path + ".lock"
 
@@ -444,30 +943,42 @@ class PersistentInvocationLedger:
     def ledger_window_id(self) -> str:
         return self._window_id
 
-    def _read_counts(self) -> Dict[str, int]:
-        """Read the authoritative counts from disk. Fail-safe: a missing /
-        unreadable / malformed file reads as an empty (all-zero) ledger — never
-        raises, never invents a non-zero count."""
-        try:
-            with open(self._path, encoding="utf-8") as f:
-                data = json.load(f)
-        except Exception:
-            return {}
-        if not isinstance(data, dict):
-            return {}
-        counts = data.get("counts")
-        if not isinstance(counts, dict):
-            return {}
-        out: Dict[str, int] = {}
-        for k, v in counts.items():
-            if isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool):
-                out[k] = v
-        return out
+    @property
+    def ledger_scope(self) -> "LedgerScope":
+        """The window's immutable identity. Read-only and frozen — the scope this
+        ledger was constructed with, never a copy something could edit."""
+        return self._scope
+
+    def _decode(self) -> LedgerDecode:
+        """THE ONE read path. Every count this class reports, and every count the
+        cap is enforced against, comes through here — so there is nowhere else a
+        permissive interpretation of a broken record could be written.
+
+        The record's own scope is corroborated against THIS ledger's scope, which
+        came from the verified envelope through one constructor. Those are two
+        independent sources: one is on disk and may have been written by another
+        run, another epoch, or a partially-completed upgrade."""
+        return decode_ledger_file(self._path, expected_scope=self._scope)
+
+    def _decoded_counts_or_raise(self) -> Dict[str, int]:
+        decode = self._decode()
+        if not decode.decoded:
+            raise LedgerUndecodable(decode.refusal)
+        if not ledger_state_may_authorize_write(decode.state):
+            # Unreachable from here, because `_decode` always supplies a scope to
+            # corroborate against — kept so the consumption bound is enforced at
+            # the point of use rather than assumed from the call site.
+            raise LedgerUndecodable(LedgerRefusal(
+                LEDGER_REFUSAL_SCOPE_DISAGREES_WITH_EXPECTED,
+                "the blast-radius record could not be tied to this run.",
+                self._path))
+        return dict(decode.state.counts)
 
     def _atomic_write_counts(self, counts: Dict[str, int]) -> None:
         os.makedirs(self._dir, exist_ok=True)
-        payload = {"schema": self.SCHEMA, "ledger_window_id": self._window_id,
-                   "counts": counts}
+        # The window id and the scope block both come from ONE scope, via the one
+        # constructor — never assembled here.
+        payload = encode_ledger_document(self._scope, counts)
         text = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
         fd, tmp = tempfile.mkstemp(prefix=".invocation_ledger.", suffix=".tmp",
                                    dir=self._dir)
@@ -488,8 +999,13 @@ class PersistentInvocationLedger:
     def count(self, key: str) -> int:
         """The authoritative consumed-unit count for ``key`` in this window,
         read fresh from disk every call (the disk is the single source of
-        truth — no cached in-process count that a fresh instance could miss)."""
-        return self._read_counts().get(key, 0)
+        truth — no cached in-process count that a fresh instance could miss).
+
+        RAISES on a record that cannot be read as a trustworthy count, rather
+        than returning 0. Returning 0 would be indistinguishable from "nothing
+        has been consumed", which is the fail-open this class used to have: for a
+        limit, an unknown count must never be reported as an empty one."""
+        return self._decoded_counts_or_raise().get(key, 0)
 
     def record(self, key: str, n: int = 1) -> None:
         """Consume ``n`` slots for ``key`` atomically: acquire the exclusive
@@ -510,7 +1026,7 @@ class PersistentInvocationLedger:
         with open(self._lock_path, "w", encoding="utf-8") as lock_file:
             _fcntl.flock(lock_file.fileno(), _fcntl.LOCK_EX)
             try:
-                counts = self._read_counts()
+                counts = self._decoded_counts_or_raise()
                 counts[key] = counts.get(key, 0) + n
                 self._atomic_write_counts(counts)
             finally:
@@ -527,14 +1043,43 @@ class PersistentInvocationLedger:
 
         I-2 (fail-closed): if the advisory lock is unavailable (``_fcntl is
         None``), REFUSE with ``refusal`` == "lock_unavailable" — never fall back
-        to an unlocked reserve, which could double-spend the cap."""
+        to an unlocked reserve, which could double-spend the cap.
+
+        AND IT REFUSES ON A RECORD IT CANNOT READ. The decode happens INSIDE the
+        critical section and its refusal is returned as an outcome, not swallowed:
+        there is no path from a broken record to a zero count, so nothing is
+        written and the broken record is left byte-for-byte as it was. That last
+        part matters on its own — the reserve is a read-modify-write, so a read
+        that answered "empty" used to be committed back over the file, replacing
+        the evidence of prior consumption with a well-formed empty ledger."""
         if _fcntl is None:
-            return ReserveOutcome(False, self.count(key), "lock_unavailable")
+            # No count is read here on purpose: the refusal does not depend on
+            # one, and reading through the decoder would either raise inside a
+            # refusal path or require a permissive second read. `consumed_before`
+            # is diagnostic only and neither caller of this outcome consults it on
+            # this arm.
+            return ReserveOutcome(False, 0, "lock_unavailable")
         os.makedirs(self._dir, exist_ok=True)
         with open(self._lock_path, "w", encoding="utf-8") as lock_file:
             _fcntl.flock(lock_file.fileno(), _fcntl.LOCK_EX)
             try:
-                counts = self._read_counts()
+                decode = self._decode()
+                if not decode.decoded:
+                    return ReserveOutcome(
+                        False, 0, RESERVE_REFUSAL_LEDGER_UNDECODABLE,
+                        decode.refusal)
+                if not ledger_state_may_authorize_write(decode.state):
+                    # THE CONSUMPTION BOUND at the one place a write is
+                    # authorized: a record that could not be tied to this run may
+                    # inform a monotone safety decision, never a reservation.
+                    return ReserveOutcome(
+                        False, 0, RESERVE_REFUSAL_LEDGER_UNDECODABLE,
+                        LedgerRefusal(
+                            LEDGER_REFUSAL_SCOPE_DISAGREES_WITH_EXPECTED,
+                            "the blast-radius record could not be tied to this "
+                            "run, so it cannot authorize a further reservation.",
+                            self._path))
+                counts = dict(decode.state.counts)
                 consumed = counts.get(key, 0)
                 if consumed + n > cap:
                     return ReserveOutcome(False, consumed, "cap")
@@ -605,6 +1150,7 @@ CONDITION_RECOVERY_PROFILE_ABSENT = "recovery_profile_absent"
 CONDITION_BLAST_RADIUS_CAP_UNKNOWN = "blast_radius_cap_unknown"
 CONDITION_LEDGER_ABSENT = "ledger_absent"
 CONDITION_LEDGER_LOCK_UNAVAILABLE = "ledger_lock_unavailable"
+CONDITION_LEDGER_UNDECODABLE = "ledger_undecodable"
 CONDITION_BLAST_RADIUS_CAP_REACHED = "blast_radius_cap_reached"
 
 
@@ -1157,6 +1703,45 @@ def _enforce_live_funnel(op: Operation, risk_class: str, contract: Optional[Oper
     # would exceed the cap, and fails closed if the lock is unavailable (I-2).
     outcome = cap_ledger.reserve(key, n_units, effective_cap)
     if not outcome.reserved:
+        if outcome.refusal == RESERVE_REFUSAL_LEDGER_UNDECODABLE:
+            # THE RECORD COULD NOT BE READ, WHICH IS NOT THE SAME AS ZERO. The
+            # limit was not reached and the lock was fine; there is simply no
+            # trustworthy count to check against, and a record that cannot be
+            # read is not evidence that nothing has been used.
+            #
+            # THE FIX STEP HAS TO ACTUALLY CLEAR THIS, and it does, without
+            # telling the operator to delete a safety record: a fresh approval
+            # mints a new run, a new run derives a new window, and a new window is
+            # a new file. So the operator is never stuck behind a file they cannot
+            # repair, and the unreadable one stays on disk as evidence.
+            ledger_condition = (outcome.ledger_refusal.condition
+                                if outcome.ledger_refusal is not None else "")
+            ledger_detail = (outcome.ledger_refusal.reason
+                             if outcome.ledger_refusal is not None else "")
+            # THE FILE IS NAMED. A repair the operator is told to perform on "that
+            # file" is not a repair they can perform, and a blocking condition
+            # whose exit cannot be followed is a state they cannot leave.
+            ledger_path = (outcome.ledger_refusal.path
+                           if outcome.ledger_refusal is not None else "")
+            named = f" The file is {ledger_path}." if ledger_path else ""
+            return _refuse(
+                "live gated op refused: the record of how much of this "
+                f"capability's limit ({effective_cap}) has already been used "
+                "could not be read as a trustworthy count, so the limit cannot "
+                f"be enforced. {ledger_detail}{named} A record that cannot be "
+                "read is not evidence that nothing has been used, so this is "
+                "refused rather than counted from zero. Nothing was changed and "
+                "the record was left exactly as it was. Fix step: restore that "
+                "file from a backup if you have one. If you do not have a "
+                "backup, do NOT delete it — get a fresh approval and run again "
+                "instead: a new approval starts a new run with its own new "
+                "record, and the unreadable one stays on disk as evidence of "
+                "what happened.",
+                condition=CONDITION_LEDGER_UNDECODABLE,
+                op_kind=op.op_kind, risk_class=risk_class,
+                blast_radius_cap=effective_cap,
+                ledger_condition=ledger_condition,
+                ledger_path=ledger_path)
         if outcome.refusal == "lock_unavailable":
             return _refuse(
                 "live gated op refused: the blast-radius ledger's cross-process lock is "
