@@ -28,6 +28,7 @@ canonical addition.
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -926,6 +927,74 @@ class CommitHygieneEmittedProseTests(unittest.TestCase):
         t = self._read("wizard/templates/security/gitignore_manifest.md").lower()
         self.assertTrue("never committed" in t or "never commit" in t)
         self.assertIn("already-tracked", t.replace("already tracked", "already-tracked"))
+
+    def test_manifest_never_calls_the_local_only_safety_records_regenerable(self):
+        """The four local-only external-write records are NOT regenerable:
+        nothing rebuilds them, and deleting the blast-radius one can let a run
+        change more than the operator approved. The manifest told the operator
+        the opposite on FIVE sites -- the four table rows plus the `Operational
+        (local-only)` CATEGORY DEFINITION, which used different words
+        ("regenerates as it operates") and so survived an exact-phrase probe.
+        Pinned on MEANING, not on a phrase, for exactly that reason.
+        """
+        raw = self._read("wizard/templates/security/gitignore_manifest.md")
+        # POSITIVE requirement, deliberately, not a hunt for a bad phrase: each
+        # subject must STATE non-regenerability. A "no affirmative claim here"
+        # pattern was tried first and is too weak to keep -- the defect row
+        # ("Local runtime record, not something you decide to commit --
+        # regenerated as the system operates") carries a "not" 37 characters
+        # before the word, so a proximity window PASSES the exact sentence this
+        # test exists to catch. Measured, not assumed.
+        states_not_regenerable = re.compile(
+            r"(?:\bnot\b|\bnever\b)[\s*_]*(?:regenerab|regenerat|rebuil|recreat)", re.I)
+        # The four entries are matched by their gitignore pattern; the category
+        # definition by its label -- it is a FIFTH carrier of the same claim,
+        # worded differently ("regenerates as it operates"), which is why an
+        # exact-phrase probe reported four sites and not five.
+        subjects = (
+            "/security/acceptance_receipts/",
+            "/security/run_envelopes/",
+            "/security/invocation_ledgers/",
+            "/security/capability_acceptance_log.jsonl",
+            # Matches all five lines carrying the category label -- the four
+            # entry rows AND the category definition -- so the definition stays
+            # covered even if its wording changes again.
+            "| Operational (local-only) |",
+        )
+        for subject in subjects:
+            lines = [ln for ln in raw.splitlines() if subject in ln]
+            self.assertTrue(
+                lines, f"{subject!r} is no longer described in the manifest at all")
+            for ln in lines:
+                self.assertTrue(
+                    states_not_regenerable.search(ln),
+                    f"manifest does not tell the operator {subject} is NOT "
+                    f"regenerable: {ln.strip()[:170]}")
+        # Supplementary anchor: the historical false clauses, in both of the
+        # wordings they shipped in, must not come back anywhere in the file.
+        collapsed = re.sub(r"\s+", " ", raw).lower()
+        for clause in ("regenerated as the system operates",
+                       "regenerates as it operates"):
+            self.assertNotIn(clause, collapsed)
+
+    def test_manifest_tells_the_operator_to_back_the_safety_records_up(self):
+        """These records are authoritative local safety state with no other
+        copy: git does not hold them and the committed audit projection is not
+        a substitute. The manifest carried no backup instruction at all."""
+        raw = self._read("wizard/templates/security/gitignore_manifest.md")
+        low = raw.lower()
+        self.assertTrue(
+            "backup" in low or "back up" in low or "backing up" in low,
+            "manifest gives the operator no backup instruction for the local-only records")
+        # The instruction must name every record it is about, or it under-covers.
+        for path in ("security/acceptance_receipts/", "security/run_envelopes/",
+                     "security/invocation_ledgers/", "security/capability_acceptance_log.jsonl"):
+            self.assertIn(
+                path, raw,
+                f"the backup instruction does not name {path}")
+        self.assertTrue(
+            "copy" in low,
+            "the backup instruction does not tell the operator to copy anything")
 
     def test_manifest_documents_committable_redacted_audit_class(self):
         # F-73 durability wiring: security/audit/ is a COMMITTED, redacted, PII-safe

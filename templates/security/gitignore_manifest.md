@@ -14,13 +14,17 @@
 | `/security/session_cookies/` | Secrets | Session cookie files written by Playwright | Ephemeral auth tokens — must not be committed |
 | `/logs/` | Privacy | All log files | Logs may contain opaque record IDs; permanently excluded per PII protection rule |
 | `node_modules/` | Dependencies | Installed packages | Regenerated from package.json — not part of the project artifact |
-| `/security/acceptance_receipts/` | Operational (local-only) | Minted receipts recording your acceptance of an external-write action | Local runtime record, not something you decide to commit — regenerated as the system operates |
-| `/security/run_envelopes/` | Operational (local-only) | Persisted per-run consent envelopes for external-write actions | Local runtime record, not something you decide to commit — regenerated as the system operates |
-| `/security/invocation_ledgers/` | Operational (local-only) | Per-run blast-radius invocation ledgers | Local runtime record, not something you decide to commit — regenerated as the system operates |
+| `/security/acceptance_receipts/` | Operational (local-only) | Minted receipts recording your acceptance of an external-write action | Local-only, not something you decide to commit. **Not regenerable** — this is the record of what you approved, and nothing recreates it once it is deleted |
+| `/security/run_envelopes/` | Operational (local-only) | Persisted per-run consent envelopes for external-write actions | Local-only, not something you decide to commit. **Not regenerable** — this is the record of a run you approved and what that run was allowed to do. If it is deleted, an unfinished run cannot be picked up again |
+| `/security/invocation_ledgers/` | Operational (local-only) | Per-run blast-radius invocation ledgers | Local-only, not something you decide to commit. **Not regenerable** — this is the running count of how much of an approved run's allowance has already been set aside. A missing count reads as nothing used, so deleting one can let a run change more than you approved |
 | `/security/trial_runs/` | Privacy | Per-trial write-ahead records for a supervised test of a new capability against your live account | Each record holds what the system needs to put a record back exactly as it was — which means it holds copies of your real data (the prior value of a cell, the exact labels a message had). Local only, never committed |
-| `/security/capability_acceptance_log.jsonl` | Operational (local-only) | Append-only log of capability acceptance decisions | Local runtime record, not something you decide to commit — regenerated as the system operates |
+| `/security/capability_acceptance_log.jsonl` | Operational (local-only) | Append-only log of capability acceptance decisions | Local-only, not something you decide to commit. **Not regenerable** — this is the standing record of which capabilities you approved and when |
 | `/agents/handoffs/*.copy_run_proof.json` | Privacy | The record of a supervised test of a new capability against your live account | It has to name the exact records the test touched and what their state was before and after, so it holds real identifiers and real values from your own account. Local only, never committed. Note this is a pattern, not the whole folder: everything else in `agents/handoffs/` is ordinary system state and is still committed |
 | `/agents/handoffs/.copy_run_proof.*.tmp` | Privacy | A half-written trial proof, left behind only if the system is interrupted while saving one | It holds the same real data as the finished record above. Normally it is deleted the instant the record is saved; this line makes sure that if the machine is interrupted at exactly the wrong moment, what is left behind still stays local |
+
+**The four `Operational (local-only)` entries are not regenerated, and they are not in git.
+Nothing else holds a copy of them.** See *Backing up the local-only safety records* below for
+what to do about that.
 
 ---
 
@@ -47,6 +51,38 @@ because the built-in secret/data check always runs first.
 
 ---
 
+## Backing up the local-only safety records
+
+The four `Operational (local-only)` entries above — `security/acceptance_receipts/`,
+`security/run_envelopes/`, `security/invocation_ledgers/` and
+`security/capability_acceptance_log.jsonl` — are written as the system runs and are **never
+rebuilt**. They are kept out of git on purpose, because they are local to this machine and
+some of them carry identifiers from your own account. That means git is not a backup of
+them, and neither is `security/audit/`: the committed audit record above preserves *that* a
+run happened and a summary of what it did, deliberately without the detail these records
+hold, so it cannot stand in for them.
+
+**So a backup is worth making, and nothing makes it for you. Copy those four paths somewhere
+off this project — another folder, an external disk, or wherever you keep backups — on
+whatever schedule you already use for things you cannot recreate.** A plain file copy is
+enough. Copy those four and not the rest of `security/`: `security/session_cookies/` holds
+live sign-in tokens, which should not be copied anywhere, and `security/trial_runs/` holds
+copies of your own records, so a copy of it spreads that data somewhere new.
+
+**One thing to know before restoring one.** Putting an older copy of these records back into a
+project that has been upgraded since the copy was made can leave you holding an approved run
+the system will not carry on with. If you need to restore, restore into a copy of the project
+first and check it there.
+
+**What a later release can and cannot change.** The behaviour described on this page is part
+of your project's own code, which lives in this project. A project that is never upgraded
+keeps the behaviour it was built with — including an older, more forgiving reading of one of
+these records when it is damaged or unreadable, under which a count that could not be read
+could be treated as though nothing had been used. No later release can reach back and change
+the code a project already has. Upgrading is the only thing that changes it.
+
+---
+
 ## Project-specific entries
 
 *Added during wizard setup and at runtime when new file types requiring protection are identified.*
@@ -66,7 +102,7 @@ because the built-in secret/data check always runs first.
 | Privacy | Data that may identify individuals — permanently excluded |
 | Dependencies | Generated files that can be recreated from a manifest |
 | Cache | Temporary or generated files that should not be versioned |
-| Operational (local-only) | Runtime records the system regenerates as it operates — local by construction, not a commit decision |
+| Operational (local-only) | Records the system writes as it runs — local by construction, not a commit decision. These are **not** regenerated: once deleted they are gone, and some of them are what an approved limit is checked against |
 
 ---
 
