@@ -425,15 +425,27 @@ _REPAIR_CLAUSE = {
     _GROUP_OPEN_WORK: (
         "Finish that work using the system exactly as it is now, then run this "
         "update again."),
+    # ★ EVERY CLAUSE THAT OFFERS A RESTORE SAYS WHAT THE RESTORE COSTS. The
+    # do-not-delete clause below guards the DELETE half only, and a restore reaches
+    # the same place by a slower road: these records carry how much of an approved
+    # run's allowance has already been spent, that count only ever rises, and an
+    # older copy of it hands the spent part back with nothing able to tell that it
+    # happened. Offered bare, beside a sentence warning against deletion, a restore
+    # reads as the sanctioned safe action. Two operator documents this system ships
+    # promise the cost is stated at the moment the restore is offered; the wording
+    # here is theirs, so the promise is kept in the one place the operator meets it.
     _GROUP_UNREADABLE_EVIDENCE: (
         "Make those readable — they are inside this system's own security folder "
         "— and run this update again. If one of them is damaged rather than "
         "unreadable, restoring this project's security folder from a backup is "
-        "what clears it."),
+        "what clears it — but an older copy hands back allowance that was already "
+        "used, so treat that as the last way out rather than a clean fix."),
     _GROUP_DAMAGED_RECORD: (
         "This system cannot repair that on its own. If you have a backup of this "
         "project's security folder from before this happened, restoring it will "
-        "clear this; then run this update again."),
+        "clear this; then run this update again. An older copy hands back "
+        "allowance that was already used, so treat that as the last way out "
+        "rather than a clean fix."),
     _GROUP_UPDATE_TOOL: (
         "Refresh the update tool on this machine, then run this update again."),
 }

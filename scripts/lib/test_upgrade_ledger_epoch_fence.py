@@ -71,6 +71,14 @@ _DO_NOT_DELETE = (
     "Nothing in this system's security folder should be deleted: those files are "
     "the record of what this system changed outside itself.")
 
+# The same reasoning, for the other half. A repair clause that OFFERS a restore and
+# stops there reads as a clean fix, and it is not one: the records under
+# `security/` include the count of how much of an approved run's allowance has been
+# spent, that count only ever rises, and an older copy of it hands the spent part
+# back. Two operator documents this system ships promise the cost is stated at the
+# moment the restore is offered; this literal is what makes that promise true here.
+_RESTORE_COST = "hands back allowance that was already used"
+
 
 class _RegisteredAction(unittest.TestCase):
     """Registers the action under test for the life of one test, so the real minter
@@ -1003,6 +1011,7 @@ class TestEveryFindingGetsARepairThatFitsIt(_RegisteredAction):
         text = fence.ledger_epoch_refusal_sentence(p.survey())
         self.assertIn("does not match", text)
         self.assertIn("backup", text)
+        self.assertIn(_RESTORE_COST, text)
         self.assertNotIn("Make those readable", text)
 
     def test_a_stray_json_that_is_not_an_object_is_not_only_called_unreadable(self):
@@ -1018,6 +1027,50 @@ class TestEveryFindingGetsARepairThatFitsIt(_RegisteredAction):
         text = fence.ledger_epoch_refusal_sentence(survey)
         self.assertIn("is not in the shape this system writes", text)
         self.assertIn("restoring this project's security folder from a backup", text)
+        self.assertIn(_RESTORE_COST, text)
+
+    def test_every_repair_clause_that_offers_a_restore_says_what_it_costs(self):
+        """The two clauses above are the two that exist today, and pinning only
+        those two is how the omission got here: the restore half was written before
+        the cost was understood, and the sweep that found the hazard was aimed at
+        documents. This selects over the DECLARED repair clauses instead, so a third
+        clause that offers a restore cannot be added without the cost with it.
+
+        Selection is asserted NON-EMPTY first — an empty selection would satisfy the
+        loop vacuously and read as "every clause complies"."""
+        offers = {group: clause
+                  for group, clause in fence._REPAIR_CLAUSE.items()
+                  if "restor" in clause.lower()}
+        self.assertEqual(2, len(offers), offers)
+        for group, clause in offers.items():
+            self.assertIn(_RESTORE_COST, clause, group)
+
+    def test_the_restore_cost_pins_reject_the_clauses_they_replaced(self):
+        """IMPOSTOR CHECK for the two pins above. These are the exact clauses that
+        shipped before this fix. The point is not that they differ — it is that the
+        assertion which was ALREADY on the stray-JSON path passes on the first one
+        unchanged, so that pin could not have caught this, and the cost assertion
+        is the whole of what discriminates."""
+        impostor_unreadable = (
+            "Make those readable — they are inside this system's own security "
+            "folder — and run this update again. If one of them is damaged rather "
+            "than unreadable, restoring this project's security folder from a "
+            "backup is what clears it.")
+        impostor_damaged = (
+            "This system cannot repair that on its own. If you have a backup of "
+            "this project's security folder from before this happened, restoring "
+            "it will clear this; then run this update again.")
+        # The pre-existing pin does not discriminate: it holds on the impostor.
+        self.assertIn("restoring this project's security folder from a backup",
+                      impostor_unreadable)
+        # The added pin does. Both impostors offer a restore and cost it at nothing.
+        for impostor in (impostor_unreadable, impostor_damaged):
+            self.assertIn("restor", impostor.lower())
+            self.assertNotIn(_RESTORE_COST, impostor)
+        # And neither impostor is still what the module hands the operator.
+        for clause in fence._REPAIR_CLAUSE.values():
+            self.assertNotEqual(impostor_unreadable, clause)
+            self.assertNotEqual(impostor_damaged, clause)
 
     def test_these_pins_reject_the_sentence_they_replaced(self):
         """GC-3: how many outcomes would satisfy the pins above? The impostor is the
