@@ -1675,6 +1675,78 @@ class TestS253ContractDelta(unittest.TestCase):
         text = self._read("wizard/templates/root/operating_discipline.md")
         self.assertNotIn("runtime guarantee", text.lower().replace("not a runtime", "X"))
 
+    def test_operating_discipline_warns_a_restored_safety_record_hands_back_used_allowance(self):
+        """The doctrine the agents read before operator-facing work has to carry
+        the do-not-delete / do-not-restore rule for the local-only safety
+        records, because that is the surface an operator is actually reached
+        from: the manifest that describes those records is machine-maintained
+        record-keeping ("Never edited manually") and every live reference to it
+        is agent-facing or a shell comment, so a rule filed only there is not
+        delivered.
+
+        The hazard is measured: an older copy of the blast-radius record holds an
+        older count, and restoring it hands back the allowance used since the
+        copy was taken -- 45 units through a 25-unit window in the probe, the
+        same number the delete route produces. Deleting does the same thing more
+        completely.
+        """
+        text = self._read("wizard/templates/root/operating_discipline.md")
+        # SCOPED TO THE SUBSECTION, not to the file. A file-wide `in` check here
+        # was measured to be vacuous for the ceiling clause below: deleting this
+        # subsection's "not a lock" bound left the test GREEN, because the
+        # write-integrity section 90 lines away carries the same three words for
+        # an unrelated mechanism. The mutation had landed -- the harness asserts
+        # that -- so the surviving green was cause (c), a second carrier, and the
+        # guard simply did not bind to its own subject. Slicing the subsection is
+        # what makes each clause below falsifiable.
+        heading = "### The safety records are not restorable from a copy"
+        self.assertIn(heading, text,
+                      "operating_discipline.md no longer carries the do-not-delete / "
+                      "do-not-restore doctrine for the local-only safety records")
+        body = text.split(heading, 1)[1]
+        for stop in ("\n## ", "\n### ", "\n---"):
+            if stop in body:
+                body = body.split(stop, 1)[0]
+        low = " ".join(body.split()).lower()
+        self.assertIn(
+            "older copy", low,
+            "the doctrine must name putting an older copy of a safety record back")
+        self.assertTrue(
+            ("hands back" in low or "gives back" in low) and "allowance" in low,
+            f"the doctrine must say restoring one hands back allowance already used: {low[:200]!r}")
+        self.assertIn(
+            "fresh approval", low,
+            "the doctrine must name the repair that does NOT rewind the count")
+        # CEILING. This is doctrine the agents follow, not an enforced lock, and
+        # the document says which -- the same honesty bound the write-integrity
+        # section and the capability_health paragraph already carry.
+        self.assertIn(
+            "not a lock", low,
+            "the doctrine must not imply these files are protected by anything "
+            "stronger than a rule the agents follow")
+
+    def test_operating_discipline_states_a_later_version_cannot_reach_back(self):
+        """The honest delivery bound, stated where it is true for every reader.
+
+        Its first form asserted that a never-upgraded project keeps "an older,
+        more forgiving reading" of these records -- which is false for every
+        reader who can receive it: measured, 0 of 30 released bundles carry that
+        prose, and all 17 bundles carrying the write-gate carry the manifest too,
+        so any project holding the sentence necessarily holds the current
+        reader. The forward-looking form is true for everyone.
+        """
+        low = " ".join(
+            self._read("wizard/templates/root/operating_discipline.md").split()).lower()
+        self.assertIn(
+            "cannot reach back", low,
+            "operating_discipline.md must state a newer version cannot change code the "
+            "project already has")
+        self.assertIn(
+            "nothing arrives on its own", low,
+            "operating_discipline.md must state an improvement reaches this project only "
+            "when its code is refreshed -- not that upgrading is the ONLY thing that "
+            "changes it, which a rebuild also does")
+
     def test_build_progress_requires_copy_run_proof_for_external_writes(self):
         text = self._read("wizard/templates/root/build_progress.md")
         self.assertIn("copy-run proof", text)

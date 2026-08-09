@@ -951,6 +951,42 @@ class TestTheNamedRepairClearsTheConditionItIsNamedFor(unittest.TestCase):
         self.assertIn("restore that file from a backup", sentence)
         self.assertIn("get a fresh approval", sentence)
 
+    def test_the_backup_repair_discloses_that_an_older_copy_rewinds_the_count(self):
+        # THE REPAIR IS DEFENSIBLE; THE SILENCE ABOUT ITS COST WAS NOT. This is
+        # the only one of the four repair classes that RECOMMENDS restoring, and
+        # a restored older copy is a perfectly valid record — same window, same
+        # scope, a smaller non-negative count — so the reader takes it at face
+        # value and the allowance used since the copy was taken comes back.
+        #
+        # MEASURED end to end on this branch, through the real gate: a copy taken
+        # at 5 of an approved 25, the window then driven to 25 of 25 and the
+        # record corrupted so this very branch is the sentence the operator is
+        # handed; restoring the copy cleared the block AND returned 20 spendable
+        # units to a fully spent window.
+        #
+        # The fix is disclosure, not withdrawal: in this state the record is
+        # unreadable and the gate is refusing, so restoring can be the least-bad
+        # option and the alternative is a blocked window. What it must not be is
+        # silent.
+        sentence = wg.ledger_repair_instruction("some_unclassified_condition")
+        low = sentence.lower()
+        self.assertIn("restore that file from a backup", sentence)
+        self.assertIn(
+            "older count", low,
+            "the one repair that recommends a restore must say an older copy holds an "
+            "older count")
+        self.assertTrue(
+            "give back" in low or "gives back" in low,
+            "it must say what that costs: the allowance already used comes back")
+        self.assertIn("already used", low)
+        # The three sibling branches must NOT acquire this clause: two of them
+        # deny restore as a repair and the third is about permissions, so a
+        # give-back sentence there would be false.
+        for condition in (wg.LEDGER_REFUSAL_INACCESSIBLE,
+                          wg.LEDGER_REFUSAL_SCHEMA_LEGACY_V1,
+                          wg.LEDGER_REFUSAL_LEGACY_AGGREGATE_NEGATIVE):
+            self.assertNotIn("older count", wg.ledger_repair_instruction(condition).lower())
+
     def test_the_sentence_the_gate_emits_is_the_one_chosen_for_the_condition(self):
         # The chooser is only worth having if the gate actually consults it, so
         # this reads the sentence off the real gate for two conditions whose

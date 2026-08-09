@@ -67,6 +67,14 @@ Your system can always tell you two different things, and it must never let one 
 
 Removing a capability never reverses what it already did in the outside world. When the system tells you a capability "can be removed later," that is about the feature, full stop -- it describes any real-world change separately, in the terms that actually apply to that kind of state, and it says plainly when a change cannot be undone rather than borrowing the reassurance of feature-removal to soften that.
 
+### The safety records are not restorable from a copy
+
+A few files under `security/` are the system's own memory of what you approved and of how much of an approved run's allowance has already been used. They are written as the system runs, they are not in git, and nothing rebuilds them. `security/gitignore_manifest.md` lists them and says what each one is.
+
+The system never offers deleting one of them, or putting an older copy of one back, as a routine tidy-up -- because neither is one. An older copy holds an older count, so restoring it hands back allowance that has already been used, and nothing in the system can tell that happened; deleting one does the same thing, more completely. When a run stops because one of these records cannot be read, the system names the fix step for that specific problem -- most often a fresh approval, which starts a new run with its own new record -- and that is the one to follow. Where restoring a copy is genuinely the least-bad way out of a stuck run, the system says what restoring costs at the same time it offers it, rather than presenting it as a clean fix; and if you ask for one of these files to be removed or replaced anyway, it tells you plainly what that costs first.
+
+Be honest about what this is: a rule the agents follow, not a lock. Nothing prevents these files from being deleted or overwritten from outside the system -- the protection is that the system will not propose it, and will not do it quietly.
+
 ---
 
 ## Before any high-risk action
@@ -158,6 +166,10 @@ When the system writes to an external service (a spreadsheet, a task tracker, a 
 These two controls together are what the system can honestly provide. They are not a runtime guarantee or an OS-level enforcement guarantee. A build session could, in principle, author a script that routes around the approved channel. The build-time scanner catches this — but it is a check that runs at build time, not a lock that prevents it at the moment of execution. An operator who intentionally edits a script to bypass the approved channel would defeat it. The system discloses this honestly: the protection is real and deliberate, and it is not the same as a guarantee at the operating-system level.
 
 There is a third part to write integrity, about *what* gets written rather than *how*: when a field accepts only a fixed set of values — a dropdown, a status column, any field with a controlled vocabulary or allowed set — the system writes only a value that is on that allowed set. It reads the allowed set from the live surface and treats it as the source of truth; if the value it means to write is not on the allowed set, it stops and asks rather than writing an out-of-vocabulary value. So the approved write channel both routes the write and validates the value before it goes out.
+
+### What a later version can and cannot change
+
+Everything described in this document is part of your project's own code, which lives in this project. A newer version cannot reach back and change code your project already has. So if a later release improves any of this, that improvement reaches this project only when this project's own code is refreshed from the newer version -- nothing arrives on its own. Two things follow, and both are worth knowing: nothing here should be read as a promise that a weakness found later has already been fixed for you, and an available update is raised as its own item rather than folded into something else, because taking it is the only way an improvement gets here.
 
 ---
 

@@ -977,24 +977,63 @@ class CommitHygieneEmittedProseTests(unittest.TestCase):
                        "regenerates as it operates"):
             self.assertNotIn(clause, collapsed)
 
-    def test_manifest_tells_the_operator_to_back_the_safety_records_up(self):
-        """These records are authoritative local safety state with no other
-        copy: git does not hold them and the committed audit projection is not
-        a substitute. The manifest carried no backup instruction at all."""
+    def test_manifest_warns_that_putting_an_older_copy_back_hands_back_used_allowance(self):
+        """RESTORING one of these records is the same fail-open as DELETING one,
+        and the page has to say so, because the page is what makes the restore a
+        supported action in the first place.
+
+        Measured against the current reader, no upgrade involved: a copy taken
+        when 5 of an approved 25 units had been reserved, restored once all 25
+        were reserved, let 20 more through -- 45 against a limit of 25, the same
+        number the delete route produces. A restored record is well-formed,
+        correctly scoped and in the current schema, so it is read at face value;
+        every comparison the writer makes on the count is against zero, so a
+        rewind to a smaller valid number is indistinguishable from never having
+        spent.
+
+        THIS TEST REPLACES an earlier one asserting the page told the operator to
+        BACK THESE UP. That instruction was withdrawn rather than reworded: the
+        page cannot recommend keeping restorable copies and also be true about
+        what restoring one does. What is pinned now is the warning, un-scoped --
+        the first version scoped it to a project "upgraded since the copy was
+        made", which tells every other reader it is not about them.
+        """
         raw = self._read("wizard/templates/security/gitignore_manifest.md")
-        low = raw.lower()
-        self.assertTrue(
-            "backup" in low or "back up" in low or "backing up" in low,
-            "manifest gives the operator no backup instruction for the local-only records")
-        # The instruction must name every record it is about, or it under-covers.
+        collapsed = re.sub(r"\s+", " ", raw)
+        low = collapsed.lower()
+        # The warning must name every record it is about, or it under-covers.
         for path in ("security/acceptance_receipts/", "security/run_envelopes/",
                      "security/invocation_ledgers/", "security/capability_acceptance_log.jsonl"):
             self.assertIn(
                 path, raw,
-                f"the backup instruction does not name {path}")
+                f"the manifest no longer names {path}")
+        # POSITIVE requirement on the SENTENCE, not a phrase anywhere in the
+        # file: the one that raises an older copy must also say what restoring
+        # it costs. A file-wide "does the word allowance appear" check is
+        # satisfied by the row nineteen lines above, which is about deletion.
+        raising = [s for s in re.split(r"(?<=[.!?]) ", collapsed)
+                   if "older copy" in s.lower()]
         self.assertTrue(
-            "copy" in low,
-            "the backup instruction does not tell the operator to copy anything")
+            raising,
+            "the manifest does not warn the operator about putting an older copy back")
+        self.assertTrue(
+            any("allowance" in s.lower()
+                and ("hands back" in s.lower() or "gives back" in s.lower())
+                for s in raising),
+            "the manifest raises an older copy but does not say restoring one hands "
+            f"back allowance that was already used: {raising[:2]!r}")
+        # UN-SCOPED. The hazard does not depend on an upgrade, and the retired
+        # wording is pinned out by name so it cannot come back by paraphrase.
+        self.assertIn(
+            "whether or not the project has been upgraded", low,
+            "the restore warning must not read as though it applies only to a project "
+            "upgraded after the copy was taken -- it applies to every project")
+        self.assertNotIn("upgraded since the copy was made can leave you", low)
+        # And it must not present a copy as something to put back.
+        self.assertTrue(
+            "not a repair" in low or "not a spare" in low,
+            "the manifest does not tell the operator a copy is a record rather than "
+            "something to restore over a live project")
 
     def test_manifest_documents_committable_redacted_audit_class(self):
         # F-73 durability wiring: security/audit/ is a COMMITTED, redacted, PII-safe

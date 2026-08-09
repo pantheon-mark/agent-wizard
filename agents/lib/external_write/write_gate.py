@@ -806,7 +806,9 @@ def ledger_repair_instruction(condition: str) -> str:
             "count of what this run used, so it does not show what was used, "
             "but it is still the only trace that this run happened.")
     return (
-        "Fix step: restore that file from a backup if you have one. If you do "
+        "Fix step: restore that file from a backup if you have one — knowing "
+        "that an older copy holds an older count, so it can give back allowance "
+        "this run has already used. If you do "
         "not have a backup, do NOT delete it — get a fresh approval and run "
         "again instead: a new approval starts a new run with its own new record, "
         "and the unreadable one stays on disk as evidence of what happened.")

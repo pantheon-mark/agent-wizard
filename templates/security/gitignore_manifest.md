@@ -23,8 +23,8 @@
 | `/agents/handoffs/.copy_run_proof.*.tmp` | Privacy | A half-written trial proof, left behind only if the system is interrupted while saving one | It holds the same real data as the finished record above. Normally it is deleted the instant the record is saved; this line makes sure that if the machine is interrupted at exactly the wrong moment, what is left behind still stays local |
 
 **The four `Operational (local-only)` entries are not regenerated, and they are not in git.
-Nothing else holds a copy of them.** See *Backing up the local-only safety records* below for
-what to do about that.
+Nothing else holds a copy of them.** See *Keeping the local-only safety records* below for
+what that means for you.
 
 ---
 
@@ -51,35 +51,49 @@ because the built-in secret/data check always runs first.
 
 ---
 
-## Backing up the local-only safety records
+## Keeping the local-only safety records
 
 The four `Operational (local-only)` entries above — `security/acceptance_receipts/`,
 `security/run_envelopes/`, `security/invocation_ledgers/` and
 `security/capability_acceptance_log.jsonl` — are written as the system runs and are **never
-rebuilt**. They are kept out of git on purpose, because they are local to this machine and
-some of them carry identifiers from your own account. That means git is not a backup of
-them, and neither is `security/audit/`: the committed audit record above preserves *that* a
-run happened and a summary of what it did, deliberately without the detail these records
-hold, so it cannot stand in for them.
+rebuilt**. They are kept out of git on purpose: they are local to this machine and they carry
+identifiers from your own account. So git is not a backup of them, and neither is
+`security/audit/` — the committed audit record above preserves *that* a run happened and a
+summary of what it did, deliberately without the detail these records hold, so it cannot
+stand in for them.
 
-**So a backup is worth making, and nothing makes it for you. Copy those four paths somewhere
-off this project — another folder, an external disk, or wherever you keep backups — on
-whatever schedule you already use for things you cannot recreate.** A plain file copy is
-enough. Copy those four and not the rest of `security/`: `security/session_cookies/` holds
-live sign-in tokens, which should not be copied anywhere, and `security/trial_runs/` holds
-copies of your own records, so a copy of it spreads that data somewhere new.
+**Do not delete them.** One of them is the running count of how much of an approved run's
+allowance has already been used, and a missing count reads as nothing used — so deleting it
+can let a run change more than you approved.
 
-**One thing to know before restoring one.** Putting an older copy of these records back into a
-project that has been upgraded since the copy was made can leave you holding an approved run
-the system will not carry on with. If you need to restore, restore into a copy of the project
-first and check it there.
+**Putting an older copy back is not a repair either, and that is the one that looks
+harmless.** An older copy holds an older count, so restoring it hands back the allowance that
+was used between the copy being taken and now, and nothing in the system can tell that
+happened. If a copy is taken when 5 items of an approved 25 have been used, and it is put
+back after all 25 have been used, the run can go on to change 20 more — 45 against a limit of
+25. Deleting the file does the same thing, more completely. **This is true whether or not the
+project has been upgraded since the copy was made.**
 
-**What a later release can and cannot change.** The behaviour described on this page is part
-of your project's own code, which lives in this project. A project that is never upgraded
-keeps the behaviour it was built with — including an older, more forgiving reading of one of
-these records when it is damaged or unreadable, under which a count that could not be read
-could be treated as though nothing had been used. No later release can reach back and change
-the code a project already has. Upgrading is the only thing that changes it.
+**So a copy of these files is a record of what happened, not a spare you can put back.** If a
+run stops because one of these records cannot be read, the system tells you at that moment
+what will actually clear it — the right fix depends on what went wrong, so follow the step it
+names there rather than a general rule from this page. If that step is to restore the file
+from a copy, it will also tell you what restoring costs, which is the same thing this section
+says: an older copy hands back allowance that was already used.
+
+If you want a copy for your own records, on those terms, copy only those four. Run these two
+lines from your project folder:
+
+```
+mkdir -p ~/system-records-copy
+cp -R security/acceptance_receipts security/run_envelopes security/invocation_ledgers security/capability_acceptance_log.jsonl ~/system-records-copy/
+```
+
+If the system has not written one of them yet, that one does not exist and the command will
+say so — that is expected, not a problem. Do not copy the rest of `security/`:
+`security/session_cookies/` holds live sign-in tokens, which should not be copied anywhere.
+Keep the copy wherever you keep private things, for the same reason these files are not in
+git: they carry identifiers from your own account.
 
 ---
 
