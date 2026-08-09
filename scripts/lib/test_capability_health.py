@@ -44,6 +44,7 @@ from external_write import capability_health  # noqa: E402
 from external_write import write_gate  # noqa: E402
 from external_write import run_envelope  # noqa: E402
 from external_write import lifecycle_state  # noqa: E402
+from external_write import consent_narration  # noqa: E402
 
 # Build-side owners of the four values capability_health.py duplicates by
 # value (see TestPathConstantsAntiDrift below) -- both importable here
@@ -833,7 +834,13 @@ class IdentityTwinTestBase(CapabilityHealthTestBase):
     op-kind-agnostic ids (cap_alpha / cap-alpha), never the real estate inbox names, per the
     task's own anti-overfit instruction. ``cap_alpha`` (underscore) is the REAL, built, live
     canonical capability throughout; ``cap-alpha`` (hyphen) is the never-built descriptor-only
-    twin whose classification is under test."""
+    twin whose classification is under test.
+
+    EVERY TWIN HERE IS CONSTRUCTED, AND THAT IS THE POPULATION. The one operator estate this
+    family has been measured against holds exactly TWO descriptor ids, neither of which
+    normalizes to the other, so it carries no identity twin at all and the classification
+    under test is reached zero times there. Nothing in this file is a real-data result and
+    nothing in it may be reported as one."""
 
     def _write_audit_record(self, capability_id: str):
         log_path = self.project_root / "security" / "capability_acceptance_log.jsonl"
@@ -1158,11 +1165,200 @@ class TestLedgerAttributionJoinsOnTheDeclaredSchema(IdentityTwinTestBase):
         self.assertEqual(self._record_for(records, "cap-alpha")["health"], "pending")
 
 
+class TestARunRecordOfItsOwnIsRecordedHistory(IdentityTwinTestBase):
+    """A RUN RECORD NAMING THE TWIN IS HISTORY, AND IT USED TO BE THROWN AWAY.
+
+    The blast-radius records are not the only durable evidence a capability ran. A run
+    record carries the identity it was approved for as a DECLARED field, and this reader
+    was already loading every one of them (to recompute earlier-format ownership) while
+    answering "no history" for a twin that one of those very records names. When there
+    was no blast-radius directory at all the reader returned before it ever looked --
+    an absence of one record family read as an absence of every kind of history.
+
+    That is the tombstone-eligible direction: the verdict this produces tells an operator
+    the entry is safe to retire. So the two record families are read as two independent
+    signals and composed by the caller, exactly like the acceptance flag, the pause
+    marker, the queued migration and the acceptance-audit log already are.
+
+    THE JOIN IS THE EXACT DECLARED ID, never folded -- same rule as the blast-radius side
+    and for the same reason: two spellings of one identity is the thing being resolved,
+    so folding them would hand every twin its sibling's runs and no twin could be
+    retired."""
+
+    def _run_history(self, capability_id="cap-alpha"):
+        return capability_health._run_record_history_for_twin(
+            self.project_root, capability_id)
+
+    def _write_run_record_with_applied_tranche(self, capability_id):
+        """A FINALIZED run record for ``capability_id`` carrying one APPLIED, VERIFIED
+        tranche -- the strongest form of "this really ran": an external effect was
+        applied and its restore was verified. Built through the run record's own
+        dataclasses and its own serializer, never a hand-assembled dict."""
+        reviewed = ({"id": "unit-1"},)
+        tranche = run_envelope.Tranche(
+            applied_unit_ids=("unit-1",),
+            per_unit_result={"unit-1": "applied"},
+            verification_status="verified",
+            restore_verified=True)
+        env = run_envelope.RunEnvelope(
+            run_id=f"run-{capability_id}", capability_id=capability_id,
+            op_kind="field_write", contract_hash="contract-hash",
+            implementation_hash="implementation-hash", reviewed_set=reviewed,
+            reviewed_set_digest=run_envelope.compute_reviewed_set_digest(reviewed),
+            population_count=1, stratification_summary={}, ceiling=None, consent=None,
+            evidence_policy={}, tranches=(tranche,),
+            run_state=run_envelope.RUN_STATE_FINALIZED)
+        envelope_dir = self.project_root / run_envelope.DEFAULT_ENVELOPE_DIR
+        envelope_dir.mkdir(parents=True, exist_ok=True)
+        path = Path(run_envelope._envelope_path(env.run_id, str(envelope_dir)))
+        path.write_text(json.dumps(run_envelope._to_disk_dict(env)), encoding="utf-8")
+        return path
+
+    def test_a_run_record_naming_this_exact_id_is_recorded_history(self):
+        self._write_run_record_with_applied_tranche("cap-alpha")
+        self.assertEqual(self._run_history(), (True, False))
+
+    def test_a_run_record_naming_the_built_sibling_is_not_this_twins_history(self):
+        # Anti-vacuous contrast against the test above, differing in EXACTLY the
+        # spelling of the declared id: the same record shape, the same directory, the
+        # same reader. If the join folded, these two would be indistinguishable.
+        self._write_run_record_with_applied_tranche("cap_alpha")
+        self.assertEqual(self._run_history("cap-alpha"), (False, False))
+        self.assertEqual(self._run_history("cap_alpha"), (True, False))
+
+    def test_an_absent_run_record_directory_is_no_history_and_not_an_error(self):
+        # The one sound absence, and the freshly-built-project shape: no directory.
+        self.assertFalse(
+            (self.project_root / run_envelope.DEFAULT_ENVELOPE_DIR).exists())
+        self.assertEqual(self._run_history(), (False, False))
+
+    def test_an_unlistable_run_record_directory_is_an_error_not_an_absence(self):
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            self.skipTest("running as root -- permission bits do not block the listing")
+        envelope_dir = self.project_root / run_envelope.DEFAULT_ENVELOPE_DIR
+        envelope_dir.mkdir(parents=True, exist_ok=True)
+        original_mode = envelope_dir.stat().st_mode
+        envelope_dir.chmod(0o000)
+        try:
+            self.assertEqual(self._run_history(), (False, True))
+        finally:
+            envelope_dir.chmod(original_mode)
+
+    def test_a_run_record_that_could_not_be_read_is_undetermined_never_an_absence(self):
+        envelope_dir = self.project_root / run_envelope.DEFAULT_ENVELOPE_DIR
+        envelope_dir.mkdir(parents=True, exist_ok=True)
+        (envelope_dir / "broken.json").write_text("{not json", encoding="utf-8")
+        self.assertEqual(self._run_history(), (False, True))
+
+    def test_a_run_record_naming_nobody_is_undetermined_never_an_absence(self):
+        # A record that exists and declares no identity could be anybody's, including
+        # this twin's. Reading it as "not this one" is the fail-open direction.
+        envelope_dir = self.project_root / run_envelope.DEFAULT_ENVELOPE_DIR
+        envelope_dir.mkdir(parents=True, exist_ok=True)
+        (envelope_dir / "nameless.json").write_text(
+            json.dumps({"run_id": "nameless", "run_state": "finalized",
+                        "tranches": []}), encoding="utf-8")
+        summaries = run_envelope.survey_run_envelopes(
+            str(self.project_root)).summaries
+        # The record really was read -- this is not the unreadable case wearing a
+        # different hat.
+        self.assertEqual([s.run_id for s in summaries], ["nameless"])
+        self.assertEqual([s.capability_id for s in summaries], [""])
+        self.assertEqual(self._run_history(), (False, True))
+
+    def test_a_twin_with_its_own_run_record_and_no_ledger_record_is_not_retired(self):
+        # END TO END, and this is the case that was classified `pending` with the
+        # scope naming the twin sitting in the reader's own candidate set: a run
+        # record of the twin's own, carrying an applied and verified change, with no
+        # blast-radius directory anywhere on the project.
+        self._write_capability(
+            "cap_alpha", _CLEAN_CAPABILITY_SOURCE.format(display_name="Cap Alpha"))
+        self._write_descriptor_set([
+            {"id": "cap-alpha", "name": "cap-alpha", "accepted": False},
+        ])
+        self._write_run_record_with_applied_tranche("cap-alpha")
+        self.assertFalse((self.project_root / LEDGER_DIR_REL).exists())
+
+        records = capability_health.check_capabilities(self.project_root)
+        twin = self._record_for(records, "cap-alpha")
+        self.assertEqual(twin["health"], "identity_conflict")
+        # ...and the operator is not told it is safe to discard.
+        self.assertNotIn("safe to retire", twin["operator_message"])
+
+    def test_the_projects_verdict_is_identical_whether_or_not_its_run_record_is_there(self):
+        # The ADR-precedent property, re-proved for the second evidence source:
+        # precision is a UX affordance and never a safety input, so what this reader
+        # can work out about ONE descriptor entry may not move the project's verdict.
+        self._write_capability(
+            "cap_alpha", _CLEAN_CAPABILITY_SOURCE.format(display_name="Cap Alpha"))
+        self._write_descriptor_set([
+            {"id": "cap-alpha", "name": "cap-alpha", "accepted": False},
+        ])
+        path = self._write_run_record_with_applied_tranche("cap-alpha")
+
+        with_record = capability_health.overall_status(self.project_root)
+        with_health = self._record_for(
+            capability_health.check_capabilities(self.project_root), "cap-alpha")["health"]
+
+        path.unlink()  # ONE change
+
+        without_record = capability_health.overall_status(self.project_root)
+        without_health = self._record_for(
+            capability_health.check_capabilities(self.project_root), "cap-alpha")["health"]
+
+        self.assertEqual(with_record, without_record)
+        # ...and the two fixtures really did differ, so the equality above is not the
+        # trivial equality of two identical runs.
+        self.assertEqual(with_health, "identity_conflict")
+        self.assertEqual(without_health, "pending")
+
+
+class TestTheTombstoneSentenceClaimsOnlyWhatWasEstablished(IdentityTwinTestBase):
+    """The retirement sentence is the one operator-facing claim this classification
+    makes, and it named a population no reader here can enumerate: "no recorded run of
+    ANY KIND -- including a bounded live-write trial". Measured: the sanctioned trial
+    entrypoint defaults its blast-radius counter to the in-memory one and mints no run
+    record, so a trial can leave NOTHING on disk that names the capability it ran for.
+    The sentence must state what was actually checked."""
+
+    def _message(self):
+        return capability_health._tombstone_eligible_message("cap-alpha", "cap_alpha")
+
+    def test_the_sentence_does_not_claim_every_kind_of_run_was_ruled_out(self):
+        self.assertNotIn("of any kind", self._message())
+
+    def test_the_sentence_names_the_bound_it_actually_established(self):
+        # The check is a join on the entry's own name over what is on disk. The
+        # sentence has to say so, because an operator acting on it is deciding
+        # whether to discard an identity.
+        self.assertIn("under this exact name", self._message())
+
+    def test_the_sentence_leaks_no_internal_field_name(self):
+        message = self._message()
+        leaked = [t for t in consent_narration.FORBIDDEN_INTERNAL_TERMS if t in message]
+        self.assertEqual(leaked, [])
+        # Positive control on the same instrument -- a sentence that DOES leak is
+        # caught, so the empty list above is the query working.
+        control = "the run_id could not be read"
+        self.assertEqual(
+            [t for t in consent_narration.FORBIDDEN_INTERNAL_TERMS if t in control],
+            ["run_id"])
+
+
 class TestIdentityTwinNeverBuiltNeverAcceptedIsPending(IdentityTwinTestBase):
     def test_never_built_never_accepted_twin_reports_pending_not_red(self):
-        # The estate F-72 shape, generically: a stale hyphenated descriptor entry that was never
-        # built and never accepted, with no state of its own, coexisting with the real,
-        # already-built underscore capability. This must NOT be a RED phantom.
+        # The identity-twin shape this classification exists for, on generic ids: a
+        # stale hyphenated descriptor entry that was never built and never accepted,
+        # with no state of its own, alongside the real, already-built underscore
+        # capability. This must NOT be a RED phantom.
+        #
+        # STATED AS A CONSTRUCTED CASE, because the population matters. On the one
+        # operator estate this family was measured against, the descriptor set holds
+        # exactly TWO ids and neither normalizes to the other, so there is no twin
+        # there and this classification is reached zero times. The hyphenated
+        # spelling that names the finding lives in a build-handoff file the
+        # descriptor set never contained at any commit of that project's history,
+        # and which this check does not read.
         self._write_capability(
             "cap_alpha", _CLEAN_CAPABILITY_SOURCE.format(display_name="Cap Alpha"))
         self._write_descriptor_set([

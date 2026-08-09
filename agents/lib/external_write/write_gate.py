@@ -857,17 +857,25 @@ class LedgerRefusal:
     becomes one. Read it for history — has this window run, how much was set
     aside, is there anything here to preserve — never as authority for a write.
 
-    ★ ``legacy_history`` IS DECLARED, AND AWAITING ITS CONSUMER. Nothing in
-    production reads this field today — zero load sites across both trees by an
-    AST count, against controls that recover the known-live symbols at their known
-    counts — and that is deliberate rather than an omission. It is populated here,
-    now, because the two readers it exists for cannot obtain it any other way and
-    must not each grow their own parse of the earlier format: the pre-apply
-    upgrade fence, which has to tell an unfinished earlier-format window from a
-    finished one before the newer library lands, and the capability's own
-    run-history report, which has to answer whether a capability has ever run.
-    Both are separate pieces of work, and a decoder that returned the history only
-    once someone asked for it would be a second implementation of this parse.
+    ★ ``legacy_history`` HAS ITS PRODUCTION READER, AND WHAT THAT READER TAKES FROM
+    IT IS ``identity_status``. The capability's own run-history report — the reader
+    that asks whether a capability has ever run, holding no run of its own —
+    consumes it, and must, because a sound earlier-format record refuses under the
+    SAME condition whether or not a run was supplied to recompute its identity
+    against. The condition cannot tell a recognised record from an unrecognised
+    one; the identity verdict can, and nothing else here can. The other reader this
+    was populated for — the pre-apply upgrade fence, which has to tell an
+    unfinished earlier-format window from a finished one before the newer library
+    lands — keys on the decoder's condition and does not read this field. It is
+    populated here, once, rather than on demand: a decoder that returned the
+    history only when someone asked for it would be a second implementation of this
+    parse.
+
+    NO COUNT OF READERS IS STATED HERE, ON PURPOSE. This paragraph used to assert
+    that nothing in production read the field — zero load sites across both trees
+    by an AST count. That was true when it was written and false one change later,
+    and nothing failed when it went stale, because a sentence is not a test. Name
+    the reader, which stays where it is; do not name a number, which does not.
 
     NOTHING MAY READ IT AS AUTHORITY FOR A WRITE. It reports what an
     earlier-format record SAYS was set aside; it is not a count a limit may be
@@ -936,15 +944,33 @@ def ledger_state_may_authorize_write(state: LedgerState) -> bool:
     clearing a pause, for proving acceptance, or for claiming that an external
     effect occurred.
 
-    CALLED BY THE RESERVE PATH BELOW, AND INERT THERE FOR NOW — stated plainly
-    because "consulted by the reserve path" reads as "enforced on the reserve
-    path" and it is not. That path always holds the scope its ledger was built
-    from, so the orphan status never arises on it and this predicate never changes
-    an outcome there. Its live consumer is the reader that asks the monotone
-    question with no envelope in hand; until that reader exists, this is a
-    DECLARED bound sitting at the point of use, not an enforcing one. What
-    enforces "an orphan may not authorize a write" today is the decoder's global
-    refusal of a record that cannot be tied to the window being checked."""
+    CALLED BY THE RESERVE PATH BELOW, AND INERT THERE — stated plainly because
+    "consulted by the reserve path" reads as "enforced on the reserve path" and it
+    is not. That path always holds the scope its ledger was built from, so the
+    orphan status never arises on it and this predicate never changes an outcome
+    there.
+
+    THE READER THIS ONCE NAMED AS ITS FUTURE CONSUMER WAS BUILT, AND IT DECLINED.
+    That reader is the capability's own run-history report — the one that asks the
+    monotone question with no envelope in hand — and the reason it does not call
+    this is measured rather than argued: every state that reader can obtain answers
+    this predicate False, because the corroborated status requires an independently
+    held scope which that reader never supplies. So gating attribution on this
+    predicate there is behaviourally indistinguishable from never reading the
+    record's own declared identity at all — the consuming variant was built, and its
+    failure set is identical to the variant that deletes that read outright. It
+    would also make the tombstone-eligible verdict unreachable on any project that
+    has ever written a record, which is a state with no operator repair.
+
+    SO WHAT THIS IS, STATED RATHER THAN IMPLIED: a DECLARED bound at the point of
+    use with no assigned consumer. It is kept because it is the only positive
+    statement of which read-time statuses may stand behind a write, in a module
+    whose whole design is that silence refuses, and because a status added later
+    must not acquire write authority by being forgotten. It is not a zero-caller
+    mechanism — both sites below are real calls on the enforced path — and it
+    enforces nothing today. What enforces "an orphan may not authorize a write"
+    today is the decoder's global refusal of a record that cannot be tied to the
+    window being checked."""
     return state.verification_status in _WRITE_AUTHORIZING_LEDGER_STATUSES
 
 
@@ -1087,15 +1113,17 @@ def _legacy_v1_refusal(document: Dict[str, Any], *,
         if key == AGGREGATE_LEDGER_KEY:
             continue
         if expected_suffix is None:
-            # ★ DECLARED, AND AWAITING ITS CONSUMER — this is the one condition of
-            # the twelve that the enforced path cannot produce. The gate reaches
-            # this decoder only through the persistent ledger, whose constructor
-            # takes a scope and rejects anything else, so a verified run is always
-            # supplied there and this arm cannot fire on a write. It exists for the
-            # readers that hold no run at all — the upgrade fence and the
-            # capability's run-history report — and on a real operator estate it is
-            # the answer for 13 of the 15 records once their run records are gone,
-            # so it is a state that will be met rather than a hypothetical. Written
+            # ★ DECLARED, AND UNREACHABLE FROM THE ENFORCED PATH — this is the one
+            # condition of the twelve that a write can never produce. The gate
+            # reaches this decoder only through the persistent ledger, whose
+            # constructor takes a scope and rejects anything else, so a verified run
+            # is always supplied there and this arm cannot fire on a write. It
+            # exists for the readers that hold no run at all — the upgrade fence and
+            # the capability's run-history report — and BOTH OF THOSE NOW EXIST AND
+            # BOTH REACH IT: on a real operator estate it is the answer for 13 of
+            # the 15 records once their run records are gone, and the run-history
+            # report meets it on that estate today while walking every record
+            # against every run. Reached in practice, not a hypothetical. Written
             # at the point of use, and counted honestly: the decoder's matrix
             # covers thirteen conditions and the gate's leak scan twelve, and the
             # difference is exactly this one.
@@ -1720,9 +1748,13 @@ class PersistentInvocationLedger:
                     # THE CONSUMPTION BOUND at the one place a write is
                     # authorized: a record that could not be tied to this run may
                     # inform a monotone safety decision, never a reservation.
-                    # AWAITING ITS CONSUMER, and unreachable from here: `_decode`
-                    # always passes this ledger's own scope, so the status this
-                    # refuses cannot be produced on this path. Written at the point
+                    # UNREACHABLE FROM HERE: `_decode` always passes this ledger's
+                    # own scope, so the status this refuses cannot be produced on
+                    # this path. The reader that was expected to consume the
+                    # predicate elsewhere was built and measured itself out (see the
+                    # predicate's own docstring), so this is a declared bound with no
+                    # assigned consumer rather than one awaiting a known arrival.
+                    # Written at the point
                     # of use so the bound is not a convention a later caller has to
                     # rediscover — but it enforces nothing today, and the thing
                     # that does is the decoder's global refusal above.

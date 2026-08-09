@@ -58,12 +58,23 @@ input ... returns []", not a raise and not a silent permissive default).
 
 Identity-twin classification (Task A4, F-72)
 ------------------------------------------------------------------------------
-The estate finding: a stale descriptor ``"inbox-management"`` (hyphen, never built, never
-accepted) coexisted with the canonical, live, accepted ``"inbox_management"`` (underscore) — two
-descriptor rows for one real capability identity, differing only by separator. Before this fix,
-the never-built twin was reported RED (the SAME state as a genuinely broken capability), an
-operator-facing PHANTOM: session-start orientation would refuse to invite the operator into it as
-if something were actually wrong, when the entry was really just a dead identity remnant.
+The shape: a stale descriptor entry (hyphen spelling, never built, never accepted) alongside the
+canonical, built one (underscore spelling) — two descriptor rows for one real capability identity,
+differing only by separator. Before this fix, the never-built twin was reported RED (the SAME state
+as a genuinely broken capability), an operator-facing PHANTOM: session-start orientation would
+refuse to invite the operator into it as if something were actually wrong, when the entry was
+really just a dead identity remnant.
+
+★ THE POPULATION, STATED, BECAUSE THIS FILE USED TO STATE IT WRONG. On the one operator estate
+this family has been measured against, the descriptor set holds exactly TWO ids and neither
+normalizes to the other, so there is no twin there and the classification below is reached ZERO
+times. The hyphenated spelling that names the original finding — ``"inbox-management"`` — is not
+in that descriptor set and was not in it at any recorded state of that project's history: the
+underscore spelling replaced it, in the same change, and the two never appeared together. It
+survives today only in a build-handoff document, which this check does not read. So every twin
+example below is a CONSTRUCTED case, and the tests use deliberately generic ids for that reason.
+A fixture cannot falsify an assumption it was written from, and calling one a real-data result is
+how it gets to.
 
 For a descriptor-only capability_id (``cap_path is None`` below), ``_find_identity_twin`` checks
 whether it normalizes (``capability_identity.normalize_capability_id`` — case/separator-folded,
@@ -71,10 +82,10 @@ reused rather than a second hand-rolled fold) to the SAME identity as some OTHER
 a real source file on disk. If it does not, nothing changes — RED, as always. If it does, the twin
 is classified by whether it carries any recorded STATE of its own (``accepted: true`` on its own
 descriptor entry, a pause marker, a queued migration, an acceptance-audit record, a persisted
-blast-radius invocation-ledger run belonging to a window it opened — see "Ledger-attributed run
-history" below, a never-accepted twin can still have run through the write-gate's LIVE_BOUNDED
-pre-acceptance trial path — or an unreadable/ambiguous read on any of those): no state at all →
-``PENDING`` (tombstone-eligible — safe to retire, ``"inbox-management"``'s actual estate shape);
+blast-radius invocation-ledger run belonging to a window it opened, a run record approved for its
+own id — see "Ledger-attributed run history" below, a never-accepted twin can still have run
+through the write-gate's LIVE_BOUNDED pre-acceptance trial path — or an unreadable/ambiguous read
+on any of those): no state at all → ``PENDING`` (tombstone-eligible — safe to retire);
 ANY state → ``IDENTITY_CONFLICT`` (a DISTINCT state from RED — this needs a person to look at both
 entries and merge them, never a silent auto-discard). Both carry a plain-language
 ``operator_message`` describing exactly what to do; every other record's ``operator_message`` is
@@ -104,6 +115,24 @@ identity, and retiring one that carried real runs deletes the only evidence they
 third answer is ordinary rather than exceptional: run records are not durable while blast-radius
 records are, so a long-lived project can hold a record that certainly belongs to someone with
 nothing left on disk to say who.
+
+TWO RECORD FAMILIES, READ INDEPENDENTLY, because either can be present without the other.
+``_run_record_history_for_twin`` asks the separate question the reader above cannot: does any RUN
+record on disk declare that it was approved for this exact id? An approval is filed under the
+identity it was granted for, and it survives — or is lost — independently of whether a gated
+operation ever wrote a blast-radius record for it. Reading only the blast-radius family and
+returning as soon as THAT directory turned out to be absent is how "there is no directory of that
+kind" came to be reported as "nothing of any kind ever ran", for a twin whose own approved run,
+carrying an applied and verified change, was on disk the whole time. The two are composed by the
+caller into one ``has_state`` verdict, exactly like the acceptance flag, the pause marker, the
+queued migration and the acceptance-audit log already are — one evidence source per function.
+
+AND THE BOUND ON ALL OF IT, because the retirement sentence is an operator-facing claim. Both
+families are joins on a DECLARED id, so what they establish is "nothing on disk records history
+under this exact name" — not "nothing ever ran". The sanctioned trial driver mints no run record
+and, unless its caller hands it a durable one, counts its blast radius in memory, so a trial can
+complete leaving nothing on disk that names the capability it ran for; its own durable journal
+records units and their states, not whose they were. The sentence says what was checked.
 
 WHAT WAS RETIRED, because the surface it read is not an identity. This check used to match the
 earlier format's per-operation key — ``f"{op.surface}::{op.op_kind}"`` — against the twin's ``id``
@@ -575,8 +604,15 @@ def _verified_run_scopes(project_root: Path) -> List[write_gate.LedgerScope]:
     FAIL-SOFT ON PURPOSE, because of what the caller does with silence. The survey below
     reports an unreadable directory or file rather than raising, and a run record this
     cannot read simply is not in the returned set — which makes some ledger record
-    unattributable, which the caller reports as a state it could not determine. So a run
-    record that could not be read degrades this to "I cannot tell", never to "nothing ran"."""
+    unattributable, which the caller reports as a state it could not determine.
+
+    THAT CHAIN HAS A BREAK IN IT, AND IT IS COVERED SOMEWHERE ELSE RATHER THAN HERE. It
+    only degrades to "I cannot tell" if there is a ledger record left to be unattributable;
+    on a project holding none, an unreadable run record made nothing unattributable and the
+    answer came back as an absence. ``_run_record_history_for_twin`` reads the same survey
+    for the other question — whose approvals are on disk — and reports what the survey could
+    not establish directly, so the missing half is answered by the reader whose question it
+    belongs to rather than by widening this one into a second one."""
     survey = run_envelope.survey_run_envelopes(str(project_root))
     envelope_dir = os.path.join(str(project_root), run_envelope.DEFAULT_ENVELOPE_DIR)
     scopes: List[write_gate.LedgerScope] = []
@@ -752,16 +788,71 @@ def _ledger_run_history_for_twin(project_root: Path,
     return False, undetermined
 
 
+def _run_record_history_for_twin(project_root: Path,
+                                 capability_id: str) -> Tuple[bool, bool]:
+    """Returns ``(has_run, undetermined)``: ``has_run`` is True iff some run record on
+    disk (``security/run_envelopes/``) was approved for ``capability_id`` — the identity
+    the record itself DECLARES. Used ONLY to classify a descriptor-only identity TWIN
+    (see ``_find_identity_twin``), as one more state signal beside the acceptance flag,
+    the pause marker, the queued migration, the acceptance-audit record and the
+    blast-radius records; the caller folds all of them into one ``has_state`` verdict.
+
+    WHY THIS IS A SECOND SIGNAL AND NOT PART OF THE BLAST-RADIUS ONE. They are different
+    records answering the same question independently, and either can be present without
+    the other: a project can hold a run record whose blast-radius record was never
+    written (an approval that never reached a gated operation) and can hold a
+    blast-radius record whose run record has since rotated away. Reading one and
+    returning before the other was reached is how "there is no directory of THAT kind"
+    became "nothing of any kind ever ran" — the answer that licenses discarding an
+    identity. One evidence source per function, composed by the caller, is this module's
+    existing shape for exactly that reason.
+
+    THE JOIN IS THE EXACT DECLARED ID, never case- or separator-folded, for the same
+    reason the blast-radius join is: two spellings of one identity is what this
+    classification exists to resolve, so folding them would hand every twin its
+    canonical sibling's runs and no twin could ever be retired.
+
+    AN ABSENT run-record directory is the one sound absence: ``(False, False)`` — no run
+    was ever approved, for this id or any other, and that is the shape of every freshly
+    built project. Anything the survey could not read sets the SECOND element instead: a
+    directory nobody can list, a record that is not readable JSON, or a record that
+    declares no identity at all. A record that exists and names nobody could be this
+    twin's, so reading it as "not this one" is the direction that discards evidence."""
+    survey = run_envelope.survey_run_envelopes(str(project_root))
+    for summary in survey.summaries:
+        if summary.capability_id == capability_id:
+            return True, False
+    # ``fully_established`` is the survey's own account of whether every record on disk
+    # was read -- read from it rather than re-derived here, so there is one definition
+    # of "the survey is a floor, not a census". A summary carrying no identity is the
+    # third way it can be a floor: the record WAS read, and it still names nobody.
+    undetermined = (not survey.fully_established
+                    or any(not s.capability_id for s in survey.summaries))
+    return False, undetermined
+
+
 def _tombstone_eligible_message(cap_id: str, twin_of: str) -> str:
     """(Task A4 / F-72) Plain-language guidance for a ``pending`` identity twin -- safe to retire
-    (tombstone), never RED, because it has no recorded history of its own."""
+    (tombstone), never RED, because it has no recorded history of its own.
+
+    WHAT THIS SENTENCE MAY CLAIM, AND WHY IT NO LONGER CLAIMS MORE. It used to say the
+    entry had "no recorded run of any kind — including a bounded live-write trial". No
+    reader here can establish that, and the clause named the one case that leaves the
+    least behind: the sanctioned trial driver mints no run record and, unless its caller
+    supplies a durable one, counts its blast radius in memory — so a trial can complete
+    leaving nothing on disk that names the capability it ran for. The trial's own durable
+    journal records units and states, not which capability they belonged to, so it cannot
+    close the gap either. What IS established is a join on this entry's own name over the
+    records that carry one, and the sentence says that instead. Retiring the entry does
+    not delete any of those records; what it discards is the name they would be found
+    under."""
     return (
         f'"{cap_id}" is a leftover descriptor entry for the same capability as "{twin_of}" -- '
         "they differ only by letter case or a hyphen/underscore. It was declared but never built "
-        "and never accepted, and has no recorded history of its own (no acceptance, no queued "
-        "migration, no pause, no recorded run of any kind — including a bounded live-write "
-        f'trial). It is safe to retire (tombstone) "{cap_id}"; "{twin_of}" is the real, live '
-        "capability going forward.")
+        "and never accepted, and nothing on disk records any history under this exact name: no "
+        "acceptance, no queued migration, no pause, and no approved run or record of work done "
+        f'under this exact name. It is safe to retire (tombstone) "{cap_id}"; "{twin_of}" is the '
+        "real, live capability going forward.")
 
 
 def _identity_conflict_message(cap_id: str, twin_of: str) -> str:
@@ -1185,10 +1276,19 @@ def check_capabilities(project_root: Any) -> List[Dict[str, Any]]:
                 # history, so it must count as state too, exactly like the other four signals.
                 has_ledger_run, ledger_read_error = _ledger_run_history_for_twin(
                     root, cap_id)
+                # A run record of the twin's OWN is history too, and it is a separate
+                # record family from the one above: the approval is filed under the
+                # identity it was granted for, and it survives (or is lost) independently
+                # of whether a gated operation ever wrote a blast-radius record. Reading
+                # only the other family answered "nothing ever ran" for a twin whose own
+                # approved, applied run was on disk the whole time.
+                has_run_record, run_record_read_error = _run_record_history_for_twin(
+                    root, cap_id)
                 has_state = (
                     accepted_flag or paused or pending_migration or state_read_error
                     or has_audit_record or audit_read_error
                     or has_ledger_run or ledger_read_error
+                    or has_run_record or run_record_read_error
                 )
                 if has_state:
                     health = "identity_conflict"
