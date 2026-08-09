@@ -24,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from upgrade import (  # noqa: E402
     ENGINE_VERSION,
+    SEMVER_PATTERN,
     BUNDLE_MANIFEST_SCHEMA_ENGINE_COMPAT,
     check_engine_compatibility,
     load_registry,
@@ -69,10 +70,34 @@ def _new_schema_manifest(min_engine):
     return m
 
 
+def _relative_to_installed(delta):
+    """Return a version string strictly ABOVE (delta>0) or BELOW (delta<0) the installed
+    ENGINE_VERSION, DERIVED from it rather than hard-coded.
+
+    The two cases below used to hard-code floors chosen against ENGINE_VERSION == "v1.0.0"
+    ("v1.0.1", "v1.1.0"). The first real bump of ENGINE_VERSION -- to v1.1.0, paired with a
+    bundle declaring that floor -- made both of those <= installed, so the "installed is
+    older" case stopped testing what it names and failed. The assertion was always right;
+    its FIXTURE carried a baseline the bump invalidated. Deriving the fixture from the
+    declared source means the next bump cannot rot it.
+    """
+    m = SEMVER_PATTERN.match(ENGINE_VERSION)
+    assert m, f"ENGINE_VERSION {ENGINE_VERSION!r} is not parseable by the engine's own regex"
+    major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3) or 0)
+    if delta > 0:
+        return [f"v{major}.{minor}.{patch + 1}",
+                f"v{major}.{minor + 1}.0",
+                f"v{major + 1}.0.0"]
+    return [f"v{major}.{minor}.{patch}",            # exactly equal -> still compatible
+            f"v{max(major - 1, 0)}.0.0",
+            "v0.1.0"]
+
+
 class EngineCompatCompareTest(unittest.TestCase):
     def test_compatible_when_installed_meets_or_exceeds(self):
-        # ENGINE_VERSION is v1.0.0 in the engine. Targets requiring <= it are compatible.
-        for min_engine in ("v0.1.0", "v1.0.0", ENGINE_VERSION):
+        # Targets requiring <= the installed ENGINE_VERSION are compatible. Derived from
+        # ENGINE_VERSION, never hard-coded against one particular value of it.
+        for min_engine in _relative_to_installed(-1) + [ENGINE_VERSION]:
             with self.subTest(min_engine=min_engine):
                 with tempfile.TemporaryDirectory() as td:
                     rp, reg, entry = _write_toolkit(
@@ -81,8 +106,10 @@ class EngineCompatCompareTest(unittest.TestCase):
                     self.assertTrue(compat.compatible, f"min={min_engine}")
 
     def test_incompatible_when_installed_older(self):
-        # A target requiring a NEWER engine than installed -> too old.
-        for min_engine in ("v1.1.0", "v2.0.0", "v1.0.1"):
+        # A target requiring a NEWER engine than installed -> too old. Derived from
+        # ENGINE_VERSION (see _relative_to_installed), so a future bump cannot silently
+        # turn this case into its own opposite.
+        for min_engine in _relative_to_installed(+1):
             with self.subTest(min_engine=min_engine):
                 with tempfile.TemporaryDirectory() as td:
                     rp, reg, entry = _write_toolkit(

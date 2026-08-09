@@ -117,7 +117,7 @@ SEMVER_PATTERN = re.compile(r"^v(\d+)\.(\d+)(?:\.(\d+))?(?:-[a-zA-Z0-9.-]+)?$")
 # declare a higher `min_engine_version` than older engines satisfy (i.e. when this engine
 # gains an apply capability a future bundle may require); bump MAJOR on a breaking apply
 # contract change. NOT auto-derived from git — semantic + hand-maintained.
-ENGINE_VERSION = "v1.0.0"
+ENGINE_VERSION = "v1.1.0"
 
 # Bundle-manifest schema version that introduced the engine-compatibility contract.
 # A bundle manifest declaring `bundle_manifest_schema_version` >= this value MUST carry a

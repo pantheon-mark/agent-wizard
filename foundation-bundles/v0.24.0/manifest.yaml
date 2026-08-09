@@ -1,0 +1,118 @@
+# Foundation bundle v0.24.0 manifest
+# Minor-additive release over v0.23.0.
+# This bundle carries the emitted-lib half of one theme: which capability an approval is
+# for, and which count a limit is enforced against, are now decided from the capability's
+# own declared identity rather than from a name the operation being checked carries.
+# NEW FILES: none. MODIFIED (16), all in agents/lib/external_write/:
+#   write_gate.py -- the largest change. Whether an approval covers an operation is decided
+#     in ONE place, from the running capability's own identity; the operation's name for the
+#     outside system is not an input to it. The running count of how much of an approved
+#     run's allowance has been set aside is no longer filed under a name the operation
+#     carries: there is one count per approved run, identified from that run's own verified
+#     details. A stored count that is unreadable, damaged, in a format this version does not
+#     recognise, or belonging to a different run now REFUSES rather than being read as
+#     "nothing used yet"; a record that is simply absent is still the honest zero. Counts
+#     written in the earlier format are still read, for history, through a registered
+#     member of a list the code walks -- never as a special case.
+#   run_envelope.py -- the reader that lists approved runs can now tell a run record that is
+#     ABSENT from one it cannot READ, and names every entry it could not read instead of
+#     dropping it. The step that sets allowance aside is one transition rather than two.
+#   capability_health.py -- a run's history is attributed from the record's own declared
+#     details rather than by splitting a name out of the count's filing key, which on a real
+#     project matched neither the capability nor its name and so attributed nothing.
+#     Whether attribution resolves changes no safety decision; only how specifically the
+#     system can describe what it found.
+#   capability_registration.py, capability_runner.py -- a capability declares which outside
+#     system it works on, and the kernel reads that declaration from the capability itself.
+#   contracts.py, adapters.py, write_authorization.py, trial_eligibility.py,
+#     trial_executor.py, acceptance_ceremony.py, copy_run_proof.py, coverage_gate.py,
+#     proof_hash.py, command_manifest.py, standing_automation.py -- carry the declared
+#     identity and the declared outside system through to the point of use, so every path
+#     that reaches a real write is checked the same way.
+# ALSO IN THIS BUNDLE: the operating-discipline document and the gitignore manifest, both
+#   updated to say plainly that the records under security/ are your system's own memory of
+#   what you approved and how much of an approved run has been used -- they are NOT
+#   regenerated as the system operates, nothing rebuilds them, and putting an older copy of
+#   one back hands allowance back that has already been used.
+# THE MINIMUM ENGINE VERSION IS RAISED, from v1.0.0 to v1.1.0, and this is the first
+#   bundle ever to raise it. The reason is a split: the stricter reader described above
+#   travels in THIS bundle, and the check that refuses to install it underneath a run that
+#   is still open travels with the toolkit. Raising the floor is what makes an update refuse
+#   rather than deliver the first half without the second. An operator whose toolkit is
+#   older is told to update it; nothing is applied in the meantime.
+# ZERO operator files are rewritten by this release, and that is the decision rather than an
+#   omission -- rewriting closed, fully-spent records would lose the record of what a system
+#   actually did.
+# STATED WITH ITS LIMIT, because the limit is real: the refusing reader is the reader that
+#   arrives WITH this version. A project still running an earlier released version keeps
+#   that version's more permissive reader, and there is no delivery channel capable of
+#   retroactively protecting code that was released and not updated.
+# STILL OPEN, disclosed rather than implied closed: a run that cannot be finished still has
+#   no single command that closes it out; and restoring an older copy of a current-format
+#   count file hands back allowance already used, which nothing detects -- the documents in
+#   this bundle say so plainly and say the system will never offer either file as a routine
+#   tidy-up.
+# The other half of this release -- the pre-install check on open runs, and the reconcile
+# changes -- ships with the toolkit (`wizard self-update`), not this bundle.
+# system-artifacts.json stays at 155 artifacts (no files added or removed).
+# Foundation docs are BYTE-IDENTICAL to v0.23.0 (managed_files hashes unchanged;
+# foundation_schema_version unchanged).
+_note: JSON sidecar for manifest.yaml. The wizard runtime CLI consumes JSON; YAML is the human-facing
+  companion. Both files MUST stay in sync.
+agent_contract_version: v0-pre-rebuild
+bundle_manifest_schema_version: v2
+foundation_bundle_version: v0.24.0
+foundation_schema_version: v0.3
+included_templates:
+  foundation_docs:
+  - vision.md
+  - approach.md
+  - technical_architecture.md
+  - execution_plan.md
+  - test_cases.md
+  - audit_framework.md
+managed_files:
+  foundation/approach.md:
+    local_modifications: allowed
+    managed_by: shared
+    merge_strategy: three_way
+  foundation/audit_framework.md:
+    local_modifications: not_recommended
+    managed_by: wizard
+    merge_strategy: warn_on_drift
+  foundation/execution_plan.md:
+    local_modifications: expected
+    managed_by: operator
+    merge_strategy: operator_review
+  foundation/prd.md:
+    local_modifications: expected
+    managed_by: operator
+    merge_strategy: operator_review
+  foundation/technical_architecture.md:
+    local_modifications: allowed
+    managed_by: shared
+    merge_strategy: three_way
+  foundation/test_cases.md:
+    local_modifications: expected
+    managed_by: operator
+    merge_strategy: operator_review
+  foundation/vision.md:
+    local_modifications: expected
+    managed_by: shared
+    merge_strategy: three_way
+min_engine_version: v1.1.0
+public_api:
+  required_files:
+  - foundation/vision.md
+  - foundation/prd.md
+  - foundation/approach.md
+  - foundation/execution_plan.md
+  - foundation/technical_architecture.md
+  - foundation/test_cases.md
+  - foundation/audit_framework.md
+  required_frontmatter_fields_per_file: see the canonical foundation-versioning specification § 1.1
+  required_sections_per_doc_type: see schemas/section-schema.yaml in this bundle
+  section_schema: schemas/section-schema.yaml
+release_date: '2026-08-09'
+source_commit: PENDING
+status: prerelease

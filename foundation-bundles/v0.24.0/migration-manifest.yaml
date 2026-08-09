@@ -1,0 +1,1266 @@
+_note: JSON sidecar for migration-manifest.yaml. The wizard runtime CLI consumes JSON; YAML
+  is the human-facing companion. Both files MUST stay in sync.
+artifact_notes:
+  agents/lib/external_write/acceptance_ceremony.py:
+    benefit: The record of what switching a capability on was authorised against now states,
+      in the file itself, that authorisation is decided from the capability's declared identity.
+  agents/lib/external_write/acceptance_repudiation.py:
+    benefit: 'New file. Gives you a sanctioned way to mark a recorded acceptance repudiated.
+      Doing so switches that capability back off and queues it for a fresh trial: a repudiation
+      that left live permission standing would be worse than none at all.'
+  agents/lib/external_write/adapters.py:
+    benefit: The declared outside system is carried through to the point where a real change
+      is made, so the last check before a write sees the capability's own declaration rather
+      than a value supplied alongside the request.
+  agents/lib/external_write/adapters_gmail.py:
+    benefit: 'Records, for each kind of operation this adapter performs, whether its undo
+      puts things back to an exact earlier state. Two kinds are declared and one is deliberately
+      left undeclared, with the reason written next to it: leaving it undeclared means it
+      is refused a trial, which is the safe outcome, and declaring it falsely would be a false
+      statement at the point that authorises a real write.'
+  agents/lib/external_write/capability_health.py:
+    benefit: A run's history is now attributed from the record's own declared details instead
+      of by splitting a name out of the count file's name. On a real project that name matched
+      neither the capability nor its label, so a capability with a full history was reported
+      as having none -- not as a warning, but as a confident "nothing here". Whether attribution
+      resolves changes no safety decision; it only changes how specifically the system can
+      describe what it found.
+  agents/lib/external_write/capability_registration.py:
+    benefit: A capability now declares which outside system it works on, in its own module,
+      so the check that a write is going where the approval allows reads the capability's
+      own statement rather than the operation's.
+  agents/lib/external_write/capability_runner.py:
+    benefit: When the system runs a capability it now reads that capability's declared outside
+      system from the capability itself and carries it through, so the two values being compared
+      can never both come from the same place -- which would have established nothing.
+  agents/lib/external_write/command_manifest.py:
+    benefit: The list of commands your system knows how to run gains the entry for the pre-install
+      check on open runs, classified so it can never be approved automatically.
+  agents/lib/external_write/contracts.py:
+    benefit: Each named operation can now record which capability it belongs to, so an approval
+      and the operation it covers can be matched on a declared fact rather than on a name
+      that happens to look right.
+  agents/lib/external_write/copy_run_proof.py:
+    benefit: The proof produced by running an operation on a copy now carries the declared
+      identity through, so the proof and the approval it supports refer to the same capability
+      by the same fact.
+  agents/lib/external_write/coverage_gate.py:
+    benefit: The build-time check that every write-shaped operation is covered by a declaration
+      now describes and performs its single join in terms of the capability's identity, matching
+      the runtime.
+  agents/lib/external_write/operator_acceptance.py:
+    benefit: Which states allow you to acknowledge a risk is now an explicit list of the states
+      that qualify, instead of a list of the ones that do not. A state added later therefore
+      cannot become acknowledgeable just by not being excluded.
+  agents/lib/external_write/proof_hash.py:
+    benefit: The fingerprint that ties an accepted proof to the exact rules it was accepted
+      under now includes the declared identity, so a change to which capability an operation
+      belongs to invalidates the old acceptance instead of silently carrying it forward.
+  agents/lib/external_write/run_envelope.py:
+    benefit: The reader that lists approved runs can now tell a run record that is ABSENT
+      from one it cannot READ, and names every entry it could not read instead of quietly
+      dropping it -- so an unreadable folder can no longer be reported as "no runs in progress".
+      Setting allowance aside for a run is one step rather than two.
+  agents/lib/external_write/scan.py:
+    benefit: Adds two build-time checks. One flags a file that hard-codes your own confirmation
+      instead of asking you. The other flags a repair instruction written by hand into the
+      surface that displays it, rather than coming from the single place those instructions
+      are defined -- which is how two surfaces came to tell you different things about the
+      same problem.
+  agents/lib/external_write/standing_automation.py:
+    benefit: A scheduled job now carries the running capability's declared outside system
+      into the same check every other write goes through.
+  agents/lib/external_write/state_actions.py:
+    benefit: New file. A single list pairing every state that holds something up with the
+      exact instruction and command that clears it, plus a companion list naming, in plain
+      language, the states that deliberately need no action. A state in neither list fails
+      the build, so 'nothing to do here' has to be a written decision rather than an omission.
+  agents/lib/external_write/suppressed_invocation.py:
+    benefit: New file. Records the moment a paused wrapper's guard stops a scheduled run,
+      so a job that has quietly stopped producing output becomes visible. This records the
+      guard STOPPING a run; it does not detect a guard that fails to stop one.
+  agents/lib/external_write/trial_eligibility.py:
+    benefit: The preflight that decides whether one operation may be trialled at all now checks
+      more of what the adapter has actually declared about putting things back, and refuses
+      anything it cannot establish -- nothing becomes trial-eligible by not being mentioned.
+  agents/lib/external_write/trial_executor.py:
+    benefit: A trial now carries the running capability's identity and declared outside system
+      into the same checks a live run goes through, so a trial cannot be authorised on weaker
+      evidence than the run it is proof for.
+  agents/lib/external_write/trial_journal.py:
+    benefit: New file. Writes down what a trial is about to do and flushes it to disk -- the
+      file and the folder holding it -- before the change is attempted. If the run is interrupted
+      at any moment, the record of what was in flight is on disk and can be found again.
+  agents/lib/external_write/trial_recovery.py:
+    benefit: New file. The one place a unit left needing recovery can be cleared, and only
+      after the system has looked at the state the unit was actually left in rather than assuming
+      it.
+  agents/lib/external_write/write_authorization.py:
+    benefit: The single place that decides whether an operation may run now passes the running
+      capability's identity and its declared outside system through to the check, so a trial
+      and a live run are authorised by exactly the same evidence.
+  agents/lib/external_write/write_gate.py:
+    benefit: Whether your approval covers an operation is now decided in ONE place, from the
+      running capability's own declared identity; the name the operation carries for the outside
+      system is not an input to it. Before this, those two were compared against each other,
+      so a capability whose outside system is named differently from itself could be switched
+      on and still have every live write refused. The running count of how much of an approved
+      run's allowance has been set aside is no longer filed under a name the operation carries
+      -- there is one count per approved run, identified from that run's own verified details,
+      so a limit can no longer be enforced against a number the thing being limited chooses.
+      A stored count that is unreadable, damaged, in a format this version does not recognise,
+      or belonging to a different run now stops the run rather than being read as nothing-used-yet;
+      an absent record is still the honest zero. Counts written in the earlier format are
+      still read for history.
+  agents/lib/external_write/writer_ack_store.py:
+    benefit: New file. The store for your recorded risk acknowledgements, separated out as
+      part of the same layering. No change on its own to what your system does.
+  agents/lib/external_write/writer_commands.py:
+    benefit: New file. The commands offered for writer states, separated out as part of the
+      same layering. No change on its own to what your system does.
+  agents/lib/external_write/writer_state_core.py:
+    benefit: New file. Part of splitting the writer-state code into layers that no longer
+      import each other in a circle. No change on its own to what your system does; it is
+      what makes the state-to-action list above possible to build.
+  agents/lib/external_write/zones.py:
+    benefit: Records the new files above in the list of files that are part of the safe-write
+      core itself, rather than capability code. No change to what any capability may do.
+migrations:
+- breaking_changes_summary: ''
+  class: minor_additive
+  from: v0.23.0
+  migration_steps: '1. Run the update check (it reports what''s new + the recommendation).
+    2. On the operator''s yes, the assistant applies it ("${{WIZARD_HOME:-$HOME/agent-wizard}}/scripts/wizard"
+    self-upgrade --to v0.24.0 --apply). 3. A backup is taken first; the operator''s own data,
+    rules, credentials, and logs are never touched. NOTE: this release raises the minimum
+    toolkit version. If the installed toolkit is older, the update refuses and says so, and
+    nothing is written -- update the toolkit first, then re-run.'
+  notes: 'Minor-additive release to v0.24.0. This release fixes one situation you may have
+    been waiting on, and one you could not have seen. FIRST: whether your approval covers
+    an operation used to be decided by comparing the capability''s own name against the name
+    of the outside system it writes to. When those two differ -- which is normal -- they never
+    matched, so a capability could be switched on correctly and still have EVERY live write
+    refused, with nothing you could do to it. That decision is now made from the capability''s
+    own declared identity. If you have a capability stuck in that state, this release is what
+    unsticks it. An approval granted to one capability can also no longer be picked up by
+    another, and a capability must now name the outside system it works on -- an operation
+    naming a different one is refused, and so is silence. SECOND: the running count of how
+    much of an approved run''s allowance has already been set aside used to be filed under
+    a name the operation itself carried, so an operation naming something new got a fresh
+    count starting at zero -- a limit enforced against a number the thing being limited could
+    choose. There is now one count per approved run, identified from that run''s own verified
+    details. A stored count that is unreadable, damaged, in a format this version does not
+    recognise, or belonging to a different run now stops the run instead of reading as "nothing
+    used yet"; a record that is simply absent is still the honest zero. READ THAT WITH ITS
+    LIMIT, because the limit is real: this is the behaviour of the reader that arrives WITH
+    this version. A project still running an earlier released version keeps that version''s
+    more permissive reader, and there is no delivery channel capable of retroactively protecting
+    code that was released and not updated. YOUR EXISTING RECORDS ARE NOT REWRITTEN: counts
+    already on disk in the earlier format are left byte-for-byte untouched and are still read
+    for history. ALSO IN THIS RELEASE: an update now refuses to replace your project''s safety
+    library underneath a run that is still open, and it checks this BEFORE the first file
+    is written, on both update paths -- nothing passes on a guess, and a run that can no longer
+    spend is not treated as open. Health reporting attributes a run''s history from the record''s
+    own declared details rather than by splitting a name out of a filing key. Two things the
+    system used to say that were not true are corrected: the number shown for a run counts
+    what was SET ASIDE for it, not what reached the outside world; and the records under security/
+    are NOT regenerated as the system operates -- they are your system''s own memory of what
+    you approved and how much has been used, nothing rebuilds them, and putting an older copy
+    of one back hands back allowance already used. THIS RELEASE RAISES THE MINIMUM TOOLKIT
+    VERSION, the first release ever to do so: the stricter reader travels in the bundle and
+    the check that protects an open run travels with the toolkit, so an out-of-date toolkit
+    is told to update rather than being given half of the change. STILL OPEN, disclosed rather
+    than implied closed: a run that cannot be finished has no single command that closes it
+    out.'
+  preflight: Verify the operator project carries a .wizard/manifest.json whose foundation_bundle_version
+    is v0.23.0 (or any version in the supported range), and that the installed toolkit reports
+    an engine version of at least v1.1.0. A backup is taken automatically.
+  requires_operator_approval: true
+  rollback: Restore from .wizard/backups/pre-v0.24.0/ and set foundation_bundle_version back
+    to v0.23.0.
+  stop_condition: not_applicable
+  supported: true
+- breaking_changes_summary: ''
+  class: minor_additive
+  from: v0.22.0
+  migration_steps: '1. Run the update check (it reports what''s new + the recommendation).
+    2. On the operator''s yes, the assistant applies it ("${{WIZARD_HOME:-$HOME/agent-wizard}}/scripts/wizard"
+    self-upgrade --to v0.24.0 --apply). 3. A backup is taken first; the operator''s own data,
+    rules, credentials, and logs are never touched. NOTE: this release raises the minimum
+    toolkit version. If the installed toolkit is older, the update refuses and says so, and
+    nothing is written -- update the toolkit first, then re-run.'
+  notes: 'Minor-additive release to v0.24.0. This release fixes one situation you may have
+    been waiting on, and one you could not have seen. FIRST: whether your approval covers
+    an operation used to be decided by comparing the capability''s own name against the name
+    of the outside system it writes to. When those two differ -- which is normal -- they never
+    matched, so a capability could be switched on correctly and still have EVERY live write
+    refused, with nothing you could do to it. That decision is now made from the capability''s
+    own declared identity. If you have a capability stuck in that state, this release is what
+    unsticks it. An approval granted to one capability can also no longer be picked up by
+    another, and a capability must now name the outside system it works on -- an operation
+    naming a different one is refused, and so is silence. SECOND: the running count of how
+    much of an approved run''s allowance has already been set aside used to be filed under
+    a name the operation itself carried, so an operation naming something new got a fresh
+    count starting at zero -- a limit enforced against a number the thing being limited could
+    choose. There is now one count per approved run, identified from that run''s own verified
+    details. A stored count that is unreadable, damaged, in a format this version does not
+    recognise, or belonging to a different run now stops the run instead of reading as "nothing
+    used yet"; a record that is simply absent is still the honest zero. READ THAT WITH ITS
+    LIMIT, because the limit is real: this is the behaviour of the reader that arrives WITH
+    this version. A project still running an earlier released version keeps that version''s
+    more permissive reader, and there is no delivery channel capable of retroactively protecting
+    code that was released and not updated. YOUR EXISTING RECORDS ARE NOT REWRITTEN: counts
+    already on disk in the earlier format are left byte-for-byte untouched and are still read
+    for history. ALSO IN THIS RELEASE: an update now refuses to replace your project''s safety
+    library underneath a run that is still open, and it checks this BEFORE the first file
+    is written, on both update paths -- nothing passes on a guess, and a run that can no longer
+    spend is not treated as open. Health reporting attributes a run''s history from the record''s
+    own declared details rather than by splitting a name out of a filing key. Two things the
+    system used to say that were not true are corrected: the number shown for a run counts
+    what was SET ASIDE for it, not what reached the outside world; and the records under security/
+    are NOT regenerated as the system operates -- they are your system''s own memory of what
+    you approved and how much has been used, nothing rebuilds them, and putting an older copy
+    of one back hands back allowance already used. THIS RELEASE RAISES THE MINIMUM TOOLKIT
+    VERSION, the first release ever to do so: the stricter reader travels in the bundle and
+    the check that protects an open run travels with the toolkit, so an out-of-date toolkit
+    is told to update rather than being given half of the change. STILL OPEN, disclosed rather
+    than implied closed: a run that cannot be finished has no single command that closes it
+    out.'
+  preflight: Verify the operator project carries a .wizard/manifest.json whose foundation_bundle_version
+    is v0.22.0 (or any version in the supported range), and that the installed toolkit reports
+    an engine version of at least v1.1.0. A backup is taken automatically.
+  requires_operator_approval: true
+  rollback: Restore from .wizard/backups/pre-v0.24.0/ and set foundation_bundle_version back
+    to v0.22.0.
+  stop_condition: not_applicable
+  supported: true
+- breaking_changes_summary: ''
+  class: minor_additive
+  from: v0.21.0
+  migration_steps: '1. Run the update check (it reports what''s new + the recommendation).
+    2. On the operator''s yes, the assistant applies it ("${{WIZARD_HOME:-$HOME/agent-wizard}}/scripts/wizard"
+    self-upgrade --to v0.24.0 --apply). 3. A backup is taken first; the operator''s own data,
+    rules, credentials, and logs are never touched. NOTE: this release raises the minimum
+    toolkit version. If the installed toolkit is older, the update refuses and says so, and
+    nothing is written -- update the toolkit first, then re-run.'
+  notes: 'Minor-additive release to v0.24.0. This release fixes one situation you may have
+    been waiting on, and one you could not have seen. FIRST: whether your approval covers
+    an operation used to be decided by comparing the capability''s own name against the name
+    of the outside system it writes to. When those two differ -- which is normal -- they never
+    matched, so a capability could be switched on correctly and still have EVERY live write
+    refused, with nothing you could do to it. That decision is now made from the capability''s
+    own declared identity. If you have a capability stuck in that state, this release is what
+    unsticks it. An approval granted to one capability can also no longer be picked up by
+    another, and a capability must now name the outside system it works on -- an operation
+    naming a different one is refused, and so is silence. SECOND: the running count of how
+    much of an approved run''s allowance has already been set aside used to be filed under
+    a name the operation itself carried, so an operation naming something new got a fresh
+    count starting at zero -- a limit enforced against a number the thing being limited could
+    choose. There is now one count per approved run, identified from that run''s own verified
+    details. A stored count that is unreadable, damaged, in a format this version does not
+    recognise, or belonging to a different run now stops the run instead of reading as "nothing
+    used yet"; a record that is simply absent is still the honest zero. READ THAT WITH ITS
+    LIMIT, because the limit is real: this is the behaviour of the reader that arrives WITH
+    this version. A project still running an earlier released version keeps that version''s
+    more permissive reader, and there is no delivery channel capable of retroactively protecting
+    code that was released and not updated. YOUR EXISTING RECORDS ARE NOT REWRITTEN: counts
+    already on disk in the earlier format are left byte-for-byte untouched and are still read
+    for history. ALSO IN THIS RELEASE: an update now refuses to replace your project''s safety
+    library underneath a run that is still open, and it checks this BEFORE the first file
+    is written, on both update paths -- nothing passes on a guess, and a run that can no longer
+    spend is not treated as open. Health reporting attributes a run''s history from the record''s
+    own declared details rather than by splitting a name out of a filing key. Two things the
+    system used to say that were not true are corrected: the number shown for a run counts
+    what was SET ASIDE for it, not what reached the outside world; and the records under security/
+    are NOT regenerated as the system operates -- they are your system''s own memory of what
+    you approved and how much has been used, nothing rebuilds them, and putting an older copy
+    of one back hands back allowance already used. THIS RELEASE RAISES THE MINIMUM TOOLKIT
+    VERSION, the first release ever to do so: the stricter reader travels in the bundle and
+    the check that protects an open run travels with the toolkit, so an out-of-date toolkit
+    is told to update rather than being given half of the change. STILL OPEN, disclosed rather
+    than implied closed: a run that cannot be finished has no single command that closes it
+    out.'
+  preflight: Verify the operator project carries a .wizard/manifest.json whose foundation_bundle_version
+    is v0.21.0 (or any version in the supported range), and that the installed toolkit reports
+    an engine version of at least v1.1.0. A backup is taken automatically.
+  requires_operator_approval: true
+  rollback: Restore from .wizard/backups/pre-v0.24.0/ and set foundation_bundle_version back
+    to v0.21.0.
+  stop_condition: not_applicable
+  supported: true
+- breaking_changes_summary: ''
+  class: minor_additive
+  from: v0.20.0
+  migration_steps: '1. Run the update check (it reports what''s new + the recommendation).
+    2. On the operator''s yes, the assistant applies it ("${{WIZARD_HOME:-$HOME/agent-wizard}}/scripts/wizard"
+    self-upgrade --to v0.24.0 --apply). 3. A backup is taken first; the operator''s own data,
+    rules, credentials, and logs are never touched. NOTE: this release raises the minimum
+    toolkit version. If the installed toolkit is older, the update refuses and says so, and
+    nothing is written -- update the toolkit first, then re-run.'
+  notes: 'Minor-additive release to v0.24.0. This release fixes one situation you may have
+    been waiting on, and one you could not have seen. FIRST: whether your approval covers
+    an operation used to be decided by comparing the capability''s own name against the name
+    of the outside system it writes to. When those two differ -- which is normal -- they never
+    matched, so a capability could be switched on correctly and still have EVERY live write
+    refused, with nothing you could do to it. That decision is now made from the capability''s
+    own declared identity. If you have a capability stuck in that state, this release is what
+    unsticks it. An approval granted to one capability can also no longer be picked up by
+    another, and a capability must now name the outside system it works on -- an operation
+    naming a different one is refused, and so is silence. SECOND: the running count of how
+    much of an approved run''s allowance has already been set aside used to be filed under
+    a name the operation itself carried, so an operation naming something new got a fresh
+    count starting at zero -- a limit enforced against a number the thing being limited could
+    choose. There is now one count per approved run, identified from that run''s own verified
+    details. A stored count that is unreadable, damaged, in a format this version does not
+    recognise, or belonging to a different run now stops the run instead of reading as "nothing
+    used yet"; a record that is simply absent is still the honest zero. READ THAT WITH ITS
+    LIMIT, because the limit is real: this is the behaviour of the reader that arrives WITH
+    this version. A project still running an earlier released version keeps that version''s
+    more permissive reader, and there is no delivery channel capable of retroactively protecting
+    code that was released and not updated. YOUR EXISTING RECORDS ARE NOT REWRITTEN: counts
+    already on disk in the earlier format are left byte-for-byte untouched and are still read
+    for history. ALSO IN THIS RELEASE: an update now refuses to replace your project''s safety
+    library underneath a run that is still open, and it checks this BEFORE the first file
+    is written, on both update paths -- nothing passes on a guess, and a run that can no longer
+    spend is not treated as open. Health reporting attributes a run''s history from the record''s
+    own declared details rather than by splitting a name out of a filing key. Two things the
+    system used to say that were not true are corrected: the number shown for a run counts
+    what was SET ASIDE for it, not what reached the outside world; and the records under security/
+    are NOT regenerated as the system operates -- they are your system''s own memory of what
+    you approved and how much has been used, nothing rebuilds them, and putting an older copy
+    of one back hands back allowance already used. THIS RELEASE RAISES THE MINIMUM TOOLKIT
+    VERSION, the first release ever to do so: the stricter reader travels in the bundle and
+    the check that protects an open run travels with the toolkit, so an out-of-date toolkit
+    is told to update rather than being given half of the change. STILL OPEN, disclosed rather
+    than implied closed: a run that cannot be finished has no single command that closes it
+    out.'
+  preflight: Verify the operator project carries a .wizard/manifest.json whose foundation_bundle_version
+    is v0.20.0 (or any version in the supported range), and that the installed toolkit reports
+    an engine version of at least v1.1.0. A backup is taken automatically.
+  requires_operator_approval: true
+  rollback: Restore from .wizard/backups/pre-v0.24.0/ and set foundation_bundle_version back
+    to v0.20.0.
+  stop_condition: not_applicable
+  supported: true
+- breaking_changes_summary: ''
+  class: minor_additive
+  from: v0.19.0
+  migration_steps: '1. Run the update check (it reports what''s new + the recommendation).
+    2. On the operator''s yes, the assistant applies it ("${{WIZARD_HOME:-$HOME/agent-wizard}}/scripts/wizard"
+    self-upgrade --to v0.24.0 --apply). 3. A backup is taken first; the operator''s own data,
+    rules, credentials, and logs are never touched. NOTE: this release raises the minimum
+    toolkit version. If the installed toolkit is older, the update refuses and says so, and
+    nothing is written -- update the toolkit first, then re-run.'
+  notes: 'Minor-additive release to v0.24.0. This release fixes one situation you may have
+    been waiting on, and one you could not have seen. FIRST: whether your approval covers
+    an operation used to be decided by comparing the capability''s own name against the name
+    of the outside system it writes to. When those two differ -- which is normal -- they never
+    matched, so a capability could be switched on correctly and still have EVERY live write
+    refused, with nothing you could do to it. That decision is now made from the capability''s
+    own declared identity. If you have a capability stuck in that state, this release is what
+    unsticks it. An approval granted to one capability can also no longer be picked up by
+    another, and a capability must now name the outside system it works on -- an operation
+    naming a different one is refused, and so is silence. SECOND: the running count of how
+    much of an approved run''s allowance has already been set aside used to be filed under
+    a name the operation itself carried, so an operation naming something new got a fresh
+    count starting at zero -- a limit enforced against a number the thing being limited could
+    choose. There is now one count per approved run, identified from that run''s own verified
+    details. A stored count that is unreadable, damaged, in a format this version does not
+    recognise, or belonging to a different run now stops the run instead of reading as "nothing
+    used yet"; a record that is simply absent is still the honest zero. READ THAT WITH ITS
+    LIMIT, because the limit is real: this is the behaviour of the reader that arrives WITH
+    this version. A project still running an earlier released version keeps that version''s
+    more permissive reader, and there is no delivery channel capable of retroactively protecting
+    code that was released and not updated. YOUR EXISTING RECORDS ARE NOT REWRITTEN: counts
+    already on disk in the earlier format are left byte-for-byte untouched and are still read
+    for history. ALSO IN THIS RELEASE: an update now refuses to replace your project''s safety
+    library underneath a run that is still open, and it checks this BEFORE the first file
+    is written, on both update paths -- nothing passes on a guess, and a run that can no longer
+    spend is not treated as open. Health reporting attributes a run''s history from the record''s
+    own declared details rather than by splitting a name out of a filing key. Two things the
+    system used to say that were not true are corrected: the number shown for a run counts
+    what was SET ASIDE for it, not what reached the outside world; and the records under security/
+    are NOT regenerated as the system operates -- they are your system''s own memory of what
+    you approved and how much has been used, nothing rebuilds them, and putting an older copy
+    of one back hands back allowance already used. THIS RELEASE RAISES THE MINIMUM TOOLKIT
+    VERSION, the first release ever to do so: the stricter reader travels in the bundle and
+    the check that protects an open run travels with the toolkit, so an out-of-date toolkit
+    is told to update rather than being given half of the change. STILL OPEN, disclosed rather
+    than implied closed: a run that cannot be finished has no single command that closes it
+    out.'
+  preflight: Verify the operator project carries a .wizard/manifest.json whose foundation_bundle_version
+    is v0.19.0 (or any version in the supported range), and that the installed toolkit reports
+    an engine version of at least v1.1.0. A backup is taken automatically.
+  requires_operator_approval: true
+  rollback: Restore from .wizard/backups/pre-v0.24.0/ and set foundation_bundle_version back
+    to v0.19.0.
+  stop_condition: not_applicable
+  supported: true
+- breaking_changes_summary: ''
+  class: minor_additive
+  from: v0.18.0
+  migration_steps: '1. Run the update check (it reports what''s new + the recommendation).
+    2. On the operator''s yes, the assistant applies it ("${{WIZARD_HOME:-$HOME/agent-wizard}}/scripts/wizard"
+    self-upgrade --to v0.24.0 --apply). 3. A backup is taken first; the operator''s own data,
+    rules, credentials, and logs are never touched. NOTE: this release raises the minimum
+    toolkit version. If the installed toolkit is older, the update refuses and says so, and
+    nothing is written -- update the toolkit first, then re-run.'
+  notes: 'Minor-additive release to v0.24.0. This release fixes one situation you may have
+    been waiting on, and one you could not have seen. FIRST: whether your approval covers
+    an operation used to be decided by comparing the capability''s own name against the name
+    of the outside system it writes to. When those two differ -- which is normal -- they never
+    matched, so a capability could be switched on correctly and still have EVERY live write
+    refused, with nothing you could do to it. That decision is now made from the capability''s
+    own declared identity. If you have a capability stuck in that state, this release is what
+    unsticks it. An approval granted to one capability can also no longer be picked up by
+    another, and a capability must now name the outside system it works on -- an operation
+    naming a different one is refused, and so is silence. SECOND: the running count of how
+    much of an approved run''s allowance has already been set aside used to be filed under
+    a name the operation itself carried, so an operation naming something new got a fresh
+    count starting at zero -- a limit enforced against a number the thing being limited could
+    choose. There is now one count per approved run, identified from that run''s own verified
+    details. A stored count that is unreadable, damaged, in a format this version does not
+    recognise, or belonging to a different run now stops the run instead of reading as "nothing
+    used yet"; a record that is simply absent is still the honest zero. READ THAT WITH ITS
+    LIMIT, because the limit is real: this is the behaviour of the reader that arrives WITH
+    this version. A project still running an earlier released version keeps that version''s
+    more permissive reader, and there is no delivery channel capable of retroactively protecting
+    code that was released and not updated. YOUR EXISTING RECORDS ARE NOT REWRITTEN: counts
+    already on disk in the earlier format are left byte-for-byte untouched and are still read
+    for history. ALSO IN THIS RELEASE: an update now refuses to replace your project''s safety
+    library underneath a run that is still open, and it checks this BEFORE the first file
+    is written, on both update paths -- nothing passes on a guess, and a run that can no longer
+    spend is not treated as open. Health reporting attributes a run''s history from the record''s
+    own declared details rather than by splitting a name out of a filing key. Two things the
+    system used to say that were not true are corrected: the number shown for a run counts
+    what was SET ASIDE for it, not what reached the outside world; and the records under security/
+    are NOT regenerated as the system operates -- they are your system''s own memory of what
+    you approved and how much has been used, nothing rebuilds them, and putting an older copy
+    of one back hands back allowance already used. THIS RELEASE RAISES THE MINIMUM TOOLKIT
+    VERSION, the first release ever to do so: the stricter reader travels in the bundle and
+    the check that protects an open run travels with the toolkit, so an out-of-date toolkit
+    is told to update rather than being given half of the change. STILL OPEN, disclosed rather
+    than implied closed: a run that cannot be finished has no single command that closes it
+    out.'
+  preflight: Verify the operator project carries a .wizard/manifest.json whose foundation_bundle_version
+    is v0.18.0 (or any version in the supported range), and that the installed toolkit reports
+    an engine version of at least v1.1.0. A backup is taken automatically.
+  requires_operator_approval: true
+  rollback: Restore from .wizard/backups/pre-v0.24.0/ and set foundation_bundle_version back
+    to v0.18.0.
+  stop_condition: not_applicable
+  supported: true
+- breaking_changes_summary: ''
+  class: minor_additive
+  from: v0.17.0
+  migration_steps: '1. Run the update check (it reports what''s new + the recommendation).
+    2. On the operator''s yes, the assistant applies it ("${{WIZARD_HOME:-$HOME/agent-wizard}}/scripts/wizard"
+    self-upgrade --to v0.24.0 --apply). 3. A backup is taken first; the operator''s own data,
+    rules, credentials, and logs are never touched. NOTE: this release raises the minimum
+    toolkit version. If the installed toolkit is older, the update refuses and says so, and
+    nothing is written -- update the toolkit first, then re-run.'
+  notes: 'Minor-additive release to v0.24.0. This release fixes one situation you may have
+    been waiting on, and one you could not have seen. FIRST: whether your approval covers
+    an operation used to be decided by comparing the capability''s own name against the name
+    of the outside system it writes to. When those two differ -- which is normal -- they never
+    matched, so a capability could be switched on correctly and still have EVERY live write
+    refused, with nothing you could do to it. That decision is now made from the capability''s
+    own declared identity. If you have a capability stuck in that state, this release is what
+    unsticks it. An approval granted to one capability can also no longer be picked up by
+    another, and a capability must now name the outside system it works on -- an operation
+    naming a different one is refused, and so is silence. SECOND: the running count of how
+    much of an approved run''s allowance has already been set aside used to be filed under
+    a name the operation itself carried, so an operation naming something new got a fresh
+    count starting at zero -- a limit enforced against a number the thing being limited could
+    choose. There is now one count per approved run, identified from that run''s own verified
+    details. A stored count that is unreadable, damaged, in a format this version does not
+    recognise, or belonging to a different run now stops the run instead of reading as "nothing
+    used yet"; a record that is simply absent is still the honest zero. READ THAT WITH ITS
+    LIMIT, because the limit is real: this is the behaviour of the reader that arrives WITH
+    this version. A project still running an earlier released version keeps that version''s
+    more permissive reader, and there is no delivery channel capable of retroactively protecting
+    code that was released and not updated. YOUR EXISTING RECORDS ARE NOT REWRITTEN: counts
+    already on disk in the earlier format are left byte-for-byte untouched and are still read
+    for history. ALSO IN THIS RELEASE: an update now refuses to replace your project''s safety
+    library underneath a run that is still open, and it checks this BEFORE the first file
+    is written, on both update paths -- nothing passes on a guess, and a run that can no longer
+    spend is not treated as open. Health reporting attributes a run''s history from the record''s
+    own declared details rather than by splitting a name out of a filing key. Two things the
+    system used to say that were not true are corrected: the number shown for a run counts
+    what was SET ASIDE for it, not what reached the outside world; and the records under security/
+    are NOT regenerated as the system operates -- they are your system''s own memory of what
+    you approved and how much has been used, nothing rebuilds them, and putting an older copy
+    of one back hands back allowance already used. THIS RELEASE RAISES THE MINIMUM TOOLKIT
+    VERSION, the first release ever to do so: the stricter reader travels in the bundle and
+    the check that protects an open run travels with the toolkit, so an out-of-date toolkit
+    is told to update rather than being given half of the change. STILL OPEN, disclosed rather
+    than implied closed: a run that cannot be finished has no single command that closes it
+    out.'
+  preflight: Verify the operator project carries a .wizard/manifest.json whose foundation_bundle_version
+    is v0.17.0 (or any version in the supported range), and that the installed toolkit reports
+    an engine version of at least v1.1.0. A backup is taken automatically.
+  requires_operator_approval: true
+  rollback: Restore from .wizard/backups/pre-v0.24.0/ and set foundation_bundle_version back
+    to v0.17.0.
+  stop_condition: not_applicable
+  supported: true
+- breaking_changes_summary: ''
+  class: minor_additive
+  from: v0.16.0
+  migration_steps: '1. Run the update check (it reports what''s new + the recommendation).
+    2. On the operator''s yes, the assistant applies it ("${{WIZARD_HOME:-$HOME/agent-wizard}}/scripts/wizard"
+    self-upgrade --to v0.24.0 --apply). 3. A backup is taken first; the operator''s own data,
+    rules, credentials, and logs are never touched. NOTE: this release raises the minimum
+    toolkit version. If the installed toolkit is older, the update refuses and says so, and
+    nothing is written -- update the toolkit first, then re-run.'
+  notes: 'Minor-additive release to v0.24.0. This release fixes one situation you may have
+    been waiting on, and one you could not have seen. FIRST: whether your approval covers
+    an operation used to be decided by comparing the capability''s own name against the name
+    of the outside system it writes to. When those two differ -- which is normal -- they never
+    matched, so a capability could be switched on correctly and still have EVERY live write
+    refused, with nothing you could do to it. That decision is now made from the capability''s
+    own declared identity. If you have a capability stuck in that state, this release is what
+    unsticks it. An approval granted to one capability can also no longer be picked up by
+    another, and a capability must now name the outside system it works on -- an operation
+    naming a different one is refused, and so is silence. SECOND: the running count of how
+    much of an approved run''s allowance has already been set aside used to be filed under
+    a name the operation itself carried, so an operation naming something new got a fresh
+    count starting at zero -- a limit enforced against a number the thing being limited could
+    choose. There is now one count per approved run, identified from that run''s own verified
+    details. A stored count that is unreadable, damaged, in a format this version does not
+    recognise, or belonging to a different run now stops the run instead of reading as "nothing
+    used yet"; a record that is simply absent is still the honest zero. READ THAT WITH ITS
+    LIMIT, because the limit is real: this is the behaviour of the reader that arrives WITH
+    this version. A project still running an earlier released version keeps that version''s
+    more permissive reader, and there is no delivery channel capable of retroactively protecting
+    code that was released and not updated. YOUR EXISTING RECORDS ARE NOT REWRITTEN: counts
+    already on disk in the earlier format are left byte-for-byte untouched and are still read
+    for history. ALSO IN THIS RELEASE: an update now refuses to replace your project''s safety
+    library underneath a run that is still open, and it checks this BEFORE the first file
+    is written, on both update paths -- nothing passes on a guess, and a run that can no longer
+    spend is not treated as open. Health reporting attributes a run''s history from the record''s
+    own declared details rather than by splitting a name out of a filing key. Two things the
+    system used to say that were not true are corrected: the number shown for a run counts
+    what was SET ASIDE for it, not what reached the outside world; and the records under security/
+    are NOT regenerated as the system operates -- they are your system''s own memory of what
+    you approved and how much has been used, nothing rebuilds them, and putting an older copy
+    of one back hands back allowance already used. THIS RELEASE RAISES THE MINIMUM TOOLKIT
+    VERSION, the first release ever to do so: the stricter reader travels in the bundle and
+    the check that protects an open run travels with the toolkit, so an out-of-date toolkit
+    is told to update rather than being given half of the change. STILL OPEN, disclosed rather
+    than implied closed: a run that cannot be finished has no single command that closes it
+    out.'
+  preflight: Verify the operator project carries a .wizard/manifest.json whose foundation_bundle_version
+    is v0.16.0 (or any version in the supported range), and that the installed toolkit reports
+    an engine version of at least v1.1.0. A backup is taken automatically.
+  requires_operator_approval: true
+  rollback: Restore from .wizard/backups/pre-v0.24.0/ and set foundation_bundle_version back
+    to v0.16.0.
+  stop_condition: not_applicable
+  supported: true
+- breaking_changes_summary: ''
+  class: minor_additive
+  from: v0.15.0
+  migration_steps: '1. Run the update check (it reports what''s new + the recommendation).
+    2. On the operator''s yes, the assistant applies it ("${{WIZARD_HOME:-$HOME/agent-wizard}}/scripts/wizard"
+    self-upgrade --to v0.24.0 --apply). 3. A backup is taken first; the operator''s own data,
+    rules, credentials, and logs are never touched. NOTE: this release raises the minimum
+    toolkit version. If the installed toolkit is older, the update refuses and says so, and
+    nothing is written -- update the toolkit first, then re-run.'
+  notes: 'Minor-additive release to v0.24.0. This release fixes one situation you may have
+    been waiting on, and one you could not have seen. FIRST: whether your approval covers
+    an operation used to be decided by comparing the capability''s own name against the name
+    of the outside system it writes to. When those two differ -- which is normal -- they never
+    matched, so a capability could be switched on correctly and still have EVERY live write
+    refused, with nothing you could do to it. That decision is now made from the capability''s
+    own declared identity. If you have a capability stuck in that state, this release is what
+    unsticks it. An approval granted to one capability can also no longer be picked up by
+    another, and a capability must now name the outside system it works on -- an operation
+    naming a different one is refused, and so is silence. SECOND: the running count of how
+    much of an approved run''s allowance has already been set aside used to be filed under
+    a name the operation itself carried, so an operation naming something new got a fresh
+    count starting at zero -- a limit enforced against a number the thing being limited could
+    choose. There is now one count per approved run, identified from that run''s own verified
+    details. A stored count that is unreadable, damaged, in a format this version does not
+    recognise, or belonging to a different run now stops the run instead of reading as "nothing
+    used yet"; a record that is simply absent is still the honest zero. READ THAT WITH ITS
+    LIMIT, because the limit is real: this is the behaviour of the reader that arrives WITH
+    this version. A project still running an earlier released version keeps that version''s
+    more permissive reader, and there is no delivery channel capable of retroactively protecting
+    code that was released and not updated. YOUR EXISTING RECORDS ARE NOT REWRITTEN: counts
+    already on disk in the earlier format are left byte-for-byte untouched and are still read
+    for history. ALSO IN THIS RELEASE: an update now refuses to replace your project''s safety
+    library underneath a run that is still open, and it checks this BEFORE the first file
+    is written, on both update paths -- nothing passes on a guess, and a run that can no longer
+    spend is not treated as open. Health reporting attributes a run''s history from the record''s
+    own declared details rather than by splitting a name out of a filing key. Two things the
+    system used to say that were not true are corrected: the number shown for a run counts
+    what was SET ASIDE for it, not what reached the outside world; and the records under security/
+    are NOT regenerated as the system operates -- they are your system''s own memory of what
+    you approved and how much has been used, nothing rebuilds them, and putting an older copy
+    of one back hands back allowance already used. THIS RELEASE RAISES THE MINIMUM TOOLKIT
+    VERSION, the first release ever to do so: the stricter reader travels in the bundle and
+    the check that protects an open run travels with the toolkit, so an out-of-date toolkit
+    is told to update rather than being given half of the change. STILL OPEN, disclosed rather
+    than implied closed: a run that cannot be finished has no single command that closes it
+    out.'
+  preflight: Verify the operator project carries a .wizard/manifest.json whose foundation_bundle_version
+    is v0.15.0 (or any version in the supported range), and that the installed toolkit reports
+    an engine version of at least v1.1.0. A backup is taken automatically.
+  requires_operator_approval: true
+  rollback: Restore from .wizard/backups/pre-v0.24.0/ and set foundation_bundle_version back
+    to v0.15.0.
+  stop_condition: not_applicable
+  supported: true
+- breaking_changes_summary: ''
+  class: minor_additive
+  from: v0.14.0
+  migration_steps: '1. Run the update check (it reports what''s new + the recommendation).
+    2. On the operator''s yes, the assistant applies it ("${{WIZARD_HOME:-$HOME/agent-wizard}}/scripts/wizard"
+    self-upgrade --to v0.24.0 --apply). 3. A backup is taken first; the operator''s own data,
+    rules, credentials, and logs are never touched. NOTE: this release raises the minimum
+    toolkit version. If the installed toolkit is older, the update refuses and says so, and
+    nothing is written -- update the toolkit first, then re-run.'
+  notes: 'Minor-additive release to v0.24.0. This release fixes one situation you may have
+    been waiting on, and one you could not have seen. FIRST: whether your approval covers
+    an operation used to be decided by comparing the capability''s own name against the name
+    of the outside system it writes to. When those two differ -- which is normal -- they never
+    matched, so a capability could be switched on correctly and still have EVERY live write
+    refused, with nothing you could do to it. That decision is now made from the capability''s
+    own declared identity. If you have a capability stuck in that state, this release is what
+    unsticks it. An approval granted to one capability can also no longer be picked up by
+    another, and a capability must now name the outside system it works on -- an operation
+    naming a different one is refused, and so is silence. SECOND: the running count of how
+    much of an approved run''s allowance has already been set aside used to be filed under
+    a name the operation itself carried, so an operation naming something new got a fresh
+    count starting at zero -- a limit enforced against a number the thing being limited could
+    choose. There is now one count per approved run, identified from that run''s own verified
+    details. A stored count that is unreadable, damaged, in a format this version does not
+    recognise, or belonging to a different run now stops the run instead of reading as "nothing
+    used yet"; a record that is simply absent is still the honest zero. READ THAT WITH ITS
+    LIMIT, because the limit is real: this is the behaviour of the reader that arrives WITH
+    this version. A project still running an earlier released version keeps that version''s
+    more permissive reader, and there is no delivery channel capable of retroactively protecting
+    code that was released and not updated. YOUR EXISTING RECORDS ARE NOT REWRITTEN: counts
+    already on disk in the earlier format are left byte-for-byte untouched and are still read
+    for history. ALSO IN THIS RELEASE: an update now refuses to replace your project''s safety
+    library underneath a run that is still open, and it checks this BEFORE the first file
+    is written, on both update paths -- nothing passes on a guess, and a run that can no longer
+    spend is not treated as open. Health reporting attributes a run''s history from the record''s
+    own declared details rather than by splitting a name out of a filing key. Two things the
+    system used to say that were not true are corrected: the number shown for a run counts
+    what was SET ASIDE for it, not what reached the outside world; and the records under security/
+    are NOT regenerated as the system operates -- they are your system''s own memory of what
+    you approved and how much has been used, nothing rebuilds them, and putting an older copy
+    of one back hands back allowance already used. THIS RELEASE RAISES THE MINIMUM TOOLKIT
+    VERSION, the first release ever to do so: the stricter reader travels in the bundle and
+    the check that protects an open run travels with the toolkit, so an out-of-date toolkit
+    is told to update rather than being given half of the change. STILL OPEN, disclosed rather
+    than implied closed: a run that cannot be finished has no single command that closes it
+    out.'
+  preflight: Verify the operator project carries a .wizard/manifest.json whose foundation_bundle_version
+    is v0.14.0 (or any version in the supported range), and that the installed toolkit reports
+    an engine version of at least v1.1.0. A backup is taken automatically.
+  requires_operator_approval: true
+  rollback: Restore from .wizard/backups/pre-v0.24.0/ and set foundation_bundle_version back
+    to v0.14.0.
+  stop_condition: not_applicable
+  supported: true
+- breaking_changes_summary: ''
+  class: minor_additive
+  from: v0.13.1
+  migration_steps: '1. Run the update check (it reports what''s new + the recommendation).
+    2. On the operator''s yes, the assistant applies it ("${{WIZARD_HOME:-$HOME/agent-wizard}}/scripts/wizard"
+    self-upgrade --to v0.24.0 --apply). 3. A backup is taken first; the operator''s own data,
+    rules, credentials, and logs are never touched. NOTE: this release raises the minimum
+    toolkit version. If the installed toolkit is older, the update refuses and says so, and
+    nothing is written -- update the toolkit first, then re-run.'
+  notes: 'Minor-additive release to v0.24.0. This release fixes one situation you may have
+    been waiting on, and one you could not have seen. FIRST: whether your approval covers
+    an operation used to be decided by comparing the capability''s own name against the name
+    of the outside system it writes to. When those two differ -- which is normal -- they never
+    matched, so a capability could be switched on correctly and still have EVERY live write
+    refused, with nothing you could do to it. That decision is now made from the capability''s
+    own declared identity. If you have a capability stuck in that state, this release is what
+    unsticks it. An approval granted to one capability can also no longer be picked up by
+    another, and a capability must now name the outside system it works on -- an operation
+    naming a different one is refused, and so is silence. SECOND: the running count of how
+    much of an approved run''s allowance has already been set aside used to be filed under
+    a name the operation itself carried, so an operation naming something new got a fresh
+    count starting at zero -- a limit enforced against a number the thing being limited could
+    choose. There is now one count per approved run, identified from that run''s own verified
+    details. A stored count that is unreadable, damaged, in a format this version does not
+    recognise, or belonging to a different run now stops the run instead of reading as "nothing
+    used yet"; a record that is simply absent is still the honest zero. READ THAT WITH ITS
+    LIMIT, because the limit is real: this is the behaviour of the reader that arrives WITH
+    this version. A project still running an earlier released version keeps that version''s
+    more permissive reader, and there is no delivery channel capable of retroactively protecting
+    code that was released and not updated. YOUR EXISTING RECORDS ARE NOT REWRITTEN: counts
+    already on disk in the earlier format are left byte-for-byte untouched and are still read
+    for history. ALSO IN THIS RELEASE: an update now refuses to replace your project''s safety
+    library underneath a run that is still open, and it checks this BEFORE the first file
+    is written, on both update paths -- nothing passes on a guess, and a run that can no longer
+    spend is not treated as open. Health reporting attributes a run''s history from the record''s
+    own declared details rather than by splitting a name out of a filing key. Two things the
+    system used to say that were not true are corrected: the number shown for a run counts
+    what was SET ASIDE for it, not what reached the outside world; and the records under security/
+    are NOT regenerated as the system operates -- they are your system''s own memory of what
+    you approved and how much has been used, nothing rebuilds them, and putting an older copy
+    of one back hands back allowance already used. THIS RELEASE RAISES THE MINIMUM TOOLKIT
+    VERSION, the first release ever to do so: the stricter reader travels in the bundle and
+    the check that protects an open run travels with the toolkit, so an out-of-date toolkit
+    is told to update rather than being given half of the change. STILL OPEN, disclosed rather
+    than implied closed: a run that cannot be finished has no single command that closes it
+    out.'
+  preflight: Verify the operator project carries a .wizard/manifest.json whose foundation_bundle_version
+    is v0.13.1 (or any version in the supported range), and that the installed toolkit reports
+    an engine version of at least v1.1.0. A backup is taken automatically.
+  requires_operator_approval: true
+  rollback: Restore from .wizard/backups/pre-v0.24.0/ and set foundation_bundle_version back
+    to v0.13.1.
+  stop_condition: not_applicable
+  supported: true
+- breaking_changes_summary: ''
+  class: minor_additive
+  from: v0.13.0
+  migration_steps: '1. Run the update check (it reports what''s new + the recommendation).
+    2. On the operator''s yes, the assistant applies it ("${{WIZARD_HOME:-$HOME/agent-wizard}}/scripts/wizard"
+    self-upgrade --to v0.24.0 --apply). 3. A backup is taken first; the operator''s own data,
+    rules, credentials, and logs are never touched. NOTE: this release raises the minimum
+    toolkit version. If the installed toolkit is older, the update refuses and says so, and
+    nothing is written -- update the toolkit first, then re-run.'
+  notes: 'Minor-additive release to v0.24.0. This release fixes one situation you may have
+    been waiting on, and one you could not have seen. FIRST: whether your approval covers
+    an operation used to be decided by comparing the capability''s own name against the name
+    of the outside system it writes to. When those two differ -- which is normal -- they never
+    matched, so a capability could be switched on correctly and still have EVERY live write
+    refused, with nothing you could do to it. That decision is now made from the capability''s
+    own declared identity. If you have a capability stuck in that state, this release is what
+    unsticks it. An approval granted to one capability can also no longer be picked up by
+    another, and a capability must now name the outside system it works on -- an operation
+    naming a different one is refused, and so is silence. SECOND: the running count of how
+    much of an approved run''s allowance has already been set aside used to be filed under
+    a name the operation itself carried, so an operation naming something new got a fresh
+    count starting at zero -- a limit enforced against a number the thing being limited could
+    choose. There is now one count per approved run, identified from that run''s own verified
+    details. A stored count that is unreadable, damaged, in a format this version does not
+    recognise, or belonging to a different run now stops the run instead of reading as "nothing
+    used yet"; a record that is simply absent is still the honest zero. READ THAT WITH ITS
+    LIMIT, because the limit is real: this is the behaviour of the reader that arrives WITH
+    this version. A project still running an earlier released version keeps that version''s
+    more permissive reader, and there is no delivery channel capable of retroactively protecting
+    code that was released and not updated. YOUR EXISTING RECORDS ARE NOT REWRITTEN: counts
+    already on disk in the earlier format are left byte-for-byte untouched and are still read
+    for history. ALSO IN THIS RELEASE: an update now refuses to replace your project''s safety
+    library underneath a run that is still open, and it checks this BEFORE the first file
+    is written, on both update paths -- nothing passes on a guess, and a run that can no longer
+    spend is not treated as open. Health reporting attributes a run''s history from the record''s
+    own declared details rather than by splitting a name out of a filing key. Two things the
+    system used to say that were not true are corrected: the number shown for a run counts
+    what was SET ASIDE for it, not what reached the outside world; and the records under security/
+    are NOT regenerated as the system operates -- they are your system''s own memory of what
+    you approved and how much has been used, nothing rebuilds them, and putting an older copy
+    of one back hands back allowance already used. THIS RELEASE RAISES THE MINIMUM TOOLKIT
+    VERSION, the first release ever to do so: the stricter reader travels in the bundle and
+    the check that protects an open run travels with the toolkit, so an out-of-date toolkit
+    is told to update rather than being given half of the change. STILL OPEN, disclosed rather
+    than implied closed: a run that cannot be finished has no single command that closes it
+    out.'
+  preflight: Verify the operator project carries a .wizard/manifest.json whose foundation_bundle_version
+    is v0.13.0 (or any version in the supported range), and that the installed toolkit reports
+    an engine version of at least v1.1.0. A backup is taken automatically.
+  requires_operator_approval: true
+  rollback: Restore from .wizard/backups/pre-v0.24.0/ and set foundation_bundle_version back
+    to v0.13.0.
+  stop_condition: not_applicable
+  supported: true
+- breaking_changes_summary: ''
+  class: minor_additive
+  from: v0.12.0
+  migration_steps: '1. Run the update check (it reports what''s new + the recommendation).
+    2. On the operator''s yes, the assistant applies it ("${{WIZARD_HOME:-$HOME/agent-wizard}}/scripts/wizard"
+    self-upgrade --to v0.24.0 --apply). 3. A backup is taken first; the operator''s own data,
+    rules, credentials, and logs are never touched. NOTE: this release raises the minimum
+    toolkit version. If the installed toolkit is older, the update refuses and says so, and
+    nothing is written -- update the toolkit first, then re-run.'
+  notes: 'Minor-additive release to v0.24.0. This release fixes one situation you may have
+    been waiting on, and one you could not have seen. FIRST: whether your approval covers
+    an operation used to be decided by comparing the capability''s own name against the name
+    of the outside system it writes to. When those two differ -- which is normal -- they never
+    matched, so a capability could be switched on correctly and still have EVERY live write
+    refused, with nothing you could do to it. That decision is now made from the capability''s
+    own declared identity. If you have a capability stuck in that state, this release is what
+    unsticks it. An approval granted to one capability can also no longer be picked up by
+    another, and a capability must now name the outside system it works on -- an operation
+    naming a different one is refused, and so is silence. SECOND: the running count of how
+    much of an approved run''s allowance has already been set aside used to be filed under
+    a name the operation itself carried, so an operation naming something new got a fresh
+    count starting at zero -- a limit enforced against a number the thing being limited could
+    choose. There is now one count per approved run, identified from that run''s own verified
+    details. A stored count that is unreadable, damaged, in a format this version does not
+    recognise, or belonging to a different run now stops the run instead of reading as "nothing
+    used yet"; a record that is simply absent is still the honest zero. READ THAT WITH ITS
+    LIMIT, because the limit is real: this is the behaviour of the reader that arrives WITH
+    this version. A project still running an earlier released version keeps that version''s
+    more permissive reader, and there is no delivery channel capable of retroactively protecting
+    code that was released and not updated. YOUR EXISTING RECORDS ARE NOT REWRITTEN: counts
+    already on disk in the earlier format are left byte-for-byte untouched and are still read
+    for history. ALSO IN THIS RELEASE: an update now refuses to replace your project''s safety
+    library underneath a run that is still open, and it checks this BEFORE the first file
+    is written, on both update paths -- nothing passes on a guess, and a run that can no longer
+    spend is not treated as open. Health reporting attributes a run''s history from the record''s
+    own declared details rather than by splitting a name out of a filing key. Two things the
+    system used to say that were not true are corrected: the number shown for a run counts
+    what was SET ASIDE for it, not what reached the outside world; and the records under security/
+    are NOT regenerated as the system operates -- they are your system''s own memory of what
+    you approved and how much has been used, nothing rebuilds them, and putting an older copy
+    of one back hands back allowance already used. THIS RELEASE RAISES THE MINIMUM TOOLKIT
+    VERSION, the first release ever to do so: the stricter reader travels in the bundle and
+    the check that protects an open run travels with the toolkit, so an out-of-date toolkit
+    is told to update rather than being given half of the change. STILL OPEN, disclosed rather
+    than implied closed: a run that cannot be finished has no single command that closes it
+    out.'
+  preflight: Verify the operator project carries a .wizard/manifest.json whose foundation_bundle_version
+    is v0.12.0 (or any version in the supported range), and that the installed toolkit reports
+    an engine version of at least v1.1.0. A backup is taken automatically.
+  requires_operator_approval: true
+  rollback: Restore from .wizard/backups/pre-v0.24.0/ and set foundation_bundle_version back
+    to v0.12.0.
+  stop_condition: not_applicable
+  supported: true
+- breaking_changes_summary: ''
+  class: minor_additive
+  from: v0.11.0
+  migration_steps: '1. Run the update check (it reports what''s new + the recommendation).
+    2. On the operator''s yes, the assistant applies it ("${{WIZARD_HOME:-$HOME/agent-wizard}}/scripts/wizard"
+    self-upgrade --to v0.24.0 --apply). 3. A backup is taken first; the operator''s own data,
+    rules, credentials, and logs are never touched. NOTE: this release raises the minimum
+    toolkit version. If the installed toolkit is older, the update refuses and says so, and
+    nothing is written -- update the toolkit first, then re-run.'
+  notes: 'Minor-additive release to v0.24.0. This release fixes one situation you may have
+    been waiting on, and one you could not have seen. FIRST: whether your approval covers
+    an operation used to be decided by comparing the capability''s own name against the name
+    of the outside system it writes to. When those two differ -- which is normal -- they never
+    matched, so a capability could be switched on correctly and still have EVERY live write
+    refused, with nothing you could do to it. That decision is now made from the capability''s
+    own declared identity. If you have a capability stuck in that state, this release is what
+    unsticks it. An approval granted to one capability can also no longer be picked up by
+    another, and a capability must now name the outside system it works on -- an operation
+    naming a different one is refused, and so is silence. SECOND: the running count of how
+    much of an approved run''s allowance has already been set aside used to be filed under
+    a name the operation itself carried, so an operation naming something new got a fresh
+    count starting at zero -- a limit enforced against a number the thing being limited could
+    choose. There is now one count per approved run, identified from that run''s own verified
+    details. A stored count that is unreadable, damaged, in a format this version does not
+    recognise, or belonging to a different run now stops the run instead of reading as "nothing
+    used yet"; a record that is simply absent is still the honest zero. READ THAT WITH ITS
+    LIMIT, because the limit is real: this is the behaviour of the reader that arrives WITH
+    this version. A project still running an earlier released version keeps that version''s
+    more permissive reader, and there is no delivery channel capable of retroactively protecting
+    code that was released and not updated. YOUR EXISTING RECORDS ARE NOT REWRITTEN: counts
+    already on disk in the earlier format are left byte-for-byte untouched and are still read
+    for history. ALSO IN THIS RELEASE: an update now refuses to replace your project''s safety
+    library underneath a run that is still open, and it checks this BEFORE the first file
+    is written, on both update paths -- nothing passes on a guess, and a run that can no longer
+    spend is not treated as open. Health reporting attributes a run''s history from the record''s
+    own declared details rather than by splitting a name out of a filing key. Two things the
+    system used to say that were not true are corrected: the number shown for a run counts
+    what was SET ASIDE for it, not what reached the outside world; and the records under security/
+    are NOT regenerated as the system operates -- they are your system''s own memory of what
+    you approved and how much has been used, nothing rebuilds them, and putting an older copy
+    of one back hands back allowance already used. THIS RELEASE RAISES THE MINIMUM TOOLKIT
+    VERSION, the first release ever to do so: the stricter reader travels in the bundle and
+    the check that protects an open run travels with the toolkit, so an out-of-date toolkit
+    is told to update rather than being given half of the change. STILL OPEN, disclosed rather
+    than implied closed: a run that cannot be finished has no single command that closes it
+    out.'
+  preflight: Verify the operator project carries a .wizard/manifest.json whose foundation_bundle_version
+    is v0.11.0 (or any version in the supported range), and that the installed toolkit reports
+    an engine version of at least v1.1.0. A backup is taken automatically.
+  requires_operator_approval: true
+  rollback: Restore from .wizard/backups/pre-v0.24.0/ and set foundation_bundle_version back
+    to v0.11.0.
+  stop_condition: not_applicable
+  supported: true
+- breaking_changes_summary: ''
+  class: minor_additive
+  from: v0.10.2
+  migration_steps: '1. Run the update check (it reports what''s new + the recommendation).
+    2. On the operator''s yes, the assistant applies it ("${{WIZARD_HOME:-$HOME/agent-wizard}}/scripts/wizard"
+    self-upgrade --to v0.24.0 --apply). 3. A backup is taken first; the operator''s own data,
+    rules, credentials, and logs are never touched. NOTE: this release raises the minimum
+    toolkit version. If the installed toolkit is older, the update refuses and says so, and
+    nothing is written -- update the toolkit first, then re-run.'
+  notes: 'Minor-additive release to v0.24.0. This release fixes one situation you may have
+    been waiting on, and one you could not have seen. FIRST: whether your approval covers
+    an operation used to be decided by comparing the capability''s own name against the name
+    of the outside system it writes to. When those two differ -- which is normal -- they never
+    matched, so a capability could be switched on correctly and still have EVERY live write
+    refused, with nothing you could do to it. That decision is now made from the capability''s
+    own declared identity. If you have a capability stuck in that state, this release is what
+    unsticks it. An approval granted to one capability can also no longer be picked up by
+    another, and a capability must now name the outside system it works on -- an operation
+    naming a different one is refused, and so is silence. SECOND: the running count of how
+    much of an approved run''s allowance has already been set aside used to be filed under
+    a name the operation itself carried, so an operation naming something new got a fresh
+    count starting at zero -- a limit enforced against a number the thing being limited could
+    choose. There is now one count per approved run, identified from that run''s own verified
+    details. A stored count that is unreadable, damaged, in a format this version does not
+    recognise, or belonging to a different run now stops the run instead of reading as "nothing
+    used yet"; a record that is simply absent is still the honest zero. READ THAT WITH ITS
+    LIMIT, because the limit is real: this is the behaviour of the reader that arrives WITH
+    this version. A project still running an earlier released version keeps that version''s
+    more permissive reader, and there is no delivery channel capable of retroactively protecting
+    code that was released and not updated. YOUR EXISTING RECORDS ARE NOT REWRITTEN: counts
+    already on disk in the earlier format are left byte-for-byte untouched and are still read
+    for history. ALSO IN THIS RELEASE: an update now refuses to replace your project''s safety
+    library underneath a run that is still open, and it checks this BEFORE the first file
+    is written, on both update paths -- nothing passes on a guess, and a run that can no longer
+    spend is not treated as open. Health reporting attributes a run''s history from the record''s
+    own declared details rather than by splitting a name out of a filing key. Two things the
+    system used to say that were not true are corrected: the number shown for a run counts
+    what was SET ASIDE for it, not what reached the outside world; and the records under security/
+    are NOT regenerated as the system operates -- they are your system''s own memory of what
+    you approved and how much has been used, nothing rebuilds them, and putting an older copy
+    of one back hands back allowance already used. THIS RELEASE RAISES THE MINIMUM TOOLKIT
+    VERSION, the first release ever to do so: the stricter reader travels in the bundle and
+    the check that protects an open run travels with the toolkit, so an out-of-date toolkit
+    is told to update rather than being given half of the change. STILL OPEN, disclosed rather
+    than implied closed: a run that cannot be finished has no single command that closes it
+    out.'
+  preflight: Verify the operator project carries a .wizard/manifest.json whose foundation_bundle_version
+    is v0.10.2 (or any version in the supported range), and that the installed toolkit reports
+    an engine version of at least v1.1.0. A backup is taken automatically.
+  requires_operator_approval: true
+  rollback: Restore from .wizard/backups/pre-v0.24.0/ and set foundation_bundle_version back
+    to v0.10.2.
+  stop_condition: not_applicable
+  supported: true
+- breaking_changes_summary: ''
+  class: minor_additive
+  from: v0.10.1
+  migration_steps: '1. Run the update check (it reports what''s new + the recommendation).
+    2. On the operator''s yes, the assistant applies it ("${{WIZARD_HOME:-$HOME/agent-wizard}}/scripts/wizard"
+    self-upgrade --to v0.24.0 --apply). 3. A backup is taken first; the operator''s own data,
+    rules, credentials, and logs are never touched. NOTE: this release raises the minimum
+    toolkit version. If the installed toolkit is older, the update refuses and says so, and
+    nothing is written -- update the toolkit first, then re-run.'
+  notes: 'Minor-additive release to v0.24.0. This release fixes one situation you may have
+    been waiting on, and one you could not have seen. FIRST: whether your approval covers
+    an operation used to be decided by comparing the capability''s own name against the name
+    of the outside system it writes to. When those two differ -- which is normal -- they never
+    matched, so a capability could be switched on correctly and still have EVERY live write
+    refused, with nothing you could do to it. That decision is now made from the capability''s
+    own declared identity. If you have a capability stuck in that state, this release is what
+    unsticks it. An approval granted to one capability can also no longer be picked up by
+    another, and a capability must now name the outside system it works on -- an operation
+    naming a different one is refused, and so is silence. SECOND: the running count of how
+    much of an approved run''s allowance has already been set aside used to be filed under
+    a name the operation itself carried, so an operation naming something new got a fresh
+    count starting at zero -- a limit enforced against a number the thing being limited could
+    choose. There is now one count per approved run, identified from that run''s own verified
+    details. A stored count that is unreadable, damaged, in a format this version does not
+    recognise, or belonging to a different run now stops the run instead of reading as "nothing
+    used yet"; a record that is simply absent is still the honest zero. READ THAT WITH ITS
+    LIMIT, because the limit is real: this is the behaviour of the reader that arrives WITH
+    this version. A project still running an earlier released version keeps that version''s
+    more permissive reader, and there is no delivery channel capable of retroactively protecting
+    code that was released and not updated. YOUR EXISTING RECORDS ARE NOT REWRITTEN: counts
+    already on disk in the earlier format are left byte-for-byte untouched and are still read
+    for history. ALSO IN THIS RELEASE: an update now refuses to replace your project''s safety
+    library underneath a run that is still open, and it checks this BEFORE the first file
+    is written, on both update paths -- nothing passes on a guess, and a run that can no longer
+    spend is not treated as open. Health reporting attributes a run''s history from the record''s
+    own declared details rather than by splitting a name out of a filing key. Two things the
+    system used to say that were not true are corrected: the number shown for a run counts
+    what was SET ASIDE for it, not what reached the outside world; and the records under security/
+    are NOT regenerated as the system operates -- they are your system''s own memory of what
+    you approved and how much has been used, nothing rebuilds them, and putting an older copy
+    of one back hands back allowance already used. THIS RELEASE RAISES THE MINIMUM TOOLKIT
+    VERSION, the first release ever to do so: the stricter reader travels in the bundle and
+    the check that protects an open run travels with the toolkit, so an out-of-date toolkit
+    is told to update rather than being given half of the change. STILL OPEN, disclosed rather
+    than implied closed: a run that cannot be finished has no single command that closes it
+    out.'
+  preflight: Verify the operator project carries a .wizard/manifest.json whose foundation_bundle_version
+    is v0.10.1 (or any version in the supported range), and that the installed toolkit reports
+    an engine version of at least v1.1.0. A backup is taken automatically.
+  requires_operator_approval: true
+  rollback: Restore from .wizard/backups/pre-v0.24.0/ and set foundation_bundle_version back
+    to v0.10.1.
+  stop_condition: not_applicable
+  supported: true
+- breaking_changes_summary: ''
+  class: minor_additive
+  from: v0.10.0
+  migration_steps: '1. Run the update check (it reports what''s new + the recommendation).
+    2. On the operator''s yes, the assistant applies it ("${{WIZARD_HOME:-$HOME/agent-wizard}}/scripts/wizard"
+    self-upgrade --to v0.24.0 --apply). 3. A backup is taken first; the operator''s own data,
+    rules, credentials, and logs are never touched. NOTE: this release raises the minimum
+    toolkit version. If the installed toolkit is older, the update refuses and says so, and
+    nothing is written -- update the toolkit first, then re-run.'
+  notes: 'Minor-additive release to v0.24.0. This release fixes one situation you may have
+    been waiting on, and one you could not have seen. FIRST: whether your approval covers
+    an operation used to be decided by comparing the capability''s own name against the name
+    of the outside system it writes to. When those two differ -- which is normal -- they never
+    matched, so a capability could be switched on correctly and still have EVERY live write
+    refused, with nothing you could do to it. That decision is now made from the capability''s
+    own declared identity. If you have a capability stuck in that state, this release is what
+    unsticks it. An approval granted to one capability can also no longer be picked up by
+    another, and a capability must now name the outside system it works on -- an operation
+    naming a different one is refused, and so is silence. SECOND: the running count of how
+    much of an approved run''s allowance has already been set aside used to be filed under
+    a name the operation itself carried, so an operation naming something new got a fresh
+    count starting at zero -- a limit enforced against a number the thing being limited could
+    choose. There is now one count per approved run, identified from that run''s own verified
+    details. A stored count that is unreadable, damaged, in a format this version does not
+    recognise, or belonging to a different run now stops the run instead of reading as "nothing
+    used yet"; a record that is simply absent is still the honest zero. READ THAT WITH ITS
+    LIMIT, because the limit is real: this is the behaviour of the reader that arrives WITH
+    this version. A project still running an earlier released version keeps that version''s
+    more permissive reader, and there is no delivery channel capable of retroactively protecting
+    code that was released and not updated. YOUR EXISTING RECORDS ARE NOT REWRITTEN: counts
+    already on disk in the earlier format are left byte-for-byte untouched and are still read
+    for history. ALSO IN THIS RELEASE: an update now refuses to replace your project''s safety
+    library underneath a run that is still open, and it checks this BEFORE the first file
+    is written, on both update paths -- nothing passes on a guess, and a run that can no longer
+    spend is not treated as open. Health reporting attributes a run''s history from the record''s
+    own declared details rather than by splitting a name out of a filing key. Two things the
+    system used to say that were not true are corrected: the number shown for a run counts
+    what was SET ASIDE for it, not what reached the outside world; and the records under security/
+    are NOT regenerated as the system operates -- they are your system''s own memory of what
+    you approved and how much has been used, nothing rebuilds them, and putting an older copy
+    of one back hands back allowance already used. THIS RELEASE RAISES THE MINIMUM TOOLKIT
+    VERSION, the first release ever to do so: the stricter reader travels in the bundle and
+    the check that protects an open run travels with the toolkit, so an out-of-date toolkit
+    is told to update rather than being given half of the change. STILL OPEN, disclosed rather
+    than implied closed: a run that cannot be finished has no single command that closes it
+    out.'
+  preflight: Verify the operator project carries a .wizard/manifest.json whose foundation_bundle_version
+    is v0.10.0 (or any version in the supported range), and that the installed toolkit reports
+    an engine version of at least v1.1.0. A backup is taken automatically.
+  requires_operator_approval: true
+  rollback: Restore from .wizard/backups/pre-v0.24.0/ and set foundation_bundle_version back
+    to v0.10.0.
+  stop_condition: not_applicable
+  supported: true
+- breaking_changes_summary: ''
+  class: minor_additive
+  from: v0.9.0
+  migration_steps: '1. Run the update check (it reports what''s new + the recommendation).
+    2. On the operator''s yes, the assistant applies it ("${{WIZARD_HOME:-$HOME/agent-wizard}}/scripts/wizard"
+    self-upgrade --to v0.24.0 --apply). 3. A backup is taken first; the operator''s own data,
+    rules, credentials, and logs are never touched. NOTE: this release raises the minimum
+    toolkit version. If the installed toolkit is older, the update refuses and says so, and
+    nothing is written -- update the toolkit first, then re-run.'
+  notes: 'Minor-additive release to v0.24.0. This release fixes one situation you may have
+    been waiting on, and one you could not have seen. FIRST: whether your approval covers
+    an operation used to be decided by comparing the capability''s own name against the name
+    of the outside system it writes to. When those two differ -- which is normal -- they never
+    matched, so a capability could be switched on correctly and still have EVERY live write
+    refused, with nothing you could do to it. That decision is now made from the capability''s
+    own declared identity. If you have a capability stuck in that state, this release is what
+    unsticks it. An approval granted to one capability can also no longer be picked up by
+    another, and a capability must now name the outside system it works on -- an operation
+    naming a different one is refused, and so is silence. SECOND: the running count of how
+    much of an approved run''s allowance has already been set aside used to be filed under
+    a name the operation itself carried, so an operation naming something new got a fresh
+    count starting at zero -- a limit enforced against a number the thing being limited could
+    choose. There is now one count per approved run, identified from that run''s own verified
+    details. A stored count that is unreadable, damaged, in a format this version does not
+    recognise, or belonging to a different run now stops the run instead of reading as "nothing
+    used yet"; a record that is simply absent is still the honest zero. READ THAT WITH ITS
+    LIMIT, because the limit is real: this is the behaviour of the reader that arrives WITH
+    this version. A project still running an earlier released version keeps that version''s
+    more permissive reader, and there is no delivery channel capable of retroactively protecting
+    code that was released and not updated. YOUR EXISTING RECORDS ARE NOT REWRITTEN: counts
+    already on disk in the earlier format are left byte-for-byte untouched and are still read
+    for history. ALSO IN THIS RELEASE: an update now refuses to replace your project''s safety
+    library underneath a run that is still open, and it checks this BEFORE the first file
+    is written, on both update paths -- nothing passes on a guess, and a run that can no longer
+    spend is not treated as open. Health reporting attributes a run''s history from the record''s
+    own declared details rather than by splitting a name out of a filing key. Two things the
+    system used to say that were not true are corrected: the number shown for a run counts
+    what was SET ASIDE for it, not what reached the outside world; and the records under security/
+    are NOT regenerated as the system operates -- they are your system''s own memory of what
+    you approved and how much has been used, nothing rebuilds them, and putting an older copy
+    of one back hands back allowance already used. THIS RELEASE RAISES THE MINIMUM TOOLKIT
+    VERSION, the first release ever to do so: the stricter reader travels in the bundle and
+    the check that protects an open run travels with the toolkit, so an out-of-date toolkit
+    is told to update rather than being given half of the change. STILL OPEN, disclosed rather
+    than implied closed: a run that cannot be finished has no single command that closes it
+    out.'
+  preflight: Verify the operator project carries a .wizard/manifest.json whose foundation_bundle_version
+    is v0.9.0 (or any version in the supported range), and that the installed toolkit reports
+    an engine version of at least v1.1.0. A backup is taken automatically.
+  requires_operator_approval: true
+  rollback: Restore from .wizard/backups/pre-v0.24.0/ and set foundation_bundle_version back
+    to v0.9.0.
+  stop_condition: not_applicable
+  supported: true
+- breaking_changes_summary: ''
+  class: minor_additive
+  from: v0.8.0
+  migration_steps: '1. Run the update check (it reports what''s new + the recommendation).
+    2. On the operator''s yes, the assistant applies it ("${{WIZARD_HOME:-$HOME/agent-wizard}}/scripts/wizard"
+    self-upgrade --to v0.24.0 --apply). 3. A backup is taken first; the operator''s own data,
+    rules, credentials, and logs are never touched. NOTE: this release raises the minimum
+    toolkit version. If the installed toolkit is older, the update refuses and says so, and
+    nothing is written -- update the toolkit first, then re-run.'
+  notes: 'Minor-additive release to v0.24.0. This release fixes one situation you may have
+    been waiting on, and one you could not have seen. FIRST: whether your approval covers
+    an operation used to be decided by comparing the capability''s own name against the name
+    of the outside system it writes to. When those two differ -- which is normal -- they never
+    matched, so a capability could be switched on correctly and still have EVERY live write
+    refused, with nothing you could do to it. That decision is now made from the capability''s
+    own declared identity. If you have a capability stuck in that state, this release is what
+    unsticks it. An approval granted to one capability can also no longer be picked up by
+    another, and a capability must now name the outside system it works on -- an operation
+    naming a different one is refused, and so is silence. SECOND: the running count of how
+    much of an approved run''s allowance has already been set aside used to be filed under
+    a name the operation itself carried, so an operation naming something new got a fresh
+    count starting at zero -- a limit enforced against a number the thing being limited could
+    choose. There is now one count per approved run, identified from that run''s own verified
+    details. A stored count that is unreadable, damaged, in a format this version does not
+    recognise, or belonging to a different run now stops the run instead of reading as "nothing
+    used yet"; a record that is simply absent is still the honest zero. READ THAT WITH ITS
+    LIMIT, because the limit is real: this is the behaviour of the reader that arrives WITH
+    this version. A project still running an earlier released version keeps that version''s
+    more permissive reader, and there is no delivery channel capable of retroactively protecting
+    code that was released and not updated. YOUR EXISTING RECORDS ARE NOT REWRITTEN: counts
+    already on disk in the earlier format are left byte-for-byte untouched and are still read
+    for history. ALSO IN THIS RELEASE: an update now refuses to replace your project''s safety
+    library underneath a run that is still open, and it checks this BEFORE the first file
+    is written, on both update paths -- nothing passes on a guess, and a run that can no longer
+    spend is not treated as open. Health reporting attributes a run''s history from the record''s
+    own declared details rather than by splitting a name out of a filing key. Two things the
+    system used to say that were not true are corrected: the number shown for a run counts
+    what was SET ASIDE for it, not what reached the outside world; and the records under security/
+    are NOT regenerated as the system operates -- they are your system''s own memory of what
+    you approved and how much has been used, nothing rebuilds them, and putting an older copy
+    of one back hands back allowance already used. THIS RELEASE RAISES THE MINIMUM TOOLKIT
+    VERSION, the first release ever to do so: the stricter reader travels in the bundle and
+    the check that protects an open run travels with the toolkit, so an out-of-date toolkit
+    is told to update rather than being given half of the change. STILL OPEN, disclosed rather
+    than implied closed: a run that cannot be finished has no single command that closes it
+    out.'
+  preflight: Verify the operator project carries a .wizard/manifest.json whose foundation_bundle_version
+    is v0.8.0 (or any version in the supported range), and that the installed toolkit reports
+    an engine version of at least v1.1.0. A backup is taken automatically.
+  requires_operator_approval: true
+  rollback: Restore from .wizard/backups/pre-v0.24.0/ and set foundation_bundle_version back
+    to v0.8.0.
+  stop_condition: not_applicable
+  supported: true
+- breaking_changes_summary: ''
+  class: minor_additive
+  from: v0.7.0
+  migration_steps: '1. Run the update check (it reports what''s new + the recommendation).
+    2. On the operator''s yes, the assistant applies it ("${{WIZARD_HOME:-$HOME/agent-wizard}}/scripts/wizard"
+    self-upgrade --to v0.24.0 --apply). 3. A backup is taken first; the operator''s own data,
+    rules, credentials, and logs are never touched. NOTE: this release raises the minimum
+    toolkit version. If the installed toolkit is older, the update refuses and says so, and
+    nothing is written -- update the toolkit first, then re-run.'
+  notes: 'Minor-additive release to v0.24.0. This release fixes one situation you may have
+    been waiting on, and one you could not have seen. FIRST: whether your approval covers
+    an operation used to be decided by comparing the capability''s own name against the name
+    of the outside system it writes to. When those two differ -- which is normal -- they never
+    matched, so a capability could be switched on correctly and still have EVERY live write
+    refused, with nothing you could do to it. That decision is now made from the capability''s
+    own declared identity. If you have a capability stuck in that state, this release is what
+    unsticks it. An approval granted to one capability can also no longer be picked up by
+    another, and a capability must now name the outside system it works on -- an operation
+    naming a different one is refused, and so is silence. SECOND: the running count of how
+    much of an approved run''s allowance has already been set aside used to be filed under
+    a name the operation itself carried, so an operation naming something new got a fresh
+    count starting at zero -- a limit enforced against a number the thing being limited could
+    choose. There is now one count per approved run, identified from that run''s own verified
+    details. A stored count that is unreadable, damaged, in a format this version does not
+    recognise, or belonging to a different run now stops the run instead of reading as "nothing
+    used yet"; a record that is simply absent is still the honest zero. READ THAT WITH ITS
+    LIMIT, because the limit is real: this is the behaviour of the reader that arrives WITH
+    this version. A project still running an earlier released version keeps that version''s
+    more permissive reader, and there is no delivery channel capable of retroactively protecting
+    code that was released and not updated. YOUR EXISTING RECORDS ARE NOT REWRITTEN: counts
+    already on disk in the earlier format are left byte-for-byte untouched and are still read
+    for history. ALSO IN THIS RELEASE: an update now refuses to replace your project''s safety
+    library underneath a run that is still open, and it checks this BEFORE the first file
+    is written, on both update paths -- nothing passes on a guess, and a run that can no longer
+    spend is not treated as open. Health reporting attributes a run''s history from the record''s
+    own declared details rather than by splitting a name out of a filing key. Two things the
+    system used to say that were not true are corrected: the number shown for a run counts
+    what was SET ASIDE for it, not what reached the outside world; and the records under security/
+    are NOT regenerated as the system operates -- they are your system''s own memory of what
+    you approved and how much has been used, nothing rebuilds them, and putting an older copy
+    of one back hands back allowance already used. THIS RELEASE RAISES THE MINIMUM TOOLKIT
+    VERSION, the first release ever to do so: the stricter reader travels in the bundle and
+    the check that protects an open run travels with the toolkit, so an out-of-date toolkit
+    is told to update rather than being given half of the change. STILL OPEN, disclosed rather
+    than implied closed: a run that cannot be finished has no single command that closes it
+    out.'
+  preflight: Verify the operator project carries a .wizard/manifest.json whose foundation_bundle_version
+    is v0.7.0 (or any version in the supported range), and that the installed toolkit reports
+    an engine version of at least v1.1.0. A backup is taken automatically.
+  requires_operator_approval: true
+  rollback: Restore from .wizard/backups/pre-v0.24.0/ and set foundation_bundle_version back
+    to v0.7.0.
+  stop_condition: not_applicable
+  supported: true
+- breaking_changes_summary: ''
+  class: minor_additive
+  from: v0.6.9
+  migration_steps: '1. Run the update check (it reports what''s new + the recommendation).
+    2. On the operator''s yes, the assistant applies it ("${{WIZARD_HOME:-$HOME/agent-wizard}}/scripts/wizard"
+    self-upgrade --to v0.24.0 --apply). 3. A backup is taken first; the operator''s own data,
+    rules, credentials, and logs are never touched. NOTE: this release raises the minimum
+    toolkit version. If the installed toolkit is older, the update refuses and says so, and
+    nothing is written -- update the toolkit first, then re-run.'
+  notes: 'Minor-additive release to v0.24.0. This release fixes one situation you may have
+    been waiting on, and one you could not have seen. FIRST: whether your approval covers
+    an operation used to be decided by comparing the capability''s own name against the name
+    of the outside system it writes to. When those two differ -- which is normal -- they never
+    matched, so a capability could be switched on correctly and still have EVERY live write
+    refused, with nothing you could do to it. That decision is now made from the capability''s
+    own declared identity. If you have a capability stuck in that state, this release is what
+    unsticks it. An approval granted to one capability can also no longer be picked up by
+    another, and a capability must now name the outside system it works on -- an operation
+    naming a different one is refused, and so is silence. SECOND: the running count of how
+    much of an approved run''s allowance has already been set aside used to be filed under
+    a name the operation itself carried, so an operation naming something new got a fresh
+    count starting at zero -- a limit enforced against a number the thing being limited could
+    choose. There is now one count per approved run, identified from that run''s own verified
+    details. A stored count that is unreadable, damaged, in a format this version does not
+    recognise, or belonging to a different run now stops the run instead of reading as "nothing
+    used yet"; a record that is simply absent is still the honest zero. READ THAT WITH ITS
+    LIMIT, because the limit is real: this is the behaviour of the reader that arrives WITH
+    this version. A project still running an earlier released version keeps that version''s
+    more permissive reader, and there is no delivery channel capable of retroactively protecting
+    code that was released and not updated. YOUR EXISTING RECORDS ARE NOT REWRITTEN: counts
+    already on disk in the earlier format are left byte-for-byte untouched and are still read
+    for history. ALSO IN THIS RELEASE: an update now refuses to replace your project''s safety
+    library underneath a run that is still open, and it checks this BEFORE the first file
+    is written, on both update paths -- nothing passes on a guess, and a run that can no longer
+    spend is not treated as open. Health reporting attributes a run''s history from the record''s
+    own declared details rather than by splitting a name out of a filing key. Two things the
+    system used to say that were not true are corrected: the number shown for a run counts
+    what was SET ASIDE for it, not what reached the outside world; and the records under security/
+    are NOT regenerated as the system operates -- they are your system''s own memory of what
+    you approved and how much has been used, nothing rebuilds them, and putting an older copy
+    of one back hands back allowance already used. THIS RELEASE RAISES THE MINIMUM TOOLKIT
+    VERSION, the first release ever to do so: the stricter reader travels in the bundle and
+    the check that protects an open run travels with the toolkit, so an out-of-date toolkit
+    is told to update rather than being given half of the change. STILL OPEN, disclosed rather
+    than implied closed: a run that cannot be finished has no single command that closes it
+    out.'
+  preflight: Verify the operator project carries a .wizard/manifest.json whose foundation_bundle_version
+    is v0.6.9 (or any version in the supported range), and that the installed toolkit reports
+    an engine version of at least v1.1.0. A backup is taken automatically.
+  requires_operator_approval: true
+  rollback: Restore from .wizard/backups/pre-v0.24.0/ and set foundation_bundle_version back
+    to v0.6.9.
+  stop_condition: not_applicable
+  supported: true
+release_classification: minor_additive_prerelease
+release_date: '2026-08-09'
+schema_version: v1
+target_version: v0.24.0
