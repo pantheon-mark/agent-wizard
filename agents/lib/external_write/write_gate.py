@@ -29,16 +29,35 @@ Design points settled from the code:
     canonical_repr / digest is hash-bound (broker receipts key off it) and a target is an
     execution-context signal, not part of the operation's approved identity.
 
-  * Blast-radius counter — an injected in-memory InvocationLedger keyed on `surface::op_kind`
-    (`_ledger_key`). That key is NOT the capability's identity: a capability is identified by
-    the trusted caller's `capability_id`, joined to a descriptor entry's own `id`
-    (`_matching_entries`), while a surface names only the external place a write lands and
-    several capabilities can legitimately write to one place. To keep an operation from
-    splitting that count, every op reaching the live-enforcement funnel must carry the surface
-    the RUNNING capability itself declares; one naming a different surface is refused there
-    rather than counted. The "window" is the ledger instance's lifetime, owned by the caller
-    (per-session / per-batch). For a live irreversible op an ABSENT ledger fails safe to
-    refuse (the cap cannot be enforced without a counter). Recording happens at gate-permit
+  * Blast-radius counter — an injected ledger the gate consumes through ONE atomic
+    `reserve(units, ceilings)`, which performs the ceiling checks and the increment inside a
+    single critical section. The counter is NOT keyed on anything the operation carries. The
+    in-memory `InvocationLedger` holds one monotone unit count for its own instance lifetime,
+    owned by the caller (per-session / per-batch). The disk-authoritative
+    `PersistentInvocationLedger` is keyed by a `ledger_window_id` DERIVED
+    (`derive_ledger_window_id`) from the six verified run-identity inputs named in
+    `LEDGER_SCOPE_FIELDS`, and is constructed from a `LedgerScope`, never from a bare window
+    id. An earlier form keyed the count on `surface::op_kind`, so the operation itself chose
+    which count its own limit was enforced against; that key is DELETED rather than
+    re-spelled, because the window id already names the window and a second name for it is a
+    second thing to keep in agreement. Each implementation DECLARES its lifetime in
+    `WINDOW_DURABILITY`, which is what the gate reads — never a type.
+
+    The surface is still required at the funnel, on its own separate merits and no longer as
+    a key defence: every op reaching the live-enforcement funnel must carry the surface the
+    RUNNING capability itself declares (`bound_surface`, obtained from the capability module
+    the trusted identity selected, NEVER from the operation), because the descriptor entry
+    and the per-operation limit it carries were granted to that capability for the outside
+    system it declares. An absent `bound_surface` refuses and a mismatch refuses; there is no
+    fallback arm.
+
+    For a live irreversible op an ABSENT ledger fails safe to refuse (the cap cannot be
+    enforced without a counter), and an op whose effective target is live additionally
+    refuses a ledger that does not declare disk-authoritative durability, since a count that
+    dies with the process is the same as no limit. A stored record that is unreadable,
+    malformed, of an unknown schema, or belonging to a different window REFUSES rather than
+    reading as zero consumed — an ABSENT file is still the sound zero (nothing spent yet),
+    and that distinction is the decoder's, not the caller's. Recording happens at gate-permit
     time; over-counting on a later refusal is the SAFE direction for a blast-radius cap.
 
 Vocabulary constants below are duplicated from wizard/scripts/lib/dependency_projection.py
