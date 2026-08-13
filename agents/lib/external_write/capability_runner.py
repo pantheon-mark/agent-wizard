@@ -500,8 +500,9 @@ def declared_capability_entrypoint(project_root: Any, capability_id: str) -> Any
     IT CHECKS THE CALL SHAPE, NOT ONLY THE NAME, and it checks it BEFORE the
     capability is called. The declaration says exactly what the kernel hands
     this step; a step that cannot accept that is refused here, in plain
-    language, naming how many things the kernel passes and how many this one
-    needs. Without that check the kernel calls the step anyway and Python raises
+    language, naming how many things the kernel passes and -- where a count is
+    the whole story rather than half of it -- how many this one needs. Without
+    that check the kernel calls the step anyway and Python raises
     a bare ``TypeError`` -- a traceback, at a non-technical operator, which is
     precisely what every refusal in this module exists to prevent.
 
@@ -515,12 +516,33 @@ def declared_capability_entrypoint(project_root: Any, capability_id: str) -> Any
     breaks working capabilities to enforce a cosmetic property. What is refused
     is a step the kernel genuinely cannot call.
 
+    THE NAME JOIN, AND EXACTLY WHAT IT IS WORTH. Binding proves the call can be
+    MADE. It cannot see an order that has been SWAPPED: a step written
+    ``propose_operations(batch_id, facade)`` accepts the declared call perfectly
+    and then reads the run label as though it were the read-only view -- a silent
+    misbinding whose first symptom is a raw error thrown from somewhere inside
+    capability code, which is the class of failure this whole declaration exists
+    to convert into a plain refusal. So the first inputs the step can be given BY
+    POSITION must also be NAMED as the declaration names them, in that order.
+
+    What that is NOT, said plainly rather than left to be assumed: it is not a
+    check of types, and not a check of meaning. A step is free to name its first
+    input ``facade`` and treat it as something else entirely; nothing readable
+    from the outside can see that, and this makes no claim to. It establishes
+    only that the two sides agree about ORDER, joined on the one thing both of
+    them spell -- and a declaration that stored a call shape while enforcing
+    nothing about it would be a surface asserting more than it proves.
+
+    A step that takes its inputs through ``*args`` has no names to disagree with,
+    and is accepted: there is no order to get wrong where nothing is named.
+
     Raises ``CapabilityRunnerError`` when there is no such capability module in
     this project or it will not load, and ``CapabilityDeclarationError`` -- a
-    subclass -- when the module loaded and its proposal step is missing or
-    cannot take what the kernel passes. That distinction is the same one
-    ``declared_capability_op_kind`` draws, for the same reason; see
-    ``CapabilityDeclarationError``'s own docstring."""
+    subclass -- when the module loaded and its proposal step is missing, cannot
+    take what the kernel passes, or names its first inputs differently from the
+    declaration. That distinction is the same one ``declared_capability_op_kind``
+    draws, for the same reason; see ``CapabilityDeclarationError``'s own
+    docstring."""
     symbol = CAPABILITY_MODULE_ABI["entrypoint_symbol"]
     params = CAPABILITY_MODULE_ABI["entrypoint_positional_params"]
     declared = len(params)
@@ -551,11 +573,29 @@ def declared_capability_entrypoint(project_root: Any, capability_id: str) -> Any
         # looks at what is passed. The capability itself is not called here.
         signature.bind(*(None,) * declared)
     except TypeError as exc:
-        needed = sum(
-            1 for p in signature.parameters.values()
-            if p.default is inspect.Parameter.empty
-            and p.kind not in (inspect.Parameter.VAR_POSITIONAL,
-                               inspect.Parameter.VAR_KEYWORD))
+        # WHY THIS BRANCHES INSTEAD OF ALWAYS QUOTING A COUNT. The gate above is
+        # a question about SHAPE; a count is a different question, and for some
+        # real shapes the two disagree -- so quoting a count unconditionally can
+        # print a number that contradicts the sentence around it. Measured:
+        # `(*, facade, batch_id)` requires two things and still cannot be handed
+        # them positionally, so "we pass 2, yours needs 2" would be printed at an
+        # operator, about a step that genuinely cannot take them. A count is only
+        # quoted where the count IS the whole story -- every parameter suppliable
+        # by position, nothing keyword-only and no catch-alls -- and in that case
+        # the number can never equal the declared one, because a step whose
+        # parameters are all plain positional and whose required count is
+        # `declared` would have bound.
+        plain_positional = all(
+            p.kind in (inspect.Parameter.POSITIONAL_ONLY,
+                       inspect.Parameter.POSITIONAL_OR_KEYWORD)
+            for p in signature.parameters.values())
+        if plain_positional:
+            needed = sum(1 for p in signature.parameters.values()
+                         if p.default is inspect.Parameter.empty)
+            mismatch = f"which needs {needed}"
+        else:
+            mismatch = (f"which does not take them as {declared} plain inputs "
+                        "in that order")
         # Both shapes are rendered from what each side actually says -- the
         # expected one from the declaration, the found one from the module --
         # so this sentence cannot drift from either.
@@ -564,10 +604,28 @@ def declared_capability_entrypoint(project_root: Any, capability_id: str) -> Any
             "change does not accept what this project hands it. This project "
             f"always calls `{symbol}` with exactly {declared} things, in this "
             f"order -- `{symbol}({', '.join(params)})` -- and this capability's "
-            f"is written as `{symbol}{signature}`, which needs {needed}. Fix "
+            f"is written as `{symbol}{signature}`, {mismatch}. Fix "
             "step: this capability needs to be rebuilt so that step takes "
             f"exactly those {declared}. Nothing was changed and nothing was "
             "written.") from exc
+
+    # THE NAME JOIN. Binding proves the call can be MADE; it cannot see an order
+    # that has been swapped. See this function's docstring for exactly what this
+    # does and does not establish.
+    by_position = [p.name for p in signature.parameters.values()
+                   if p.kind in (inspect.Parameter.POSITIONAL_ONLY,
+                                 inspect.Parameter.POSITIONAL_OR_KEYWORD)][:declared]
+    if by_position != list(params[:len(by_position)]):
+        raise CapabilityDeclarationError(
+            f"`{capability_id}` cannot be run: the step that works out what to "
+            "change names what it is handed differently from what this project "
+            "passes it, so there is no way to be sure it would receive them the "
+            f"right way round. This project calls "
+            f"`{symbol}({', '.join(params)})` -- in that order -- and this "
+            f"capability's is written as `{symbol}{signature}`. Fix step: this "
+            f"capability needs to be rebuilt so that the first {declared} inputs "
+            f"of that step are named {' and '.join('`%s`' % n for n in params)}, "
+            "in that order. Nothing was changed and nothing was written.")
     return entrypoint
 
 

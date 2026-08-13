@@ -499,17 +499,114 @@ class CapabilityRunnerTests(unittest.TestCase):
                          ("facade", "batch_id"))
 
     def test_the_kernel_spells_the_proposal_step_in_exactly_one_place(self):
-        """The name is DECLARED, not spelled at the site that uses it. Counted
-        over the AST rather than the text, so the prose that quotes the name in
-        docstrings -- which is how the declaration explains itself -- is not
-        mistaken for a second spelling."""
-        tree = ast.parse(_RUNNER_SOURCE.read_text(encoding="utf-8"))
+        """The name is DECLARED, not spelled at the site that uses it.
+
+        Censused over the WHOLE kernel package, not just the runner's own file.
+        The property is only worth having package-wide: a second
+        `getattr(module, "propose_operations")` added to any sibling module
+        would re-open exactly the undeclared lookup this declaration replaced,
+        and a check scoped to one file would stay green through it. A gate whose
+        name claims more than its body checks is its own defect.
+
+        Counted over the AST rather than the text, so the prose that quotes the
+        name in docstrings -- which is how the declaration explains itself, and
+        how several sibling modules refer to it -- is not miscounted as a
+        spelling. Only a Constant whose value IS the symbol counts."""
         symbol = cr.CAPABILITY_MODULE_ABI["entrypoint_symbol"]
-        spellings = [node for node in ast.walk(tree)
-                     if isinstance(node, ast.Constant) and node.value == symbol]
-        self.assertEqual(len(spellings), 1,
-                         f"`{symbol}` is spelled {len(spellings)} times in the "
-                         "kernel runner; it belongs in the declaration only")
+        lib = _AGENTS_LIB / "external_write"
+        sources = sorted(p for p in lib.rglob("*.py")
+                         if not p.name.startswith("test_"))
+        # Assert the census actually has something to look at before reading a
+        # result off it: an empty file list would make the count below zero and
+        # the whole test vacuous.
+        self.assertGreater(len(sources), 1,
+                           "the kernel package census found no source files")
+        spellings = []
+        for path in sources:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            spellings.extend(
+                f"{path.name}:{node.lineno}" for node in ast.walk(tree)
+                if isinstance(node, ast.Constant) and node.value == symbol)
+        self.assertEqual(
+            len(spellings), 1,
+            f"`{symbol}` is spelled {len(spellings)} times across the "
+            f"{len(sources)} modules of the kernel package "
+            f"({', '.join(spellings) or 'nowhere'}); it belongs in the "
+            "declaration only")
+        # The file, deliberately NOT the line: a line number written into an
+        # assertion is a stale-claim generator the moment anything above it moves.
+        self.assertEqual(spellings[0].split(":")[0], _RUNNER_SOURCE.name)
+
+    def test_a_refusal_never_states_a_count_that_contradicts_its_own_sentence(self):
+        """A refusal is read by someone who cannot check it. The gate is a
+        question about SHAPE, and a count is a different question, so quoting a
+        count unconditionally can print a number that contradicts the sentence
+        carrying it -- "we pass 2, yours needs 2", about a step that cannot be
+        handed 2. Two numbers that disagree in one operator sentence is a product
+        defect, not a wording preference.
+
+        Both shapes below were measured, not imagined: each one requires or
+        accepts a count that reads as agreeing with the declaration while still
+        being unable to take the call."""
+        declared = len(cr.CAPABILITY_MODULE_ABI["entrypoint_positional_params"])
+        shapes = {
+            "cap_kwonly": "def propose_operations(*, facade, batch_id):\n"
+                          "    return []\n",
+            "cap_kwargs": "def propose_operations(**kw):\n"
+                          "    return []\n",
+            "cap_swallows_kw": "def propose_operations(facade, *, batch_id):\n"
+                               "    return []\n",
+        }
+        for capability_id, body in shapes.items():
+            with self.subTest(capability=capability_id):
+                self._write_raw_capability(
+                    capability_id, f'OP_KIND = "{OP_A}"\n\n\n' + body)
+                with self.assertRaises(cr.CapabilityDeclarationError) as ctx:
+                    cr.run_capability_proposal(
+                        self.root, capability_id, batch_id="b")
+                message = str(ctx.exception)
+                # The declared arity is still named -- that half is always true.
+                self.assertIn(f"exactly {declared} things", message)
+                # ...and the contradicting half is not printed.
+                self.assertNotIn(f"needs {declared}", message)
+                self.assertNotIn("Traceback", message)
+
+    def test_a_swapped_parameter_order_is_refused_rather_than_misbound(self):
+        """The hole binding alone cannot see. `propose_operations(batch_id,
+        facade)` ACCEPTS the declared call and then reads the run label as though
+        it were the read-only view of the outside system. Nothing raises at the
+        boundary; the first symptom is a raw error thrown from inside capability
+        code, at an operator, which is the exact failure this declaration exists
+        to convert into a plain refusal.
+
+        A declaration that stored a call shape and enforced nothing about it
+        would be a surface asserting more than it proves."""
+        self._write_raw_capability("cap_swapped", (
+            f'OP_KIND = "{OP_A}"\n\n\n'
+            'def propose_operations(batch_id, facade):\n'
+            '    return list(facade.list_records())\n'))
+        with self.assertRaises(cr.CapabilityDeclarationError) as ctx:
+            cr.run_capability_proposal(self.root, "cap_swapped", batch_id="b")
+        message = str(ctx.exception)
+        self.assertIn("the right way round", message)
+        self.assertIn("propose_operations(batch_id, facade)", message)
+        for name in cr.CAPABILITY_MODULE_ABI["entrypoint_positional_params"]:
+            self.assertIn(f"`{name}`", message,
+                          "the repair must name the inputs to rename to")
+        self.assertNotIn("Traceback", message)
+
+    def test_a_step_taking_its_inputs_through_star_args_still_runs(self):
+        """The name join must not refuse what it cannot have an opinion about.
+        A step with no named positional parameters has no order to get wrong, so
+        there is nothing for the join to disagree with and it must not invent a
+        disagreement -- refusing here would be the over-strict direction that
+        breaks working capabilities."""
+        self._write_raw_capability("cap_star", (
+            f'OP_KIND = "{OP_A}"\n\n\n'
+            'def propose_operations(*args):\n'
+            '    return [(len(args), tuple(args[0].list_records()), args[1])]\n'))
+        ops = cr.run_capability_proposal(self.root, "cap_star", batch_id="b")
+        self.assertEqual(ops, [(2, ("a1", "a2"), "b")])
 
     def test_the_call_site_passes_exactly_the_declared_arguments(self):
         """The declaration governs the CALL, not merely the check. If the two
@@ -531,6 +628,15 @@ class CapabilityRunnerTests(unittest.TestCase):
                          "expected exactly one call of the bound proposal step")
         declared = cr.CAPABILITY_MODULE_ABI["entrypoint_positional_params"]
         self.assertEqual(len(calls[0].args), len(declared))
+        # Counting arg NODES is not counting arguments. `propose(facade, *rest)`
+        # also has two of them and passes an unknown number of things -- so the
+        # count above is only meaningful once every node is known to be one plain
+        # argument. Without this the guard can pass while the call it guards has
+        # stopped matching the declaration.
+        self.assertEqual([type(node).__name__ for node in calls[0].args],
+                         ["Name"] * len(declared),
+                         "every argument must be one plain name; a starred or "
+                         "computed argument makes the count above meaningless")
         self.assertEqual(calls[0].keywords, [])
 
 

@@ -1836,7 +1836,15 @@ class TheEntrypointDrivesARealTrialTests(_EntrypointBase):
 
     def test_a_capability_that_proposes_NOTHING_is_refused_before_anything_runs(self):
         path = self.write_capability("empty_trial")
-        path.write_text('OP_KIND = "%s"\n\n\ndef propose_operations(f, b):\n'
+        # The proposal step's inputs are named as the kernel's declared call
+        # shape names them. They read `(f, b)` here until the kernel began
+        # joining those names -- abbreviations that were incidental to this
+        # test, which is about a capability proposing nothing, not about how it
+        # spells its parameters. A swapped or renamed pair is now refused at the
+        # boundary, so this fixture would otherwise be stopped by THAT check and
+        # never reach the one below. Nothing about the assertions changed.
+        path.write_text('OP_KIND = "%s"\n\n\n'
+                        "def propose_operations(facade, batch_id):\n"
                         "    return []\n" % OP_TRASH, encoding="utf-8")
         with self.assertRaises(tx.TrialExecutorError) as raised:
             self.start("empty_trial")
