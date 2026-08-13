@@ -225,7 +225,11 @@ class CapabilityCodeSpec:
 
     @property
     def capability_module_stem(self) -> str:
-        return f"{self.capability_id}_capability"
+        # Delegates rather than re-spelling the suffix: a caller that holds only
+        # a capability id (and no spec) needs the same answer, and two spellings
+        # of one filename convention is exactly the drift the four-way identity
+        # invariant below exists to rule out.
+        return module_stem_from_canonical_id(self.capability_id)
 
     @property
     def canonical_id(self) -> str:
@@ -251,6 +255,19 @@ def canonical_id_from_module_stem(module_stem: str) -> str:
     if module_stem.endswith(_CAPABILITY_MODULE_SUFFIX):
         return module_stem[: -len(_CAPABILITY_MODULE_SUFFIX)]
     return module_stem
+
+
+def module_stem_from_canonical_id(capability_id: str) -> str:
+    """The capability module stem this emitter AUTHORS for ``capability_id`` --
+    the exact inverse of ``canonical_id_from_module_stem`` above, and the one
+    place the suffix is appended.
+
+    resolver-monopoly-exempt, for the same reason ``adapter_module_stem`` is: this
+    is where the emitter CHOOSES a filename, not where a consumer guesses at one.
+    A consumer holding a capability id and looking for that capability's module
+    on disk is asking the emitter where it put it, which is a different question
+    from inferring an identity from a filename it found."""
+    return f"{capability_id}{_CAPABILITY_MODULE_SUFFIX}"
 
 
 def assert_identity_coherent(descriptor_id: str, capability_id: str, mechanism_id: str,
@@ -1199,9 +1216,99 @@ def run_bulk_approved(*, op_builder: Callable[[Tuple[str, ...]], Operation],
 ''')
 
 
+@dataclass(frozen=True)
+class EmittedEntrypointStub:
+    """What THIS emitter actually writes for the kernel's proposal step, read
+    out of its own template rather than described in prose beside it.
+
+    positional_params:        the parameter names the emitted stub takes, in
+                              order. Pinned against the kernel's own declared
+                              call shape by a test -- see
+                              ``declared_entrypoint_stub`` below.
+    unimplemented_exception:  the exception the emitted stub raises. This is the
+                              whole recogniser for "this capability has not been
+                              written yet": a build-time check that wants to
+                              tell a freshly-scaffolded stub from real operator
+                              logic asks THIS function what the stub is, instead
+                              of carrying its own copy of the stub's text. A
+                              second copy would drift the moment the template
+                              was reworded, and it would drift silently."""
+
+    positional_params: Tuple[str, ...]
+    unimplemented_exception: str
+
+
+def declared_entrypoint_stub(entrypoint_symbol: str) -> EmittedEntrypointStub:
+    """Read, from this module's own capability-module template, what the stub it
+    emits for ``entrypoint_symbol`` looks like.
+
+    Derived by PARSING the template, never by re-describing it: the template is
+    valid Python (its substitutions all land inside string literals), so the
+    facts a consumer needs -- the parameter names and the exception a
+    not-yet-written step raises -- come off the same text the emitter writes to
+    disk. Change the template and this answer changes with it; there is nothing
+    to keep in sync.
+
+    FAIL-CLOSED, and that is the point rather than a nicety. It raises when the
+    template does not parse, when it emits no such step, or when that step's
+    body is anything other than a single ``raise``. The last case is the
+    interesting one: if the emitted stub ever grew real logic, "what a
+    not-yet-written capability looks like" would no longer be a well-defined
+    question, and a recogniser that quietly kept answering it would start
+    reporting unwritten capabilities as written. Refusing makes that a loud
+    build-time failure instead."""
+    try:
+        tree = ast.parse(_CAPABILITY_MODULE_TEMPLATE.template)
+    except SyntaxError as exc:  # pragma: no cover -- would break every emit
+        raise CapabilityCodeScaffoldError(
+            "the capability-module template does not parse as Python, so what "
+            "it emits cannot be read off it") from exc
+
+    matches = [n for n in tree.body
+               if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+               and n.name == entrypoint_symbol]
+    if len(matches) != 1:
+        raise CapabilityCodeScaffoldError(
+            f"the capability-module template does not emit exactly one "
+            f"`{entrypoint_symbol}` (found {len(matches)}), so there is no one "
+            "stub shape to describe")
+    step = matches[0]
+
+    body = list(step.body)
+    if (body and isinstance(body[0], ast.Expr)
+            and isinstance(body[0].value, ast.Constant)
+            and isinstance(body[0].value.value, str)):
+        body = body[1:]
+    if len(body) != 1 or not isinstance(body[0], ast.Raise):
+        raise CapabilityCodeScaffoldError(
+            f"the capability-module template's `{entrypoint_symbol}` is no "
+            "longer a bare stub that raises, so it cannot be used to recognise "
+            "one")
+    raised = body[0].exc
+    if isinstance(raised, ast.Call):
+        raised = raised.func
+    if not isinstance(raised, ast.Name):
+        raise CapabilityCodeScaffoldError(
+            f"the capability-module template's `{entrypoint_symbol}` raises "
+            "something this cannot name, so it cannot be used to recognise a "
+            "stub")
+
+    params = tuple(a.arg for a in
+                   (list(getattr(step.args, "posonlyargs", []))
+                    + list(step.args.args)))
+    return EmittedEntrypointStub(positional_params=params,
+                                 unimplemented_exception=raised.id)
+
+
 def render_capability_module(spec: CapabilityCodeSpec) -> str:
     """Render the CAPABILITY-zone module source for `spec`. Pure string
-    rendering -- no filesystem I/O, no import of the rendered code."""
+    rendering -- no filesystem I/O, no import of the rendered code.
+
+    The emitted proposal step's parameter names are template text here and are
+    ALSO declared by the kernel that calls it. Those two are pinned together by
+    a test (see this module's test file) via ``declared_entrypoint_stub`` above,
+    so an edit to either side fails closed rather than emitting a capability the
+    kernel would refuse to call."""
     return _CAPABILITY_MODULE_TEMPLATE.substitute(
         display_name=spec.display_name,
         capability_id=spec.capability_id,

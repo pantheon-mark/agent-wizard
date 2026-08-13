@@ -1584,5 +1584,49 @@ class TestEmittedAdapterCarriesTheUndoDeclarationSite(unittest.TestCase):
         self.assertTrue(result.benign, result.reason)
 
 
+class TestEmittedStepAgreesWithTheKernelThatCallsIt(unittest.TestCase):
+    """The emitter writes a proposal step; the kernel declares what it hands
+    that step. Those are two statements of one fact, in two trees, and nothing
+    in the emitter derives from the kernel -- this module deliberately does not
+    import the emitted package. So they are pinned instead: an edit to either
+    side that breaks the agreement fails here, rather than shipping a scaffold
+    whose own output the kernel would refuse to call.
+
+    Read the kernel's declaration with the classifier's reader, not a second
+    parse written here -- one reader of that declaration, and it is the one the
+    build-time check itself uses."""
+
+    def _declaration(self):
+        from capability_structural_compatibility import (
+            KERNEL_RUNNER_BASENAME, read_capability_module_abi,
+        )
+        source = (_AGENTS_LIB / "external_write" / KERNEL_RUNNER_BASENAME
+                  ).read_text(encoding="utf-8")
+        return read_capability_module_abi(source)
+
+    def test_the_emitted_step_takes_what_the_kernel_declares_it_passes(self):
+        declaration = self._declaration()
+        stub = ccs.declared_entrypoint_stub(declaration["entrypoint_symbol"])
+        self.assertEqual(
+            stub.positional_params,
+            tuple(declaration["entrypoint_positional_params"]),
+            "the scaffold's emitted proposal step and the kernel's declared "
+            "call shape have drifted apart -- a freshly scaffolded capability "
+            "would be refused by the kernel that calls it")
+
+    def test_the_pin_reads_the_step_the_emitter_really_writes(self):
+        """Positive control for the assertion above: the parameter names it
+        compares are the ones in rendered output, not only in the template."""
+        declaration = self._declaration()
+        symbol = declaration["entrypoint_symbol"]
+        tree = ast.parse(render_capability_module(_sample_spec()))
+        emitted = [n for n in tree.body
+                   if isinstance(n, ast.FunctionDef) and n.name == symbol]
+        self.assertEqual(len(emitted), 1)
+        self.assertEqual(
+            tuple(a.arg for a in emitted[0].args.args),
+            ccs.declared_entrypoint_stub(symbol).positional_params)
+
+
 if __name__ == "__main__":
     unittest.main()
