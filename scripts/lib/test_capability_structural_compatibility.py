@@ -262,19 +262,105 @@ class TestWhereAStepCountsAsWritten(unittest.TestCase):
                 _make_project(tmp, {"acme_row_sync": source}), "acme_row_sync")
         self.assertIsNone(verdict.state)
 
-    def test_a_step_defined_inside_a_module_level_try_is_read_normally(self):
-        """A module-level `try` runs at module scope, so a step defined in one
-        really is the module's -- and its body is readable, so it classifies
-        rather than refusing."""
-        source = ("try:\n"
-                  "    def propose_operations(facade, batch_id):\n"
-                  "        raise NotImplementedError('TODO')\n"
-                  "except ImportError:\n"
-                  "    pass\n")
+    def test_a_star_import_is_not_read_as_having_no_step(self):
+        """`from ._steps import *` may well be where the operator's step comes
+        from. Nothing here can see whether it does -- but reporting ABSENT would
+        deny a step that exists, with exits that would not clear it."""
+        source = "from ._steps import *\n\nOP_KIND = 'acme.row.sync'\n"
         with TemporaryDirectory() as tmp:
             verdict = csc.classify_capability(
                 _make_project(tmp, {"acme_row_sync": source}), "acme_row_sync")
-        self.assertEqual(verdict.state, csc.PLACEHOLDER)
+        self.assertNotEqual(verdict.state, csc.ABSENT)
+        self.assertIsNone(verdict.state)
+        self.assertFalse(verdict.structurally_compatible)
+        self.assertIn("Fix step:", verdict.reason)
+
+    def test_a_step_written_under_a_dead_branch_does_not_read_as_written(self):
+        """★ THE FALSE GREEN THIS CLASS WAS REBUILT AROUND. An earlier version
+        walked into module-level compound statements and vouched for whatever it
+        found, so a step under `if False:` classified as written and
+        structurally compatible -- while the kernel would find no step at all.
+        The verdict must refuse; it must not be `IMPLEMENTED`."""
+        source = ("if False:\n"
+                  "    def propose_operations(facade, batch_id):\n"
+                  "        return []\n")
+        with TemporaryDirectory() as tmp:
+            verdict = csc.classify_capability(
+                _make_project(tmp, {"acme_row_sync": source}), "acme_row_sync")
+        self.assertNotEqual(verdict.state, csc.IMPLEMENTED)
+        self.assertFalse(verdict.structurally_compatible)
+        self.assertIsNone(verdict.state)
+        self.assertIn("Fix step:", verdict.reason)
+
+    def test_a_type_checking_only_step_does_not_read_as_written(self):
+        """The same false green in the shape it actually turns up in."""
+        source = ("from typing import TYPE_CHECKING\n\n"
+                  "if TYPE_CHECKING:\n"
+                  "    def propose_operations(facade, batch_id):\n"
+                  "        return []\n")
+        with TemporaryDirectory() as tmp:
+            verdict = csc.classify_capability(
+                _make_project(tmp, {"acme_row_sync": source}), "acme_row_sync")
+        self.assertIsNone(verdict.state)
+        self.assertFalse(verdict.structurally_compatible)
+
+    def test_a_step_defined_then_deleted_is_gone(self):
+        """`del` after a definition leaves the module with no step. A resolver
+        that only accumulated bindings would report the deleted one."""
+        source = (_IMPLEMENTED_MODULE + "\n\ndel propose_operations\n")
+        with TemporaryDirectory() as tmp:
+            verdict = csc.classify_capability(
+                _make_project(tmp, {"acme_row_sync": source}), "acme_row_sync")
+        self.assertEqual(verdict.state, csc.ABSENT)
+        self.assertFalse(verdict.structurally_compatible)
+
+    def test_an_import_fallback_is_refused_honestly_not_called_missing(self):
+        """★ THE SHAPE THAT MUST NOT BE OVER-REFUSED. Both arms genuinely bind,
+        and this is a legitimate thing to write. What this check cannot do is
+        read the body of whichever one wins -- so it says the step is there and
+        cannot be read from here, and it never says the step is missing."""
+        source = ("try:\n"
+                  "    from ._fast import propose_operations\n"
+                  "except ImportError:\n"
+                  "    from ._slow import propose_operations\n")
+        with TemporaryDirectory() as tmp:
+            verdict = csc.classify_capability(
+                _make_project(tmp, {"acme_row_sync": source}), "acme_row_sync")
+        self.assertNotEqual(verdict.state, csc.ABSENT)
+        self.assertIsNone(verdict.state)
+        self.assertFalse(verdict.structurally_compatible)
+        self.assertIn("does have a step called", verdict.reason)
+        self.assertIn("Fix step:", verdict.reason)
+
+    def test_a_later_unconditional_definition_still_wins(self):
+        """A conditional binding earlier in the file is overwritten by an
+        unconditional `def` after it, whether or not the conditional ran -- so
+        the readable definition is what the kernel gets, and it classifies."""
+        source = ("if False:\n"
+                  "    propose_operations = None\n\n"
+                  + _IMPLEMENTED_MODULE)
+        with TemporaryDirectory() as tmp:
+            verdict = csc.classify_capability(
+                _make_project(tmp, {"acme_row_sync": source}), "acme_row_sync")
+        self.assertEqual(verdict.state, csc.IMPLEMENTED)
+        self.assertTrue(verdict.structurally_compatible)
+
+    @unittest.skipIf(sys.version_info < (3, 10),
+                     "match statements do not parse before 3.10")
+    def test_a_step_inside_a_match_case_is_seen(self):
+        """The walk reaches `match` bodies without naming the statement type --
+        before this it saw nothing there and reported ABSENT, denying a step
+        that was written."""
+        source = ("import sys\n\n"
+                  "match sys.platform:\n"
+                  "    case _:\n"
+                  "        def propose_operations(facade, batch_id):\n"
+                  "            return []\n")
+        with TemporaryDirectory() as tmp:
+            verdict = csc.classify_capability(
+                _make_project(tmp, {"acme_row_sync": source}), "acme_row_sync")
+        self.assertNotEqual(verdict.state, csc.ABSENT)
+        self.assertIsNone(verdict.state)
         self.assertFalse(verdict.structurally_compatible)
 
     def test_a_step_defined_inside_another_function_is_not_the_modules(self):
@@ -562,6 +648,31 @@ def _s_step_is_imported_from_elsewhere(tmp):
     return csc.classify_capability(_make_project(tmp, {"c": source}), "c")
 
 
+def _s_step_is_star_imported(tmp):
+    return csc.classify_capability(
+        _make_project(tmp, {"c": "from ._steps import *\n"}), "c")
+
+
+def _s_step_is_under_a_dead_branch(tmp):
+    source = ("if False:\n"
+              "    def propose_operations(facade, batch_id):\n"
+              "        return []\n")
+    return csc.classify_capability(_make_project(tmp, {"c": source}), "c")
+
+
+def _s_step_is_an_import_fallback(tmp):
+    source = ("try:\n"
+              "    from ._fast import propose_operations\n"
+              "except ImportError:\n"
+              "    from ._slow import propose_operations\n")
+    return csc.classify_capability(_make_project(tmp, {"c": source}), "c")
+
+
+def _s_step_defined_then_deleted(tmp):
+    source = _IMPLEMENTED_MODULE + "\n\ndel propose_operations\n"
+    return csc.classify_capability(_make_project(tmp, {"c": source}), "c")
+
+
 def _s_emitter_cannot_describe_its_stub(tmp):
     original = csc.declared_entrypoint_stub
 
@@ -607,11 +718,32 @@ _REFUSAL_SCENARIOS = (
     ("capabilities folder unreachable", _s_capabilities_folder_unreachable, None),
     ("step is not a function", _s_step_is_not_a_function, None),
     ("step is imported from elsewhere", _s_step_is_imported_from_elsewhere, None),
+    ("step is star-imported", _s_step_is_star_imported, None),
+    ("step is under a dead branch", _s_step_is_under_a_dead_branch, None),
+    ("step is an import fallback", _s_step_is_an_import_fallback, None),
     ("emitter cannot describe its stub", _s_emitter_cannot_describe_its_stub, None),
     ("declared entry has no identity", _s_declared_entry_has_no_identity, None),
     ("no step at all", _s_absent, csc.ABSENT),
+    ("step defined then deleted", _s_step_defined_then_deleted, csc.ABSENT),
     ("still the emitter's stub", _s_placeholder, csc.PLACEHOLDER),
 )
+
+
+def _refusing_verdict_sites():
+    """How many places the module builds a REFUSING verdict, counted from its
+    own source. Derived rather than written down, so it tracks the code."""
+    tree = ast.parse(Path(csc.__file__).read_text(encoding="utf-8"))
+    sites = 0
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id == "CapabilityCompatibility"):
+            continue
+        for kw in node.keywords:
+            if (kw.arg == "structurally_compatible"
+                    and isinstance(kw.value, ast.Constant)
+                    and kw.value.value is False):
+                sites += 1
+    return sites
 
 
 class TestEveryRefusalNamesARepair(unittest.TestCase):
@@ -635,11 +767,9 @@ class TestEveryRefusalNamesARepair(unittest.TestCase):
     """
 
     def test_every_refusing_path_names_a_repair(self):
-        seen_states = set()
         for label, build, expected_state in _REFUSAL_SCENARIOS:
             with TemporaryDirectory() as tmp:
                 verdict = build(Path(tmp))
-            seen_states.add(verdict.state)
             self.assertEqual(verdict.state, expected_state, label)
             self.assertFalse(verdict.structurally_compatible, label)
             self.assertTrue(verdict.reason.strip(), label)
@@ -662,6 +792,22 @@ class TestEveryRefusalNamesARepair(unittest.TestCase):
                       "no check-could-not-run refusal in the population")
         self.assertIn(csc.ABSENT, states)
         self.assertIn(csc.PLACEHOLDER, states)
+
+    def test_the_population_keeps_up_with_the_refusals_in_the_code(self):
+        """Breadth, not just presence. The test above proves each KIND of
+        refusal is represented; it would still pass if all but one `state=None`
+        scenario were deleted. This holds the table against a count taken from
+        the module's own source, so adding a refusing verdict without a scenario
+        -- or gutting the table -- fails here.
+
+        BOUND, because this is a floor and not a mapping: it does not prove
+        which sites are reached, only that the population has not fallen behind
+        the code. `test_every_refusing_path_names_a_repair` is what actually
+        exercises them."""
+        self.assertGreaterEqual(
+            len(_REFUSAL_SCENARIOS), _refusing_verdict_sites(),
+            "the module builds more refusing verdicts than this table has "
+            "scenarios -- a refusing path has been added without one")
 
 
 class TestTheClaimIsBounded(unittest.TestCase):

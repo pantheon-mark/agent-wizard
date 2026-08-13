@@ -80,8 +80,18 @@ BLOCKING IS PER-CAPABILITY
 --------------------------
 A verdict is about one capability. It bears on that capability's trial and its
 approval for live use, and on nothing else: not on other capabilities and not on
-read-only work. Both exits are named in every refusal -- write the step, or
-retire the capability.
+read-only work.
+
+EVERY refusal names a repair, but NOT the same repair, and anyone building an
+operator surface from these needs the difference. When the capability itself is
+what needs work -- there is no step, or the step is still the emitter's
+placeholder -- the refusal names the two exits: write the step, or retire the
+capability. When the CHECK could not run -- no kernel, an unreadable file, a
+step this cannot see into -- neither exit applies, and the refusal names a
+repair for the thing that actually stopped it instead. `state` is what tells
+those apart: the two exits go with `ABSENT` and `PLACEHOLDER`, and only those.
+An earlier version of this paragraph said both exits were named in every
+refusal, which was false for the thirteen refusing paths that report `None`.
 
 THIS MODULE BLOCKS NOTHING BY ITSELF, and the distinction matters to whoever
 wires it up. It returns verdicts and writes nothing; what a refusing verdict
@@ -277,44 +287,79 @@ def _read_declared_entrypoint_symbol(project_root: Path) -> str:
     return read_capability_module_abi(source)[ENTRYPOINT_SYMBOL_KEY]
 
 
-def _module_scope_statements(body: List[ast.stmt]):
-    """Every statement that runs in the module's OWN scope.
+#: Returned by ``_bound_names`` for ``from x import *``, which may bind ANY name
+#: and says which ones nowhere in this file. Not a legal identifier, so it can
+#: never collide with a real one.
+_ANY_NAME = "*"
 
-    Includes the bodies of module-level ``if`` / ``try`` / ``for`` / ``while`` /
-    ``with``: those execute at module scope and really do bind module-level
-    names, so a step defined inside one is a step the module has. Never descends
-    into a function or a class, which open a scope of their own -- a step defined
-    inside another function is not the module's, and treating it as one would be
-    inferring a binding from where text happens to sit.
+#: Statements that open a scope of their own. A name bound inside one is not the
+#: module's, so the walk below yields them but never descends into them.
+_SCOPE_OPENERS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+
+
+def _module_scope_statements(body: List[ast.stmt], conditional: bool = False):
+    """Yield ``(statement, conditional)`` for every statement that can bind a
+    name in the module's OWN scope.
+
+    ``conditional`` is False ONLY for a statement sitting directly in the
+    module's top-level statement list -- one that runs every time the file is
+    imported, no exceptions. It is True for everything nested inside a
+    module-level compound statement (``if`` / ``try`` / ``for`` / ``while`` /
+    ``with``, and ``match`` on interpreters that have it), because such a
+    statement MAY not run.
+
+    ★ THAT DISTINCTION IS THE WHOLE POINT, and an earlier version of this file
+    did not draw it. It descended into those bodies and treated what it found as
+    a binding the module definitely has, justified in writing by the claim that
+    those bodies "really do bind module-level names." That is true only of a
+    branch that actually executes. Measured consequence: a capability whose only
+    step sat under ``if False:`` or ``if TYPE_CHECKING:`` was reported as having
+    a written step -- a false green, on the exact question this module exists to
+    answer, for a capability the kernel would report as having no step at all.
+    Nested statements are still WALKED, because a name that may be bound is not
+    a name that is absent; they are just no longer vouched for.
+
+    The descent is written generically -- statement children, then the statement
+    children of non-expression helper nodes -- rather than by naming statement
+    types. That is deliberate: ``except`` handlers and ``match`` cases both carry
+    statement bodies without being statements themselves, and a list of type
+    names would silently stop covering whatever the language adds next. It also
+    keeps this readable on an interpreter whose ``ast`` has no ``Match`` at all.
     """
     for node in body:
-        yield node
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        yield node, conditional
+        if isinstance(node, _SCOPE_OPENERS):
             continue
         for child in ast.iter_child_nodes(node):
             if isinstance(child, ast.stmt):
-                for inner in _module_scope_statements([child]):
-                    yield inner
-            elif isinstance(child, ast.ExceptHandler):
-                for inner in _module_scope_statements(child.body):
-                    yield inner
+                for pair in _module_scope_statements([child], True):
+                    yield pair
+            elif not isinstance(child, ast.expr):
+                nested = [g for g in ast.iter_child_nodes(child)
+                          if isinstance(g, ast.stmt)]
+                for pair in _module_scope_statements(nested, True):
+                    yield pair
 
 
 def _bound_names(node: ast.AST) -> Tuple[str, ...]:
     """The names ``node`` binds when it runs.
 
-    THE ENUMERATION IS THE CLAIM, and it is deliberately written out rather than
-    described loosely. Recognised: ``def`` / ``async def`` / ``class``, plain and
-    annotated assignment to a bare name, and ``import`` / ``from ... import``
-    (with or without ``as``). NOT recognised: a name bound through a loop
-    variable, a ``with ... as`` target, tuple unpacking, ``globals()``, or a
-    call that installs the name at run time. Nothing downstream may say more
-    about a name than this function can see -- an earlier version of this claimed
-    to catch "anything bound at module scope" while reading four statement types,
-    which would have told an operator who imported their step that they had not
-    written one.
+    THE ENUMERATION IS THE CLAIM, and it is written out rather than described
+    loosely, because everything downstream is allowed to say exactly this much
+    about a name and no more.
+
+    RECOGNISED: ``def`` / ``async def`` / ``class``; plain and annotated
+    assignment to a bare name; ``import`` and ``from ... import``, with or
+    without ``as``; and ``from ... import *``, which returns ``_ANY_NAME``
+    because it may bind the step and this file cannot see whether it does.
+
+    NOT RECOGNISED: a loop variable, a ``with ... as`` target, tuple unpacking,
+    ``globals()``, or a call that installs the name while the module runs. A
+    step bound one of those ways reads as absent, which is the one direction
+    this list is still wrong in -- said plainly here rather than left for
+    someone to find.
     """
-    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+    if isinstance(node, _SCOPE_OPENERS):
         return (node.name,)
     if isinstance(node, ast.Assign):
         return tuple(t.id for t in node.targets if isinstance(t, ast.Name))
@@ -328,32 +373,72 @@ def _bound_names(node: ast.AST) -> Tuple[str, ...]:
     return ()
 
 
+def _deleted_names(node: ast.AST) -> Tuple[str, ...]:
+    """The bare names ``node`` UNBINDS. ``del propose_operations`` after a
+    definition leaves the module with no step, and a resolver that only ever
+    accumulated bindings would report the deleted definition as the module's."""
+    if isinstance(node, ast.Delete):
+        return tuple(t.id for t in node.targets if isinstance(t, ast.Name))
+    return ()
+
+
+#: What ``_resolve_step`` concluded. Deliberately NOT a fourth classification
+#: state -- these are internal, and the caller maps the three non-readable ones
+#: onto answers this module already had: ``ABSENT``, or a ``state=None`` refusal.
+_STEP_UNBOUND = "unbound"          # nothing binds the name
+_STEP_READABLE = "readable"        # a plain top-level def, whose body can be read
+_STEP_ELSEWHERE = "elsewhere"      # bound for certain, but not by a readable def
+_STEP_CONDITIONAL = "conditional"  # the last thing to bind or unbind it may not run
+
+
 def _resolve_step(tree: ast.Module,
-                  entrypoint_symbol: str) -> Tuple[Optional[ast.AST], bool]:
-    """``(definition, bound)`` for ``entrypoint_symbol`` at module scope.
+                  entrypoint_symbol: str) -> Tuple[str, Optional[ast.AST]]:
+    """``(outcome, definition)`` for ``entrypoint_symbol`` at module scope.
 
-    ``bound`` says the module gives that name something -- by any of the forms
-    ``_bound_names`` recognises. ``definition`` is the ``def`` whose body can be
-    read, and is None when the last thing to bind the name was NOT one: an
-    import brings a step in from elsewhere, an assignment installs an object.
-    Those are a different answer from "there is no step", and collapsing them
-    would tell an operator who wrote their step in another file that they had
-    not written it.
+    LAST WINS, in source order, over both bindings and ``del``. That is not a
+    guess between candidates -- it is the rule the interpreter applies, so this
+    answers about the object the kernel would actually be handed. A later
+    unconditional ``def`` really does overwrite anything before it, whether or
+    not the earlier thing ran.
 
-    LAST binding wins. That is not a guess between candidates -- it is the rule
-    the interpreter applies, so this answers about the object the kernel would
-    actually be handed.
+    ★ ONLY AN UNCONDITIONAL BINDING IS VOUCHED FOR. If the last statement to
+    touch the name is nested inside a module-level compound statement, the
+    outcome is ``_STEP_CONDITIONAL``: the name may or may not end up bound, and
+    which it is depends on something that has not happened yet. This module's
+    doctrine is that nothing passes by default, so a binding that cannot be
+    vouched for does not produce a written verdict -- it produces a refusal
+    saying the question could not be answered, which is what this module already
+    does everywhere else it cannot see.
+
+    That is narrower than reading the branch anyway, and deliberately so: three
+    measured shapes -- ``if False:``, ``if TYPE_CHECKING:``, and a ``def``
+    followed by ``del`` -- each read as a written step under the wider rule,
+    while the kernel would find no step at all.
+
+    It is also NOT a rule of "unconditional bindings only," which would refuse a
+    legitimate ``try: from ._fast import propose_operations / except ImportError:
+    from ._slow import propose_operations`` fallback by calling it absent. Both
+    arms genuinely bind; what this cannot do is read the body of whichever wins.
+    So that shape resolves as conditional -- refused, but told plainly that the
+    step exists and cannot be read from here, never that it is missing.
     """
+    outcome = _STEP_UNBOUND
     definition = None
-    bound = False
-    for node in _module_scope_statements(tree.body):
-        if entrypoint_symbol not in _bound_names(node):
+    for node, conditional in _module_scope_statements(tree.body):
+        names = _bound_names(node)
+        binds = entrypoint_symbol in names or _ANY_NAME in names
+        unbinds = entrypoint_symbol in _deleted_names(node)
+        if not (binds or unbinds):
             continue
-        bound = True
-        definition = (node
-                      if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-                      else None)
-    return definition, bound
+        if conditional:
+            outcome, definition = _STEP_CONDITIONAL, None
+        elif unbinds:
+            outcome, definition = _STEP_UNBOUND, None
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            outcome, definition = _STEP_READABLE, node
+        else:
+            outcome, definition = _STEP_ELSEWHERE, None
+    return outcome, definition
 
 
 def _is_emitter_stub(step: ast.AST, stub: Any) -> bool:
@@ -448,8 +533,8 @@ def classify_capability(project_root: Any, capability_id: str) -> CapabilityComp
                     "what to change has been written -- and it could not run "
                     "either way. Fix step: this capability needs to be rebuilt."))
 
-    step, bound = _resolve_step(tree, entrypoint_symbol)
-    if not bound:
+    outcome, step = _resolve_step(tree, entrypoint_symbol)
+    if outcome == _STEP_UNBOUND:
         return CapabilityCompatibility(
             capability_id=capability_id, state=ABSENT,
             structurally_compatible=False,
@@ -457,11 +542,11 @@ def classify_capability(project_root: Any, capability_id: str) -> CapabilityComp
                     f"change -- nothing in its own file defines "
                     f"`{entrypoint_symbol}`, so it has nothing to propose. "
                     f"{_EXITS}"))
-    if step is None:
-        # Bound, but not by anything whose body this can read -- brought in from
-        # another file, or built when the module runs. Saying it is missing would
-        # deny a step the operator may well have written; saying it is finished
-        # would vouch for code never looked at. Neither, then: this cannot tell.
+    if outcome == _STEP_ELSEWHERE:
+        # Bound for certain, but not by anything whose body this can read --
+        # brought in from another file, or built when the module runs. Saying it
+        # is missing would deny a step the operator may well have written;
+        # saying it is finished would vouch for code never looked at. Neither.
         return CapabilityCompatibility(
             capability_id=capability_id, state=None,
             structurally_compatible=False,
@@ -471,7 +556,25 @@ def classify_capability(project_root: Any, capability_id: str) -> CapabilityComp
                     "else, or built while the file runs -- so there is no way to "
                     "tell from here whether it has been finished. Fix step: this "
                     f"capability needs to be rebuilt so that `{entrypoint_symbol}` "
-                    "is written as an ordinary function in its own file."))
+                    "is written as an ordinary function at the top level of its "
+                    "own file."))
+    if outcome == _STEP_CONDITIONAL:
+        # Written, but under something that may or may not happen -- so whether
+        # this capability ends up with a step at all is not settled by its
+        # source. Vouching for it would be the false green this check exists to
+        # prevent, and calling it missing would deny a step that was written.
+        return CapabilityCompatibility(
+            capability_id=capability_id, state=None,
+            structurally_compatible=False,
+            reason=(f"`{capability_id}` does have a step called "
+                    f"`{entrypoint_symbol}`, but whether it is there when the "
+                    "capability runs depends on what happens as the file loads "
+                    "-- it is written, brought in, or removed again inside "
+                    "something conditional -- so there is no way to tell from "
+                    "here whether it has been finished. Fix step: this "
+                    f"capability needs to be rebuilt so that `{entrypoint_symbol}` "
+                    "is written as an ordinary function at the top level of its "
+                    "own file, not inside a condition."))
 
     try:
         stub = declared_entrypoint_stub(entrypoint_symbol)
