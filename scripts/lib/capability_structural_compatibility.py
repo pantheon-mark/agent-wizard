@@ -79,9 +79,24 @@ behalf -- would be manufacturing the one thing a person is supposed to supply.
 BLOCKING IS PER-CAPABILITY
 --------------------------
 A verdict is about one capability. It bears on that capability's trial and its
-approval for live use, and on nothing else: not on other capabilities, not on
-read-only work, and not on the project's own ability to update itself. Both
-exits are named in every refusal -- write the step, or retire the capability.
+approval for live use, and on nothing else: not on other capabilities and not on
+read-only work. Both exits are named in every refusal -- write the step, or
+retire the capability.
+
+THIS MODULE BLOCKS NOTHING BY ITSELF, and the distinction matters to whoever
+wires it up. It returns verdicts and writes nothing; what a refusing verdict
+costs a capability is decided by the caller.
+
+There is exactly ONE thing it does that a caller cannot ignore, and it is said
+here rather than left to be discovered: ``classify_declared_capabilities``
+RAISES ``CapabilityCompatibilityError`` when it cannot read which capabilities
+the project declares. It does not return an empty verdict set, because an empty
+set reads as "nothing is wrong" and is indistinguishable from a project that
+declares no capabilities at all. A caller running this inside a larger pass --
+an update, say -- therefore has to catch that and treat it as "no capability was
+cleared", never as a reason to abandon the pass. Whether the project's own
+ability to update itself survives is the CALLER'S to keep; this module cannot
+promise it, and an earlier version of this section wrongly did.
 
 Stdlib only -- no third-party dependencies.
 """
@@ -91,7 +106,7 @@ import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from capability_code_scaffold import (
     DEFAULT_CAPABILITIES_REL, DEFAULT_EXTERNAL_WRITE_REL,
@@ -103,12 +118,15 @@ from capability_code_scaffold import (
 #: emitted side of the project states this path in more than one module already;
 #: a fresh spelling on the toolkit side would add one more place for it to drift.
 #:
-#: Note for a later change: the module it comes from is the upgrade engine, and
-#: the engine is expected to reach this classifier in turn. When it does, the
-#: engine-side import is the one that has to be deferred into the function that
-#: uses it -- the convention this toolkit already follows where two modules need
-#: each other -- because binding both at module scope would leave whichever
-#: imported first holding a half-built copy of the other.
+#: Note for a later change: the engine is expected to reach this classifier in
+#: turn, and when it does there are TWO cycles to close, not one --
+#: `adapter_migrations` -> here -> `upgrade_reconcile` -> `adapter_migrations`,
+#: and `adapter_migrations` -> here -> `capability_code_scaffold` ->
+#: `adapter_migrations`, since the scaffold imports it at module scope too. One
+#: deferral closes both: the ENGINE-side import is the one that moves into the
+#: function that uses it -- the convention this toolkit already follows where two
+#: modules need each other -- because binding both at module scope would leave
+#: whichever imported first holding a half-built copy of the other.
 from upgrade_reconcile import (
     CAPABILITY_DESCRIPTOR_SET_REL as DESCRIPTOR_SET_REL,
 )
@@ -154,6 +172,24 @@ class CapabilityCompatibility:
                               refuses, and there is no path through this module
                               that produces a true verdict without having read a
                               written step.
+
+                              ★ WHAT A TRUE VALUE DOES NOT SAY, stated HERE
+                              because this is the field a gate reads and the
+                              field an operator-facing sentence gets built from.
+                              It says the step is declared and is not the
+                              emitter's placeholder. It says NOTHING about the
+                              step's call shape -- not that its inputs are named
+                              as the kernel declares them, not that they are in
+                              that order, not that it can accept what the kernel
+                              hands it. The kernel checks all of that as it
+                              binds, and is the ONE implementation of that check;
+                              a second, static opinion here could disagree with
+                              it. So a step whose parameters are misnamed or
+                              swapped IS `structurally_compatible` by this field
+                              and is still refused, in plain language, at the
+                              moment it would have run. Do not build a sentence
+                              on this field that promises the capability will
+                              run.
     reason:                   plain language, for someone who cannot read a
                               traceback, naming what was found and what to do.
     """
@@ -182,7 +218,8 @@ def read_capability_module_abi(kernel_runner_source: str) -> Dict[str, Any]:
         raise CapabilityCompatibilityError(
             "this project's copy of the file that runs capabilities could not "
             "be read as Python, so what it expects of a capability cannot be "
-            "worked out") from exc
+            "worked out. Fix step: update this project with the wizard so it "
+            "carries the current version of that file.") from exc
 
     values = []
     for node in tree.body:
@@ -240,29 +277,83 @@ def _read_declared_entrypoint_symbol(project_root: Path) -> str:
     return read_capability_module_abi(source)[ENTRYPOINT_SYMBOL_KEY]
 
 
-def _top_level_step(tree: ast.Module, entrypoint_symbol: str) -> Optional[ast.AST]:
-    """The module-scope binding of ``entrypoint_symbol``, or None.
+def _module_scope_statements(body: List[ast.stmt]):
+    """Every statement that runs in the module's OWN scope.
 
-    LAST one wins, matching what the interpreter would hand the kernel if a
-    module defined the step twice -- that is not a guess between candidates, it
-    is the rule Python itself applies. Anything bound at module scope counts as
-    a binding here, including a non-function; the caller distinguishes those,
-    because "there is no step" and "there is something here this cannot read"
-    are different answers.
+    Includes the bodies of module-level ``if`` / ``try`` / ``for`` / ``while`` /
+    ``with``: those execute at module scope and really do bind module-level
+    names, so a step defined inside one is a step the module has. Never descends
+    into a function or a class, which open a scope of their own -- a step defined
+    inside another function is not the module's, and treating it as one would be
+    inferring a binding from where text happens to sit.
     """
-    found = None
-    for node in tree.body:
-        if (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-                and node.name == entrypoint_symbol):
-            found = node
-        elif isinstance(node, ast.Assign):
-            if any(isinstance(t, ast.Name) and t.id == entrypoint_symbol
-                   for t in node.targets):
-                found = node
-        elif isinstance(node, ast.AnnAssign) and node.value is not None:
-            if isinstance(node.target, ast.Name) and node.target.id == entrypoint_symbol:
-                found = node
-    return found
+    for node in body:
+        yield node
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.stmt):
+                for inner in _module_scope_statements([child]):
+                    yield inner
+            elif isinstance(child, ast.ExceptHandler):
+                for inner in _module_scope_statements(child.body):
+                    yield inner
+
+
+def _bound_names(node: ast.AST) -> Tuple[str, ...]:
+    """The names ``node`` binds when it runs.
+
+    THE ENUMERATION IS THE CLAIM, and it is deliberately written out rather than
+    described loosely. Recognised: ``def`` / ``async def`` / ``class``, plain and
+    annotated assignment to a bare name, and ``import`` / ``from ... import``
+    (with or without ``as``). NOT recognised: a name bound through a loop
+    variable, a ``with ... as`` target, tuple unpacking, ``globals()``, or a
+    call that installs the name at run time. Nothing downstream may say more
+    about a name than this function can see -- an earlier version of this claimed
+    to catch "anything bound at module scope" while reading four statement types,
+    which would have told an operator who imported their step that they had not
+    written one.
+    """
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return (node.name,)
+    if isinstance(node, ast.Assign):
+        return tuple(t.id for t in node.targets if isinstance(t, ast.Name))
+    if isinstance(node, ast.AnnAssign):
+        if node.value is not None and isinstance(node.target, ast.Name):
+            return (node.target.id,)
+        return ()
+    if isinstance(node, (ast.Import, ast.ImportFrom)):
+        return tuple(alias.asname or alias.name.split(".")[0]
+                     for alias in node.names)
+    return ()
+
+
+def _resolve_step(tree: ast.Module,
+                  entrypoint_symbol: str) -> Tuple[Optional[ast.AST], bool]:
+    """``(definition, bound)`` for ``entrypoint_symbol`` at module scope.
+
+    ``bound`` says the module gives that name something -- by any of the forms
+    ``_bound_names`` recognises. ``definition`` is the ``def`` whose body can be
+    read, and is None when the last thing to bind the name was NOT one: an
+    import brings a step in from elsewhere, an assignment installs an object.
+    Those are a different answer from "there is no step", and collapsing them
+    would tell an operator who wrote their step in another file that they had
+    not written it.
+
+    LAST binding wins. That is not a guess between candidates -- it is the rule
+    the interpreter applies, so this answers about the object the kernel would
+    actually be handed.
+    """
+    definition = None
+    bound = False
+    for node in _module_scope_statements(tree.body):
+        if entrypoint_symbol not in _bound_names(node):
+            continue
+        bound = True
+        definition = (node
+                      if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                      else None)
+    return definition, bound
 
 
 def _is_emitter_stub(step: ast.AST, stub: Any) -> bool:
@@ -357,22 +448,30 @@ def classify_capability(project_root: Any, capability_id: str) -> CapabilityComp
                     "what to change has been written -- and it could not run "
                     "either way. Fix step: this capability needs to be rebuilt."))
 
-    step = _top_level_step(tree, entrypoint_symbol)
-    if step is None:
+    step, bound = _resolve_step(tree, entrypoint_symbol)
+    if not bound:
         return CapabilityCompatibility(
             capability_id=capability_id, state=ABSENT,
             structurally_compatible=False,
             reason=(f"`{capability_id}` has no step that works out what to "
-                    f"change, so it has nothing to propose. {_EXITS}"))
-    if not isinstance(step, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    f"change -- nothing in its own file defines "
+                    f"`{entrypoint_symbol}`, so it has nothing to propose. "
+                    f"{_EXITS}"))
+    if step is None:
+        # Bound, but not by anything whose body this can read -- brought in from
+        # another file, or built when the module runs. Saying it is missing would
+        # deny a step the operator may well have written; saying it is finished
+        # would vouch for code never looked at. Neither, then: this cannot tell.
         return CapabilityCompatibility(
             capability_id=capability_id, state=None,
             structurally_compatible=False,
-            reason=(f"`{capability_id}`'s step that works out what to change is "
-                    "not written as an ordinary function, so there is no way to "
-                    "tell from its code whether it has been finished. Fix step: "
-                    "this capability needs to be rebuilt so that step is an "
-                    "ordinary function."))
+            reason=(f"`{capability_id}` does have a step called "
+                    f"`{entrypoint_symbol}`, but it is not written out in this "
+                    "capability's own file -- it is brought in from somewhere "
+                    "else, or built while the file runs -- so there is no way to "
+                    "tell from here whether it has been finished. Fix step: this "
+                    f"capability needs to be rebuilt so that `{entrypoint_symbol}` "
+                    "is written as an ordinary function in its own file."))
 
     try:
         stub = declared_entrypoint_stub(entrypoint_symbol)
@@ -404,7 +503,9 @@ def classify_capability(project_root: Any, capability_id: str) -> CapabilityComp
         capability_id=capability_id, state=IMPLEMENTED,
         structurally_compatible=True,
         reason=(f"`{capability_id}` has a step that works out what to change, "
-                "and it is written rather than left as a placeholder."))
+                "and it is written rather than left as a placeholder. Whether "
+                "that step takes what this project hands it is checked when it "
+                "runs, not here."))
 
 
 def _load_declared_inventory(project_root: Path) -> List[Any]:
@@ -457,6 +558,13 @@ def classify_declared_capabilities(project_root: Any) -> List[CapabilityCompatib
 
     Every entry produces a verdict, including one whose identity cannot be read:
     dropping it would leave a declared capability nothing can ever block.
+
+    RAISES ``CapabilityCompatibilityError`` -- it does not return -- when the
+    declared inventory itself cannot be read. This is the ONE way this function
+    fails differently from ``classify_capability``, which turns every failure
+    into a refusing verdict, and a caller inside a larger pass owes it a
+    ``try/except``: see this module's docstring, "BLOCKING IS PER-CAPABILITY",
+    for what that except branch must and must not do.
     """
     verdicts = []
     for entry in _load_declared_inventory(Path(project_root)):

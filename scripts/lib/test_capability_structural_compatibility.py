@@ -236,6 +236,73 @@ class TestThreeStates(unittest.TestCase):
                                       "written": True})
 
 
+class TestWhereAStepCountsAsWritten(unittest.TestCase):
+    """Which module-scope bindings are seen, and what is said when one is seen
+    but cannot be read. The rule being enforced is that no refusal may deny a
+    step the operator did write."""
+
+    def test_a_step_brought_in_from_another_file_is_not_called_missing(self):
+        """`from ._steps import propose_operations` is a step the operator
+        wrote. Reporting it ABSENT would tell them to write what they already
+        wrote, and the named exits would not clear it."""
+        source = ("from ._steps import propose_operations\n\n"
+                  "OP_KIND = 'acme.row.sync'\n")
+        with TemporaryDirectory() as tmp:
+            verdict = csc.classify_capability(
+                _make_project(tmp, {"acme_row_sync": source}), "acme_row_sync")
+        self.assertNotEqual(verdict.state, csc.ABSENT)
+        self.assertIsNone(verdict.state)
+        self.assertFalse(verdict.structurally_compatible)
+        self.assertIn("brought in from somewhere else", verdict.reason)
+
+    def test_an_aliased_import_of_the_step_is_seen_too(self):
+        source = "from ._steps import build_ops as propose_operations\n"
+        with TemporaryDirectory() as tmp:
+            verdict = csc.classify_capability(
+                _make_project(tmp, {"acme_row_sync": source}), "acme_row_sync")
+        self.assertIsNone(verdict.state)
+
+    def test_a_step_defined_inside_a_module_level_try_is_read_normally(self):
+        """A module-level `try` runs at module scope, so a step defined in one
+        really is the module's -- and its body is readable, so it classifies
+        rather than refusing."""
+        source = ("try:\n"
+                  "    def propose_operations(facade, batch_id):\n"
+                  "        raise NotImplementedError('TODO')\n"
+                  "except ImportError:\n"
+                  "    pass\n")
+        with TemporaryDirectory() as tmp:
+            verdict = csc.classify_capability(
+                _make_project(tmp, {"acme_row_sync": source}), "acme_row_sync")
+        self.assertEqual(verdict.state, csc.PLACEHOLDER)
+        self.assertFalse(verdict.structurally_compatible)
+
+    def test_a_step_defined_inside_another_function_is_not_the_modules(self):
+        """A nested definition binds nothing at module scope. Counting it would
+        be inferring a binding from where text happens to sit."""
+        source = ("def _factory():\n"
+                  "    def propose_operations(facade, batch_id):\n"
+                  "        return []\n"
+                  "    return propose_operations\n")
+        with TemporaryDirectory() as tmp:
+            verdict = csc.classify_capability(
+                _make_project(tmp, {"acme_row_sync": source}), "acme_row_sync")
+        self.assertEqual(verdict.state, csc.ABSENT)
+        self.assertFalse(verdict.structurally_compatible)
+
+    def test_a_later_rebinding_wins_over_an_earlier_definition(self):
+        """What the kernel would be handed is the last binding, so that is what
+        is classified -- and an object installed over a real definition cannot
+        be read, so it refuses."""
+        source = (_IMPLEMENTED_MODULE
+                  + "\n\npropose_operations = staticmethod(propose_operations)\n")
+        with TemporaryDirectory() as tmp:
+            verdict = csc.classify_capability(
+                _make_project(tmp, {"acme_row_sync": source}), "acme_row_sync")
+        self.assertIsNone(verdict.state)
+        self.assertFalse(verdict.structurally_compatible)
+
+
 class TestPopulationIsTheDeclaredInventory(unittest.TestCase):
     """The set classified is the declared inventory, never what happens to be
     lying in the capabilities directory."""
@@ -410,18 +477,191 @@ class TestNothingPassesByDefault(unittest.TestCase):
         self.assertIsNone(verdict.state)
         self.assertFalse(verdict.structurally_compatible)
 
-    def test_every_refusal_says_what_to_do_about_it(self):
-        """A blocking condition with no named repair is a state the operator
-        cannot leave."""
-        with TemporaryDirectory() as tmp:
-            root = _make_project(tmp, {
-                "no_step": _ABSENT_MODULE,
-                "fresh_scaffold": render_capability_module(_spec("fresh_scaffold")),
-            })
-            for verdict in csc.classify_declared_capabilities(root):
-                self.assertFalse(verdict.structurally_compatible)
-                self.assertTrue(verdict.reason.strip())
-                self.assertIn("retire", verdict.reason.lower(), verdict.capability_id)
+
+def _kernel_path(root):
+    return (root / "agents" / "lib" / "external_write" / csc.KERNEL_RUNNER_BASENAME)
+
+
+def _s_no_kernel(tmp):
+    return csc.classify_capability(
+        _make_project(tmp, {"c": _IMPLEMENTED_MODULE}, with_kernel=False), "c")
+
+
+def _s_kernel_does_not_parse(tmp):
+    root = _make_project(tmp, {"c": _IMPLEMENTED_MODULE})
+    _kernel_path(root).write_text("def (:\n", encoding="utf-8")
+    return csc.classify_capability(root, "c")
+
+
+def _s_kernel_declares_nothing(tmp):
+    root = _make_project(tmp, {"c": _IMPLEMENTED_MODULE})
+    _kernel_path(root).write_text("X = 1\n", encoding="utf-8")
+    return csc.classify_capability(root, "c")
+
+
+def _s_kernel_declares_twice(tmp):
+    root = _make_project(tmp, {"c": _IMPLEMENTED_MODULE})
+    _kernel_path(root).write_text(
+        f"{csc.ABI_DECLARATION_NAME} = {{'entrypoint_symbol': 'a'}}\n"
+        f"{csc.ABI_DECLARATION_NAME} = {{'entrypoint_symbol': 'b'}}\n",
+        encoding="utf-8")
+    return csc.classify_capability(root, "c")
+
+
+def _s_kernel_declaration_is_computed(tmp):
+    root = _make_project(tmp, {"c": _IMPLEMENTED_MODULE})
+    _kernel_path(root).write_text(
+        f"{csc.ABI_DECLARATION_NAME} = dict(entrypoint_symbol=_x())\n",
+        encoding="utf-8")
+    return csc.classify_capability(root, "c")
+
+
+def _s_kernel_names_no_step(tmp):
+    root = _make_project(tmp, {"c": _IMPLEMENTED_MODULE})
+    _kernel_path(root).write_text(
+        f"{csc.ABI_DECLARATION_NAME} = {{'surface_constant': 'SURFACE'}}\n",
+        encoding="utf-8")
+    return csc.classify_capability(root, "c")
+
+
+def _s_capability_does_not_parse(tmp):
+    return csc.classify_capability(_make_project(tmp, {"c": "def (:\n"}), "c")
+
+
+def _s_capability_unreadable(tmp):
+    root = _make_project(tmp, {"c": _IMPLEMENTED_MODULE})
+    path = root / "agents" / "capabilities" / "c_capability.py"
+    path.chmod(0o000)
+    try:
+        return csc.classify_capability(root, "c")
+    finally:
+        path.chmod(0o644)
+
+
+def _s_capabilities_folder_unreachable(tmp):
+    root = _make_project(tmp, {"c": _IMPLEMENTED_MODULE})
+    folder = root / "agents" / "capabilities"
+    folder.chmod(0o000)
+    try:
+        return csc.classify_capability(root, "c")
+    finally:
+        folder.chmod(0o755)
+
+
+def _s_step_is_not_a_function(tmp):
+    source = ("class _Step:\n"
+              "    def __call__(self, facade, batch_id):\n"
+              "        return []\n\n\n"
+              "propose_operations = _Step()\n")
+    return csc.classify_capability(_make_project(tmp, {"c": source}), "c")
+
+
+def _s_step_is_imported_from_elsewhere(tmp):
+    source = ("from ._steps import propose_operations\n\n"
+              "OP_KIND = 'acme.row.sync'\n")
+    return csc.classify_capability(_make_project(tmp, {"c": source}), "c")
+
+
+def _s_emitter_cannot_describe_its_stub(tmp):
+    original = csc.declared_entrypoint_stub
+
+    def _broken(_symbol):
+        raise csc.CapabilityCodeScaffoldError("cannot describe the stub")
+
+    root = _make_project(tmp, {"c": _IMPLEMENTED_MODULE})
+    csc.declared_entrypoint_stub = _broken
+    try:
+        return csc.classify_capability(root, "c")
+    finally:
+        csc.declared_entrypoint_stub = original
+
+
+def _s_declared_entry_has_no_identity(tmp):
+    root = _make_project(tmp, {})
+    (root / csc.DESCRIPTOR_SET_REL).write_text(
+        json.dumps([{"name": "no id here"}]), encoding="utf-8")
+    return csc.classify_declared_capabilities(root)[0]
+
+
+def _s_absent(tmp):
+    return csc.classify_capability(_make_project(tmp, {"c": _ABSENT_MODULE}), "c")
+
+
+def _s_placeholder(tmp):
+    return csc.classify_capability(
+        _make_project(tmp, {"c": render_capability_module(_spec("c"))}), "c")
+
+
+#: Every way this module can refuse, with the state each must report. The list is
+#: the test's population, and the population is the whole point -- see the class
+#: docstring below.
+_REFUSAL_SCENARIOS = (
+    ("no kernel at all", _s_no_kernel, None),
+    ("kernel does not parse", _s_kernel_does_not_parse, None),
+    ("kernel declares nothing", _s_kernel_declares_nothing, None),
+    ("kernel declares it twice", _s_kernel_declares_twice, None),
+    ("kernel declaration is computed", _s_kernel_declaration_is_computed, None),
+    ("kernel names no step", _s_kernel_names_no_step, None),
+    ("capability does not parse", _s_capability_does_not_parse, None),
+    ("capability unreadable", _s_capability_unreadable, None),
+    ("capabilities folder unreachable", _s_capabilities_folder_unreachable, None),
+    ("step is not a function", _s_step_is_not_a_function, None),
+    ("step is imported from elsewhere", _s_step_is_imported_from_elsewhere, None),
+    ("emitter cannot describe its stub", _s_emitter_cannot_describe_its_stub, None),
+    ("declared entry has no identity", _s_declared_entry_has_no_identity, None),
+    ("no step at all", _s_absent, csc.ABSENT),
+    ("still the emitter's stub", _s_placeholder, csc.PLACEHOLDER),
+)
+
+
+class TestEveryRefusalNamesARepair(unittest.TestCase):
+    """A blocking condition with no named repair is a state the operator cannot
+    leave, so every refusal this module can produce has to name one.
+
+    ★ THE POPULATION IS THE POINT, and this class exists in this shape because
+    the previous one did not have it. That version built ONE fixture with a
+    healthy kernel and two capabilities, so every verdict it ever saw was ABSENT
+    or PLACEHOLDER, and it asserted `"retire" in reason`. No `state=None`
+    refusal was examined by any test -- which is precisely how a refusal that
+    named no repair at all sat in this module through a 28-test battery and a
+    nine-mutation sweep without anything going red. A test whose population
+    cannot contain the defect cannot find it, however strong its assertion.
+
+    So the scenarios above reach every refusing path deliberately, and the
+    assertion is keyed on the STATE, because the two kinds owe different
+    promises: a capability that is absent or unfinished owes the operator the
+    two exits (write the step, or retire it), while a check that could not run
+    owes a `Fix step:` for the thing that stopped it.
+    """
+
+    def test_every_refusing_path_names_a_repair(self):
+        seen_states = set()
+        for label, build, expected_state in _REFUSAL_SCENARIOS:
+            with TemporaryDirectory() as tmp:
+                verdict = build(Path(tmp))
+            seen_states.add(verdict.state)
+            self.assertEqual(verdict.state, expected_state, label)
+            self.assertFalse(verdict.structurally_compatible, label)
+            self.assertTrue(verdict.reason.strip(), label)
+            if verdict.state is None:
+                self.assertIn("fix step:", verdict.reason.lower(), label)
+            else:
+                self.assertIn("retire", verdict.reason.lower(), label)
+                self.assertIn("write", verdict.reason.lower(), label)
+
+    def test_the_population_actually_contains_both_kinds_of_refusal(self):
+        """Guards the guard. If the scenario list ever stops reaching a
+        `state=None` refusal, the test above keeps passing while covering only
+        the easy half again -- the exact regression this class was rebuilt to
+        end."""
+        states = set()
+        for label, build, _expected in _REFUSAL_SCENARIOS:
+            with TemporaryDirectory() as tmp:
+                states.add(build(Path(tmp)).state)
+        self.assertIn(None, states,
+                      "no check-could-not-run refusal in the population")
+        self.assertIn(csc.ABSENT, states)
+        self.assertIn(csc.PLACEHOLDER, states)
 
 
 class TestTheClaimIsBounded(unittest.TestCase):
