@@ -61,6 +61,7 @@ Stdlib only -- no third-party dependencies.
 from __future__ import annotations
 
 import importlib
+import inspect
 import sys
 from pathlib import Path
 from typing import Any, List, Optional
@@ -71,6 +72,43 @@ from external_write.read_facade import build_read_facade
 CAPABILITIES_DIR_REL = "agents/capabilities"
 CAPABILITY_MODULE_SUFFIX = "_capability"
 EXTERNAL_WRITE_PKG = "external_write"
+
+
+#: THE ONE PLACE this package spells what the kernel resolves on an operator's
+#: capability module. Every slot the kernel reaches for is named here, and for
+#: the proposal step the COMPLETE CALL SHAPE is named too, not merely the
+#: symbol -- because knowing what a step is CALLED does not tell you whether it
+#: can be CALLED, and a step that cannot accept what the kernel hands it fails
+#: with a raw Python error in front of someone who cannot read one.
+#:
+#:   op_kind_constant   the constant naming the kind of change this capability
+#:                      makes (read by `declared_capability_op_kind`).
+#:   surface_constant   the constant naming the outside system it writes to
+#:                      (read by `declared_capability_surface`).
+#:   entrypoint_symbol  the step that works out what to change.
+#:   entrypoint_positional_params
+#:                      the arguments the kernel passes that step, in order,
+#:                      and the WHOLE of what it passes -- there are no keyword
+#:                      arguments and no conditional extras. Names, not just a
+#:                      count, so a reader can render the expected shape rather
+#:                      than re-spelling it.
+#:
+#: DELIBERATELY AN AST LITERAL, and it must stay one. Every value here is a
+#: plain string or tuple, so this whole declaration can be recovered by parsing
+#: THIS FILE with `ast` and calling `ast.literal_eval` on the assigned value --
+#: no import, no interpreter, no kernel code executed. That is what lets a
+#: build-time check hold operator capability code to this same contract WITHOUT
+#: importing operator code, which is not a safe thing to do: build-time tooling
+#: runs under a different interpreter than an operator project's virtualenv,
+#: and importing a capability module executes whatever is in it. The moment any
+#: value here needs a running interpreter to evaluate -- a computed string, a
+#: name lookup, a call -- that reader stops working.
+CAPABILITY_MODULE_ABI = {
+    "op_kind_constant": "OP_KIND",
+    "surface_constant": "SURFACE",
+    "entrypoint_symbol": "propose_operations",
+    "entrypoint_positional_params": ("facade", "batch_id"),
+}
 
 
 class CapabilityRunnerError(Exception):
@@ -133,7 +171,12 @@ def _import_capability_module(project_root: Path, capability_id: str) -> Any:
             "it needs to be rebuilt before it can run") from exc
 
 
-OP_KIND_CONSTANT_NAME = "OP_KIND"
+#: Read OFF the declaration above rather than re-spelled here -- one name, one
+#: place. Kept as a module constant because it is what the refusal and the
+#: `getattr` in the function below already read, and a reader of that function
+#: should not have to carry a dict subscript in their head to see which constant
+#: is being resolved.
+OP_KIND_CONSTANT_NAME = CAPABILITY_MODULE_ABI["op_kind_constant"]
 
 
 def declared_capability_op_kind(project_root: Any, capability_id: str) -> str:
@@ -404,7 +447,8 @@ def build_capability_read_facade(project_root: Any, capability_id: str) -> Any:
     return build_read_facade(op_kind, client, facade_cls)
 
 
-SURFACE_CONSTANT_NAME = "SURFACE"
+#: Read OFF the declaration above, for the same reason its `OP_KIND` sibling is.
+SURFACE_CONSTANT_NAME = CAPABILITY_MODULE_ABI["surface_constant"]
 
 
 def declared_capability_surface(project_root: Any, capability_id: str) -> str:
@@ -442,32 +486,138 @@ def declared_capability_surface(project_root: Any, capability_id: str) -> str:
     return surface
 
 
+def declared_capability_entrypoint(project_root: Any, capability_id: str) -> Any:
+    """The proposal step of the capability with this identity, resolved THROUGH
+    the declaration at the top of this module -- the ONE place the kernel turns
+    a trusted capability identity into the callable it runs, and the one place
+    that step's name and call shape are spelled.
+
+    Read the same way ``OP_KIND`` and ``SURFACE`` already are: the identity
+    selects the module, and the slot is read off THAT module by the name the
+    declaration gives. Nothing is inferred from a filename or from anything else
+    incidental.
+
+    IT CHECKS THE CALL SHAPE, NOT ONLY THE NAME, and it checks it BEFORE the
+    capability is called. The declaration says exactly what the kernel hands
+    this step; a step that cannot accept that is refused here, in plain
+    language, naming how many things the kernel passes and how many this one
+    needs. Without that check the kernel calls the step anyway and Python raises
+    a bare ``TypeError`` -- a traceback, at a non-technical operator, which is
+    precisely what every refusal in this module exists to prevent.
+
+    WHAT "ACCEPTS" MEANS, stated because the narrower reading would be wrong and
+    expensive. The test is whether the step CAN BE CALLED with the declared
+    arguments, not whether its parameter list is character-for-character the
+    declared one. A step written as ``propose_operations(facade, batch_id,
+    something=None)`` accepts the declared call perfectly well and must keep
+    running: real capability code carries extra parameters with defaults for
+    callers other than the kernel, and refusing those would be a gate that
+    breaks working capabilities to enforce a cosmetic property. What is refused
+    is a step the kernel genuinely cannot call.
+
+    Raises ``CapabilityRunnerError`` when there is no such capability module in
+    this project or it will not load, and ``CapabilityDeclarationError`` -- a
+    subclass -- when the module loaded and its proposal step is missing or
+    cannot take what the kernel passes. That distinction is the same one
+    ``declared_capability_op_kind`` draws, for the same reason; see
+    ``CapabilityDeclarationError``'s own docstring."""
+    symbol = CAPABILITY_MODULE_ABI["entrypoint_symbol"]
+    params = CAPABILITY_MODULE_ABI["entrypoint_positional_params"]
+    declared = len(params)
+
+    module = _import_capability_module(Path(project_root), capability_id)
+    entrypoint = getattr(module, symbol, None)
+    if not callable(entrypoint):
+        raise CapabilityDeclarationError(
+            f"`{capability_id}` has no step that works out what to change, so there "
+            "is nothing to propose -- it needs to be rebuilt")
+
+    try:
+        signature = inspect.signature(entrypoint)
+    except (TypeError, ValueError) as exc:
+        # Silence refuses. A step whose shape cannot be read is not a step known
+        # to be fine -- it is a step nothing can vouch for, and calling it anyway
+        # is the fail-open direction. An ordinary `def` always reads; what does
+        # not is something exotic standing in for one.
+        raise CapabilityDeclarationError(
+            f"`{capability_id}`'s step that works out what to change cannot be "
+            "read, so there is no way to tell whether it can take what this "
+            "project hands it. Fix step: this capability needs to be rebuilt so "
+            f"that `{symbol}` is an ordinary function. Nothing was changed and "
+            "nothing was written.") from exc
+
+    try:
+        # Placeholder values: binding a signature is a check of SHAPE, and never
+        # looks at what is passed. The capability itself is not called here.
+        signature.bind(*(None,) * declared)
+    except TypeError as exc:
+        needed = sum(
+            1 for p in signature.parameters.values()
+            if p.default is inspect.Parameter.empty
+            and p.kind not in (inspect.Parameter.VAR_POSITIONAL,
+                               inspect.Parameter.VAR_KEYWORD))
+        # Both shapes are rendered from what each side actually says -- the
+        # expected one from the declaration, the found one from the module --
+        # so this sentence cannot drift from either.
+        raise CapabilityDeclarationError(
+            f"`{capability_id}` cannot be run: the step that works out what to "
+            "change does not accept what this project hands it. This project "
+            f"always calls `{symbol}` with exactly {declared} things, in this "
+            f"order -- `{symbol}({', '.join(params)})` -- and this capability's "
+            f"is written as `{symbol}{signature}`, which needs {needed}. Fix "
+            "step: this capability needs to be rebuilt so that step takes "
+            f"exactly those {declared}. Nothing was changed and nothing was "
+            "written.") from exc
+    return entrypoint
+
+
 def run_capability_proposal(project_root: Any,
                             capability_id: str,
                             *,
-                            batch_id: str,
-                            context: Optional[Any] = None) -> List[Any]:
+                            batch_id: str) -> List[Any]:
     """Run ``capability_id``'s proposal step with a kernel-built read facade
     injected, and return the Operations it proposes.
 
     This is the sanctioned entrypoint: the capability is CALLED, it does not
     bootstrap. Nothing here authorizes a write -- proposing is read-only; the
     write still goes through ``run_sanctioned_bulk`` under an operator-approved
-    RunEnvelope."""
+    RunEnvelope.
+
+    IT BINDS THROUGH THE DECLARATION. The step's name is not spelled here; it is
+    resolved by ``declared_capability_entrypoint`` from the one declaration at
+    the top of this module, which also fixes the arguments passed below. So the
+    name, the call shape, and the check that the capability can accept that call
+    shape are one statement of one fact rather than three that have to agree.
+
+    HOW FAR THAT GOES, and no further. It does NOT make a second lookup
+    impossible -- nothing at this package's ceiling does. That ceiling is
+    build-time checking plus the operator as approver, never a runtime sandbox,
+    and code elsewhere could still reach into a capability module for itself and
+    it would work. What the declaration buys is narrower and real: there is
+    exactly one SANCTIONED place the kernel binds a capability's proposal step,
+    and because the declaration is a plain literal, a check that reads source can
+    find any second spelling instead of it having to be noticed by eye. This
+    module carries the declaration, not that check.
+
+    THE STEP IS PASSED WHAT THE DECLARATION SAYS AND NOTHING ELSE. There is no
+    conditional extra argument and no way for a caller to add one. This was not
+    always so: an earlier shape here took an optional `context` and passed it as
+    a third argument when it was not None, which no caller anywhere ever set --
+    so the three-argument call was an undeclared second call shape that never
+    ran. Capability code is entitled to rely on what it is handed, and at least
+    one real capability already does, in writing: it confines what it proposes to
+    a small practice set on the stated grounds that the kernel gives it nothing
+    to widen that scope with. Retiring the parameter makes that a property of the
+    declaration rather than of a branch that happened never to be taken. Stated
+    exactly: the retired branch passed the extra argument only when a caller set
+    it, and none ever did -- so removing it changes no behaviour that ever ran,
+    and that is the point, because an unexercised second call shape is precisely
+    what nothing can be relied on about."""
     root = Path(project_root)
     facade = build_capability_read_facade(root, capability_id)
-    module = _import_capability_module(root, capability_id)
-
-    propose = getattr(module, "propose_operations", None)
-    if not callable(propose):
-        raise CapabilityRunnerError(
-            f"`{capability_id}` has no step that works out what to change, so there "
-            "is nothing to propose -- it needs to be rebuilt")
+    propose = declared_capability_entrypoint(root, capability_id)
     try:
-        if context is None:
-            operations = propose(facade, batch_id)
-        else:
-            operations = propose(facade, batch_id, context)
+        operations = propose(facade, batch_id)
     except NotImplementedError as exc:
         raise CapabilityRunnerError(
             f"`{capability_id}` has not been finished yet -- the step that works out "

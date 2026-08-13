@@ -19,6 +19,7 @@ Two tests carry the design's load:
 Run:  python3 -m unittest discover -s wizard/scripts/lib -p test_capability_runner.py
 """
 
+import ast
 import shutil
 import sys
 import tempfile
@@ -39,6 +40,12 @@ _WIZARD = Path(__file__).resolve().parents[2]
 _AGENTS_LIB = _WIZARD / "agents" / "lib"
 if str(_AGENTS_LIB) not in sys.path:
     sys.path.insert(0, str(_AGENTS_LIB))
+
+#: The kernel runner's real source file. Read from disk by the tests that are
+#: about what the SOURCE says, deliberately NOT via `cr.__file__` -- setUpClass
+#: below repoints that at a scratch directory for the whole class, so a test
+#: reading it would be reading a file that does not exist.
+_RUNNER_SOURCE = _AGENTS_LIB / "external_write" / "capability_runner.py"
 
 import external_write as _ew                               # noqa: E402
 from external_write import capability_runner as cr        # noqa: E402
@@ -350,6 +357,181 @@ class CapabilityRunnerTests(unittest.TestCase):
             cr.run_capability_proposal(self.root, "cap_todo", batch_id="b")
         self.assertIn("placeholder", str(ctx.exception))
         self.assertNotIn("Traceback", str(ctx.exception))
+
+    # --------------------------------------- the declared capability-module ABI
+
+    def _write_raw_capability(self, capability_id, source):
+        """Write a capability module whose body this test controls exactly --
+        for the cases where the SHAPE of the proposal step is what is under
+        test, not what it returns.
+
+        Pops the module stem in cleanup because ``sys.modules`` is
+        process-global and the kernel imports by stem: without this a later
+        test writing a DIFFERENT body under the same stem would be served this
+        one out of the import cache and would pass on the cache rather than on
+        its own source."""
+        stem = f"{capability_id}_capability"
+        path = self.root / "agents" / "capabilities" / f"{stem}.py"
+        path.write_text(source, encoding="utf-8")
+        self.addCleanup(sys.modules.pop, stem, None)
+        return path
+
+    def test_a_wrong_arity_proposal_step_is_refused_with_the_arity_named(self):
+        """THE BINDING TEST. The kernel calls the proposal step with a call
+        shape the declaration spells out; a capability whose step cannot accept
+        that shape must be refused BY the declaration, before it is called.
+
+        Without this the kernel calls a one-parameter step with two arguments
+        and a raw ``TypeError`` -- a Python traceback -- lands in front of a
+        non-technical operator, which is the failure mode this package's
+        refusals exist to prevent. The refusal has to NAME the arity, because
+        "it does not accept what it is handed" without a number tells the
+        person asking for a rebuild nothing about what to ask for."""
+        self._write_raw_capability("cap_arity", (
+            f'OP_KIND = "{OP_A}"\n\n\n'
+            'def propose_operations(facade):\n'
+            '    return []\n'))
+        with self.assertRaises(cr.CapabilityDeclarationError) as ctx:
+            cr.run_capability_proposal(self.root, "cap_arity", batch_id="b")
+        message = str(ctx.exception)
+        declared = len(cr.CAPABILITY_MODULE_ABI["entrypoint_positional_params"])
+        self.assertIn(f"exactly {declared} things", message)
+        self.assertIn("needs 1", message)
+        self.assertIn("propose_operations(facade)", message)
+        self.assertIn("cap_arity", message)
+        self.assertNotIn("Traceback", message)
+
+    def test_an_unreadable_proposal_step_refuses_rather_than_being_called(self):
+        """Silence refuses. A step whose shape cannot be read is not a step
+        known to be fine -- calling it anyway is the fail-open direction, and
+        the raw error from trying to read it is another traceback in front of
+        the operator.
+
+        Both shapes below are here because reading a signature can fail two
+        ways, and the runner catches both for the same reason. What is asserted
+        is the OPERATOR-FACING outcome, never which internal error fired: that
+        varies by interpreter, measured rather than assumed, and a test keyed on
+        it would be asserting a property of CPython rather than of this kernel.
+
+        The fixtures deliberately do NOT use a built-in callable, for the same
+        reason. An earlier draft of this test used one, and it passed on 3.9 and
+        failed on 3.12, where that built-in has since gained a readable
+        signature -- the fixture's premise, not the kernel, was what changed."""
+        cases = {
+            "cap_unreadable_raises": (
+                'class _Step:\n'
+                '    def __call__(self, *a, **k):\n'
+                '        return []\n\n'
+                '    @property\n'
+                '    def __signature__(self):\n'
+                '        raise ValueError("cannot be described")\n\n\n'
+                'propose_operations = _Step()\n'),
+            "cap_unreadable_malformed": (
+                'class _Step:\n'
+                '    __signature__ = "not something that describes a call"\n\n'
+                '    def __call__(self, *a, **k):\n'
+                '        return []\n\n\n'
+                'propose_operations = _Step()\n'),
+        }
+        for capability_id, body in cases.items():
+            with self.subTest(capability=capability_id):
+                self._write_raw_capability(
+                    capability_id, f'OP_KIND = "{OP_A}"\n\n\n' + body)
+                with self.assertRaises(cr.CapabilityDeclarationError) as ctx:
+                    cr.run_capability_proposal(
+                        self.root, capability_id, batch_id="b")
+                message = str(ctx.exception)
+                self.assertIn("cannot be read", message)
+                self.assertNotIn("Traceback", message)
+
+    def test_an_extra_defaulted_parameter_still_runs_and_is_never_passed(self):
+        """TWO properties, and both are load-bearing for a REAL capability on a
+        REAL operator project -- this shape is not hypothetical, it was read off
+        a real operator project's own capability module.
+
+        1. A proposal step carrying an extra parameter WITH A DEFAULT accepts
+           the kernel's call, so it must keep running. Checking the parameter
+           list for an exact match instead of checking that the call can be made
+           would refuse a working capability -- a gate that breaks the estate to
+           enforce a cosmetic property.
+        2. The kernel passes EXACTLY what the declaration names: no third
+           positional argument, no keyword arguments. The sentinel default is
+           what makes this discriminating -- a plain `None` default could not
+           tell "not passed" from "passed as None". That real capability
+           confines what it proposes to a small practice set precisely BECAUSE
+           the kernel hands it nothing to widen the scope with, so this is a
+           behaviour some capability code is entitled to rely on, not an
+           incidental detail of the call."""
+        self._write_raw_capability("cap_extra", (
+            f'OP_KIND = "{OP_A}"\n\n'
+            '_NOT_PASSED = object()\n\n\n'
+            'def propose_operations(facade, batch_id, context=_NOT_PASSED,'
+            ' **keywords):\n'
+            '    return [(batch_id, context is _NOT_PASSED, sorted(keywords),\n'
+            '             tuple(facade.list_records()))]\n'))
+        ops = cr.run_capability_proposal(self.root, "cap_extra", batch_id="b")
+        self.assertEqual(ops, [("b", True, [], ("a1", "a2"))])
+
+    def test_the_declaration_is_a_literal_readable_without_running_anything(self):
+        """The declaration's whole point is that a build-time check can hold
+        operator code to the same contract WITHOUT importing operator code. That
+        only works while every value in it is a plain literal, so this reads the
+        kernel's source with `ast` -- importing nothing -- and takes the
+        declaration the way such a check would."""
+        tree = ast.parse(_RUNNER_SOURCE.read_text(encoding="utf-8"))
+        assignments = [
+            node for node in tree.body
+            if isinstance(node, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == "CAPABILITY_MODULE_ABI"
+                    for t in node.targets)
+        ]
+        self.assertEqual(len(assignments), 1,
+                         "the declaration must be assigned exactly once, at "
+                         "module level, or a reader cannot say which one is it")
+        try:
+            statically = ast.literal_eval(assignments[0].value)
+        except ValueError as exc:
+            self.fail("the declaration is no longer a plain literal, so a "
+                      "check that reads it without running anything cannot "
+                      f"take it: {exc}")
+        self.assertEqual(statically, cr.CAPABILITY_MODULE_ABI)
+        self.assertEqual(statically["entrypoint_positional_params"],
+                         ("facade", "batch_id"))
+
+    def test_the_kernel_spells_the_proposal_step_in_exactly_one_place(self):
+        """The name is DECLARED, not spelled at the site that uses it. Counted
+        over the AST rather than the text, so the prose that quotes the name in
+        docstrings -- which is how the declaration explains itself -- is not
+        mistaken for a second spelling."""
+        tree = ast.parse(_RUNNER_SOURCE.read_text(encoding="utf-8"))
+        symbol = cr.CAPABILITY_MODULE_ABI["entrypoint_symbol"]
+        spellings = [node for node in ast.walk(tree)
+                     if isinstance(node, ast.Constant) and node.value == symbol]
+        self.assertEqual(len(spellings), 1,
+                         f"`{symbol}` is spelled {len(spellings)} times in the "
+                         "kernel runner; it belongs in the declaration only")
+
+    def test_the_call_site_passes_exactly_the_declared_arguments(self):
+        """The declaration governs the CALL, not merely the check. If the two
+        drifted apart, the kernel would verify one shape and then make another
+        -- and the check would be worse than useless, because it would report
+        the call as verified."""
+        tree = ast.parse(_RUNNER_SOURCE.read_text(encoding="utf-8"))
+        runner = [node for node in tree.body
+                  if isinstance(node, ast.FunctionDef)
+                  and node.name == "run_capability_proposal"]
+        self.assertEqual(len(runner), 1)
+        calls = [node for node in ast.walk(runner[0])
+                 if isinstance(node, ast.Call)
+                 and isinstance(node.func, ast.Name)
+                 and node.func.id == "propose"]
+        # Assert the selection is non-empty BEFORE reading anything off it: an
+        # empty list would make every assertion below pass vacuously.
+        self.assertEqual(len(calls), 1,
+                         "expected exactly one call of the bound proposal step")
+        declared = cr.CAPABILITY_MODULE_ABI["entrypoint_positional_params"]
+        self.assertEqual(len(calls[0].args), len(declared))
+        self.assertEqual(calls[0].keywords, [])
 
 
 if __name__ == "__main__":
