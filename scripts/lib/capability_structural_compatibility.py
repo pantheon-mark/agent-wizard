@@ -10,9 +10,11 @@ leaves it. Everything else about a capability -- its adapter, its contract, its
 read-only facade, its zone membership -- is emitted complete and wired.
 
 So a project can be entirely gate-clean and still have a capability that cannot
-do anything, and until this existed nothing said so before a trial was
-attempted. Worse, a check that only asked whether the step EXISTS would report a
-freshly scaffolded capability as ready, because the scaffold emits the symbol.
+do anything, and this says so. What it adds is narrower than "nothing knew": the
+kernel finds out, loudly, at the moment it tries to run the step, so what is new
+here is the TIMING -- before a trial rather than during one. And a check that
+only asked whether the step EXISTS would report a freshly scaffolded capability
+as ready, because the scaffold emits the symbol.
 
 THE THREE STATES ARE THE KERNEL'S OWN THREE, not a taxonomy invented here
 -------------------------------------------------------------------------
@@ -27,8 +29,12 @@ and says each of them in plain language:
 
 This classifier answers the same question at build time, before a trial is
 attempted, so the operator learns it from a check rather than from a failed run.
-It deliberately mirrors those three and adds no fourth: a fourth state here
-would be a distinction the thing that actually runs cannot make.
+It deliberately mirrors those three and adds no fourth: a fourth READINESS
+state would be one this check has no way to support, because these three are the
+whole of what reading the source establishes. (The kernel draws finer
+distinctions than three when it BINDS -- a step it cannot call is refused
+separately -- but those are questions about the call shape, which this
+deliberately leaves to it; see below.)
 
 WHAT `structurally_compatible` CLAIMS, AND WHAT IT DOES NOT
 -----------------------------------------------------------
@@ -36,9 +42,9 @@ It claims exactly this: the capability declares the step the project's own
 kernel says it calls, and that step is not the placeholder the scaffold emits.
 
 It is NOT a claim that the capability will run, and the verdict is not named as
-though it were. Nothing readable from source can establish that: the step's
-logic may be wrong, half-written, or write nothing useful, and none of that is
-visible here. Naming this verdict after running would be the same overclaim this
+though it were. Nothing this reads establishes that: the step's logic may be
+wrong, half-written, or write nothing useful, and none of that is visible in
+what it looks at. Naming this verdict after running would be the same overclaim this
 mechanism exists to correct -- a check whose name promises more than its inputs
 support.
 
@@ -46,8 +52,11 @@ It is also NOT a check of the call shape. The kernel checks, at the moment it
 binds, that the step can accept what it is handed and that it names its inputs
 in the declared order, and the kernel is the ONE implementation of that check. A
 static second opinion here would be two implementations of one decision that
-could disagree -- for instance about a decorated step, where only the running
-one is right. So this classifier reads the declaration for the step's NAME and
+could disagree -- a decorated step is the obvious candidate, since what a
+reader sees in the source and what the interpreter ends up holding need not
+match. That case is reasoning rather than something measured here, and the
+objection to a second implementation does not rest on it. So this classifier
+reads the declaration for the step's NAME and
 leaves the call shape to the code that does the calling.
 
 WHY THE CONTRACT IS READ OFF THE PROJECT'S OWN KERNEL
@@ -78,9 +87,10 @@ behalf -- would be manufacturing the one thing a person is supposed to supply.
 
 BLOCKING IS PER-CAPABILITY
 --------------------------
-A verdict is about one capability. It bears on that capability's trial and its
-approval for live use, and on nothing else: not on other capabilities and not on
-read-only work.
+A verdict is about one capability and says nothing about any other. It is
+INTENDED to bear on that capability's trial and its approval for live use and on
+nothing else -- not on other capabilities, not on read-only work -- but that is a
+property of how a caller uses it, and today there is no caller; see below.
 
 EVERY refusal names a repair, but NOT the same repair, and anyone building an
 operator surface from these needs the difference. When the capability itself is
@@ -91,7 +101,9 @@ step this cannot see into -- neither exit applies, and the refusal names a
 repair for the thing that actually stopped it instead. `state` is what tells
 those apart: the two exits go with `ABSENT` and `PLACEHOLDER`, and only those.
 An earlier version of this paragraph said both exits were named in every
-refusal, which was false for the thirteen refusing paths that report `None`.
+refusal, which was false for every refusing path that reports `None` -- most of
+them, on either way of counting: refusal sites in this file, or the shapes the
+tests reach. (It first said "thirteen", a number that matched neither.)
 
 THIS MODULE BLOCKS NOTHING BY ITSELF, and the distinction matters to whoever
 wires it up. It returns verdicts and writes nothing; what a refusing verdict
@@ -289,7 +301,10 @@ def _read_declared_entrypoint_symbol(project_root: Path) -> str:
 
 #: Returned by ``_bound_names`` for ``from x import *``, which may bind ANY name
 #: and says which ones nowhere in this file. Not a legal identifier, so it can
-#: never collide with a real one.
+#: never collide with a real one. Callers must keep it distinct from a name they
+#: actually saw bound -- it means "possibly", and a caller that reads it as
+#: "yes" states a binding this file cannot see. ``_resolve_step`` keeps that
+#: distinction as a separate outcome; see its ``_STEP_MAYBE_IMPORTED``.
 _ANY_NAME = "*"
 
 #: Statements that open a scope of their own. A name bound inside one is not the
@@ -322,8 +337,10 @@ def _module_scope_statements(body: List[ast.stmt], conditional: bool = False):
     The descent is written generically -- statement children, then the statement
     children of non-expression helper nodes -- rather than by naming statement
     types. That is deliberate: ``except`` handlers and ``match`` cases both carry
-    statement bodies without being statements themselves, and a list of type
-    names would silently stop covering whatever the language adds next. It also
+    statement bodies without being statements themselves -- and ``match`` is the
+    worked example of a named list falling behind, because it was missing from
+    the one that used to be here. A generic rule cannot fall behind the same
+    way, which is the argument for it; what the language adds next is a guess. It also
     keeps this readable on an interpreter whose ``ast`` has no ``Match`` at all.
     """
     for node in body:
@@ -355,9 +372,10 @@ def _bound_names(node: ast.AST) -> Tuple[str, ...]:
 
     NOT RECOGNISED: a loop variable, a ``with ... as`` target, tuple unpacking,
     ``globals()``, or a call that installs the name while the module runs. A
-    step bound one of those ways reads as absent, which is the one direction
-    this list is still wrong in -- said plainly here rather than left for
-    someone to find.
+    step bound one of those ways reads as absent, which is a direction this
+    list is still wrong in -- known, and said plainly here rather than left for
+    someone to find. It is not offered as the only one: this list is what has
+    been thought of, not a proof of coverage.
     """
     if isinstance(node, _SCOPE_OPENERS):
         return (node.name,)
@@ -382,13 +400,24 @@ def _deleted_names(node: ast.AST) -> Tuple[str, ...]:
     return ()
 
 
-#: What ``_resolve_step`` concluded. Deliberately NOT a fourth classification
-#: state -- these are internal, and the caller maps the three non-readable ones
-#: onto answers this module already had: ``ABSENT``, or a ``state=None`` refusal.
-_STEP_UNBOUND = "unbound"          # nothing binds the name
+#: What ``_resolve_step`` concluded. Deliberately NOT extra classification
+#: states -- these are internal, and the caller maps every non-readable one onto
+#: an answer this module already had: ``ABSENT``, or a ``state=None`` refusal.
+#:
+#: THE OUTCOMES THAT FOUND SOMETHING ARE KEPT SEPARATE BECAUSE THEY DIFFER IN
+#: WHAT IS KNOWN, not merely in wording. Two of those three cannot say the step
+#: is there:
+#: `_STEP_CONDITIONAL` knows a statement binding it exists but not whether it
+#: runs; `_STEP_MAYBE_IMPORTED` knows only that a wildcard import could have
+#: brought it in. Only `_STEP_ELSEWHERE` has actually seen the name bound. A
+#: single outcome for all three would force one sentence on three different
+#: states of knowledge, and the sentence would have to be either the certain one
+#: (wrong twice) or the hedged one (needlessly vague once).
+_STEP_UNBOUND = "unbound"          # nothing seen that could bind the name
 _STEP_READABLE = "readable"        # a plain top-level def, whose body can be read
-_STEP_ELSEWHERE = "elsewhere"      # bound for certain, but not by a readable def
+_STEP_ELSEWHERE = "elsewhere"      # the name IS bound, by something unreadable here
 _STEP_CONDITIONAL = "conditional"  # the last thing to bind or unbind it may not run
+_STEP_MAYBE_IMPORTED = "maybe"     # a wildcard import may or may not have bound it
 
 
 def _resolve_step(tree: ast.Module,
@@ -419,21 +448,32 @@ def _resolve_step(tree: ast.Module,
     legitimate ``try: from ._fast import propose_operations / except ImportError:
     from ._slow import propose_operations`` fallback by calling it absent. Both
     arms genuinely bind; what this cannot do is read the body of whichever wins.
-    So that shape resolves as conditional -- refused, but told plainly that the
-    step exists and cannot be read from here, never that it is missing.
+    So that shape resolves as conditional -- refused, but never told that the
+    step is missing.
+
+    ★ A WILDCARD IMPORT IS ITS OWN OUTCOME, and the reason is the whole subject
+    of this module. ``from x import *`` may bind the step or may not; which it
+    does lives in a file this never opens. Folding it in with a binding that was
+    actually SEEN would put the sentence "this capability does have a step" in
+    front of an operator whose ``_steps`` module contains no such thing --
+    stating as fact something the code explicitly cannot establish. It gets
+    ``_STEP_MAYBE_IMPORTED``, and a sentence that hedges to match.
     """
     outcome = _STEP_UNBOUND
     definition = None
     for node, conditional in _module_scope_statements(tree.body):
         names = _bound_names(node)
-        binds = entrypoint_symbol in names or _ANY_NAME in names
+        names_it = entrypoint_symbol in names
+        may_bind_anything = _ANY_NAME in names
         unbinds = entrypoint_symbol in _deleted_names(node)
-        if not (binds or unbinds):
+        if not (names_it or may_bind_anything or unbinds):
             continue
         if conditional:
             outcome, definition = _STEP_CONDITIONAL, None
         elif unbinds:
             outcome, definition = _STEP_UNBOUND, None
+        elif not names_it:
+            outcome, definition = _STEP_MAYBE_IMPORTED, None
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             outcome, definition = _STEP_READABLE, node
         else:
@@ -473,8 +513,9 @@ def _is_emitter_stub(step: ast.AST, stub: Any) -> bool:
 
 def classify_capability(project_root: Any, capability_id: str) -> CapabilityCompatibility:
     """Classify ONE declared capability. The single implementation of this
-    decision -- everything else in this module, and every consumer of it, comes
-    through here.
+    decision: nothing else in this module decides it, and a consumer wanting it
+    decided is meant to come through here rather than read source for itself.
+    (There is no consumer yet -- see the module docstring.)
 
     Reads two files and runs nothing: the project's own kernel, for the name of
     the step it calls, and the capability's own module, for what is bound to
@@ -539,8 +580,8 @@ def classify_capability(project_root: Any, capability_id: str) -> CapabilityComp
             capability_id=capability_id, state=ABSENT,
             structurally_compatible=False,
             reason=(f"`{capability_id}` has no step that works out what to "
-                    f"change -- nothing in its own file defines "
-                    f"`{entrypoint_symbol}`, so it has nothing to propose. "
+                    f"change -- nothing this can find in its own file provides "
+                    f"a `{entrypoint_symbol}`, so it has nothing to propose. "
                     f"{_EXITS}"))
     if outcome == _STEP_ELSEWHERE:
         # Bound for certain, but not by anything whose body this can read --
@@ -558,6 +599,20 @@ def classify_capability(project_root: Any, capability_id: str) -> CapabilityComp
                     f"capability needs to be rebuilt so that `{entrypoint_symbol}` "
                     "is written as an ordinary function at the top level of its "
                     "own file."))
+    if outcome == _STEP_MAYBE_IMPORTED:
+        # A wildcard import MIGHT have brought the step in. Saying it did would
+        # assert something only the other file knows, and this never opens it;
+        # saying nothing is here would deny a step that may well exist. The
+        # sentence hedges because the knowledge does.
+        return CapabilityCompatibility(
+            capability_id=capability_id, state=None,
+            structurally_compatible=False,
+            reason=(f"`{capability_id}` may or may not have a step called "
+                    f"`{entrypoint_symbol}`: its file pulls in everything from "
+                    "somewhere else at once, so this cannot see whether a step "
+                    "is among what it pulls in. Fix step: this capability needs "
+                    f"to be rebuilt so that `{entrypoint_symbol}` is written as "
+                    "an ordinary function at the top level of its own file."))
     if outcome == _STEP_CONDITIONAL:
         # Written, but under something that may or may not happen -- so whether
         # this capability ends up with a step at all is not settled by its
@@ -566,12 +621,13 @@ def classify_capability(project_root: Any, capability_id: str) -> CapabilityComp
         return CapabilityCompatibility(
             capability_id=capability_id, state=None,
             structurally_compatible=False,
-            reason=(f"`{capability_id}` does have a step called "
-                    f"`{entrypoint_symbol}`, but whether it is there when the "
-                    "capability runs depends on what happens as the file loads "
-                    "-- it is written, brought in, or removed again inside "
-                    "something conditional -- so there is no way to tell from "
-                    "here whether it has been finished. Fix step: this "
+
+            reason=(f"`{capability_id}` may or may not have a step called "
+                    f"`{entrypoint_symbol}` when it runs: one is written, "
+                    "brought in, or removed again inside something conditional, "
+                    "so whether it is there at all depends on what happens as "
+                    "the file loads -- and there is no way to tell from here "
+                    "whether it has been finished. Fix step: this "
                     f"capability needs to be rebuilt so that `{entrypoint_symbol}` "
                     "is written as an ordinary function at the top level of its "
                     "own file, not inside a condition."))

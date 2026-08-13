@@ -15,10 +15,12 @@ What is under test, stated as properties rather than as functions:
   3. THE POPULATION IS THE DECLARED INVENTORY, NEVER A FILENAME LISTING. A
      capability module on disk that no descriptor declares is not classified;
      a declared capability with no module on disk IS.
-  4. NOTHING PASSES BY DEFAULT. Every way the question can fail to be
-     answerable -- no kernel, a kernel that declares no contract, an
-     unreadable or unparseable capability module, a proposal step that is not
-     an ordinary function -- yields `structurally_compatible = False`.
+  4. NOTHING PASSES BY DEFAULT. Only a step that was read and found written
+     yields `structurally_compatible = True`; every other outcome refuses. The
+     ways the question can fail to be answerable are enumerated in
+     `_REFUSAL_SCENARIOS` below rather than listed here, so the list cannot
+     fall behind the code -- an earlier version of this sentence named four
+     and had gone stale by three.
 
 The shapes the fixtures use are the ones MEASURED on a real operator project,
 not invented: one real capability has no proposal step at all, and the other
@@ -238,8 +240,13 @@ class TestThreeStates(unittest.TestCase):
 
 class TestWhereAStepCountsAsWritten(unittest.TestCase):
     """Which module-scope bindings are seen, and what is said when one is seen
-    but cannot be read. The rule being enforced is that no refusal may deny a
-    step the operator did write."""
+    but cannot be read.
+
+    The rule being enforced is that no refusal may deny a step the operator did
+    write -- BOUNDED by what `_bound_names` can see, which its own docstring
+    enumerates and which does not cover every way a name can be bound. Where it
+    cannot see one, the refusal is wrong in exactly that way; the tests below
+    are the forms that were closed, not a proof there are no others."""
 
     def test_a_step_brought_in_from_another_file_is_not_called_missing(self):
         """`from ._steps import propose_operations` is a step the operator
@@ -274,6 +281,29 @@ class TestWhereAStepCountsAsWritten(unittest.TestCase):
         self.assertIsNone(verdict.state)
         self.assertFalse(verdict.structurally_compatible)
         self.assertIn("Fix step:", verdict.reason)
+
+    def test_a_star_import_does_not_assert_a_step_the_file_cannot_see(self):
+        """★ The certainty, not the direction. Refusing was already right; the
+        sentence was not. `from ._steps import *` where `_steps` has no such
+        step leaves the operator with NO step -- so a message saying they "do
+        have" one states as fact the one thing this cannot establish, since the
+        file it would have to read is one this never opens."""
+        source = "from ._steps import *\n"
+        with TemporaryDirectory() as tmp:
+            verdict = csc.classify_capability(
+                _make_project(tmp, {"acme_row_sync": source}), "acme_row_sync")
+        self.assertNotIn("does have a step", verdict.reason)
+        self.assertIn("may or may not have a step", verdict.reason)
+
+    def test_a_named_import_may_still_say_the_step_is_there(self):
+        """The other half of the same rule, so the hedge is not applied where it
+        is not owed: `from ._steps import propose_operations` DOES bind the
+        name, and this file can see that it does."""
+        source = "from ._steps import propose_operations\n"
+        with TemporaryDirectory() as tmp:
+            verdict = csc.classify_capability(
+                _make_project(tmp, {"acme_row_sync": source}), "acme_row_sync")
+        self.assertIn("does have a step", verdict.reason)
 
     def test_a_step_written_under_a_dead_branch_does_not_read_as_written(self):
         """★ THE FALSE GREEN THIS CLASS WAS REBUILT AROUND. An earlier version
@@ -317,8 +347,16 @@ class TestWhereAStepCountsAsWritten(unittest.TestCase):
     def test_an_import_fallback_is_refused_honestly_not_called_missing(self):
         """★ THE SHAPE THAT MUST NOT BE OVER-REFUSED. Both arms genuinely bind,
         and this is a legitimate thing to write. What this check cannot do is
-        read the body of whichever one wins -- so it says the step is there and
-        cannot be read from here, and it never says the step is missing."""
+        read the body of whichever one wins -- so it refuses, and what it must
+        never do is say the step is missing.
+
+        It is told with a hedge ("may or may not"), and for THIS shape the hedge
+        is slightly pessimistic: both arms really do bind, so a step will be
+        there. Distinguishing "every arm binds" from "one arm binds" needs
+        dataflow analysis this does not do, and the honest sentence for the
+        class is the cautious one. Asserted as "does not deny the step" rather
+        than as an exact phrase, so the wording can be improved without this
+        test having to be edited to keep up."""
         source = ("try:\n"
                   "    from ._fast import propose_operations\n"
                   "except ImportError:\n"
@@ -329,7 +367,8 @@ class TestWhereAStepCountsAsWritten(unittest.TestCase):
         self.assertNotEqual(verdict.state, csc.ABSENT)
         self.assertIsNone(verdict.state)
         self.assertFalse(verdict.structurally_compatible)
-        self.assertIn("does have a step called", verdict.reason)
+        self.assertNotIn("has no step", verdict.reason)
+        self.assertIn("propose_operations", verdict.reason)
         self.assertIn("Fix step:", verdict.reason)
 
     def test_a_later_unconditional_definition_still_wins(self):
@@ -476,7 +515,12 @@ class TestPopulationIsTheDeclaredInventory(unittest.TestCase):
 
 
 class TestNothingPassesByDefault(unittest.TestCase):
-    """Every way the question can fail to be answerable refuses."""
+    """Ways the question can fail to be answerable, and what each one says.
+
+    Not a claim to enumerate them all -- `_REFUSAL_SCENARIOS` is where the
+    population lives, and even that is a table someone maintains rather than a
+    proof of coverage. These are the individual cases worth their own
+    assertion."""
 
     def test_a_project_with_no_kernel_refuses(self):
         with TemporaryDirectory() as tmp:
@@ -730,8 +774,15 @@ _REFUSAL_SCENARIOS = (
 
 
 def _refusing_verdict_sites():
-    """How many places the module builds a REFUSING verdict, counted from its
-    own source. Derived rather than written down, so it tracks the code."""
+    """How many places the module builds a verdict that is not a guaranteed
+    pass, counted from its own source. Derived rather than written down, so it
+    tracks the code and there is no number here to bump.
+
+    Counts every ``CapabilityCompatibility(...)`` whose ``structurally_compatible``
+    is anything OTHER than a literal ``True`` -- rather than only a literal
+    ``False``. The narrower form would let a site whose value is computed drop
+    out of the count and silently lower the floor below, which is the direction
+    that matters: a floor is only worth having if new refusals raise it."""
     tree = ast.parse(Path(csc.__file__).read_text(encoding="utf-8"))
     sites = 0
     for node in ast.walk(tree):
@@ -739,9 +790,9 @@ def _refusing_verdict_sites():
                 and node.func.id == "CapabilityCompatibility"):
             continue
         for kw in node.keywords:
-            if (kw.arg == "structurally_compatible"
-                    and isinstance(kw.value, ast.Constant)
-                    and kw.value.value is False):
+            if kw.arg != "structurally_compatible":
+                continue
+            if not (isinstance(kw.value, ast.Constant) and kw.value.value is True):
                 sites += 1
     return sites
 
@@ -759,11 +810,14 @@ class TestEveryRefusalNamesARepair(unittest.TestCase):
     nine-mutation sweep without anything going red. A test whose population
     cannot contain the defect cannot find it, however strong its assertion.
 
-    So the scenarios above reach every refusing path deliberately, and the
-    assertion is keyed on the STATE, because the two kinds owe different
-    promises: a capability that is absent or unfinished owes the operator the
-    two exits (write the step, or retire it), while a check that could not run
-    owes a `Fix step:` for the thing that stopped it.
+    So the scenarios above are chosen to reach the refusing paths, deliberately
+    and broadly -- though the table is maintained by hand and does not PROVE it
+    reaches all of them; `test_the_scenario_table_has_not_fallen_far_behind_the_code`
+    says exactly how far that goes. The assertion is keyed on the STATE, because
+    the two kinds owe different promises: a capability that is absent or
+    unfinished owes the operator the two exits (write the step, or retire it),
+    while a check that could not run owes a `Fix step:` for the thing that
+    stopped it.
     """
 
     def test_every_refusing_path_names_a_repair(self):
@@ -793,21 +847,31 @@ class TestEveryRefusalNamesARepair(unittest.TestCase):
         self.assertIn(csc.ABSENT, states)
         self.assertIn(csc.PLACEHOLDER, states)
 
-    def test_the_population_keeps_up_with_the_refusals_in_the_code(self):
-        """Breadth, not just presence. The test above proves each KIND of
-        refusal is represented; it would still pass if all but one `state=None`
-        scenario were deleted. This holds the table against a count taken from
-        the module's own source, so adding a refusing verdict without a scenario
-        -- or gutting the table -- fails here.
+    def test_the_scenario_table_has_not_fallen_far_behind_the_code(self):
+        """A FLOOR, and nothing more than a floor -- said exactly, because an
+        earlier version of this docstring claimed a detection it does not have.
 
-        BOUND, because this is a floor and not a mapping: it does not prove
-        which sites are reached, only that the population has not fallen behind
-        the code. `test_every_refusing_path_names_a_repair` is what actually
-        exercises them."""
+        WHAT IT CATCHES: the table collapsing. The sibling test above proves
+        each KIND of refusal is represented and would still pass with all but
+        one `state=None` scenario deleted; this fails once the table drops below
+        the number of not-guaranteed-pass verdicts the module builds.
+
+        WHAT IT DOES NOT CATCH, measured rather than assumed: adding ONE
+        refusing verdict without a scenario. There is slack, and the slack is
+        structural -- several scenarios funnel through the same construction
+        site (every kernel-read failure arrives at one of them), so scenarios
+        legitimately outnumber sites and the gap is not a defect to close. A
+        site can therefore exist with no scenario of its own while this stays
+        green; site coverage is not what this measures.
+
+        Both sides are derived, so there is no number in this file to bump when
+        either changes. `test_every_refusing_path_names_a_repair` is what
+        actually exercises the paths."""
         self.assertGreaterEqual(
             len(_REFUSAL_SCENARIOS), _refusing_verdict_sites(),
-            "the module builds more refusing verdicts than this table has "
-            "scenarios -- a refusing path has been added without one")
+            "the scenario table has fallen below the number of refusing "
+            "verdicts the module builds -- it has been gutted, or a batch of "
+            "refusing paths landed with no scenarios at all")
 
 
 class TestTheClaimIsBounded(unittest.TestCase):
@@ -821,9 +885,8 @@ class TestTheClaimIsBounded(unittest.TestCase):
 
     def test_the_word_runnable_appears_nowhere_in_this_mechanism(self):
         """The word this mechanism replaces. A check that says "runnable" is
-        claiming the capability will run, which nothing read from source can
-        establish -- and that overclaim is what this classifier exists to
-        correct."""
+        claiming the capability will run, which nothing this reads establishes
+        -- and that overclaim is what this classifier exists to correct."""
         source = Path(csc.__file__).read_text(encoding="utf-8")
         self.assertNotIn("runnable", source.lower())
 
