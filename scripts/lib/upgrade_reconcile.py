@@ -2727,11 +2727,23 @@ def record_capability_compatibility_state(
             "to_version": to_version,
             "kind": _COMPATIBILITY_NOT_RECORDED_KIND,
             "reason": not_recorded_message,
+            # SELF-CONTAINED, and that is a requirement rather than a style
+            # preference. The single renderer that turns a queue entry into
+            # operator-facing words returns the suggested next step and DROPS the
+            # reason whenever a next step exists, so this string is the whole of
+            # what an operator reads on the surface that outlives the terminal.
+            # It therefore carries the cause and its fix -- the recorder's own
+            # sentence, which names which of the three things went wrong and what
+            # to do about that one -- and only then the re-run. Re-running clears
+            # none of the three by itself; naming it alone would be an
+            # instruction that, performed exactly as written, leaves the operator
+            # exactly where they were. Both sibling recorders on this queue are
+            # self-contained for the same reason.
             "suggested_next_step": (
-                "Do what the note above says, then ask your assistant to run "
-                "`wizard reconcile`. That runs this check again against what is "
-                "installed now. This entry clears by itself once the check has "
-                "been recorded."),
+                f"{not_recorded_message} The way to run this check again is to "
+                "ask your assistant to run `wizard reconcile`, which runs it "
+                "against what is installed now. This entry clears by itself once "
+                "the check has been recorded."),
             "status": "pending",
         })
 

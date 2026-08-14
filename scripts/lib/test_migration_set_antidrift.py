@@ -454,7 +454,11 @@ class StructuralCompatibilityIsRecordedByTheRealEntryPoint(unittest.TestCase):
                          "nothing durable says the check was not recorded")
         self.assertEqual(blocking[0]["reason"],
                          result.capability_compatibility_not_recorded)
-        self.assertIn("could not be", upgrade_reconcile.render_reconcile_result(result),
+        # The MESSAGE, not a fragment of it: "could not be" also occurs in the
+        # adapter-enrolment line this function can render, so a substring that
+        # loose could pass on text about something else entirely.
+        self.assertIn(result.capability_compatibility_not_recorded,
+                      upgrade_reconcile.render_reconcile_result(result),
                       "a durable blocking entry that no surface names is a "
                       "silent switch-off")
 
@@ -477,6 +481,41 @@ class StructuralCompatibilityIsRecordedByTheRealEntryPoint(unittest.TestCase):
             {e.get("kind") for e in blocking},
             "the entry is on the queue but the project-wide selector does not "
             "treat it as blocking, so nothing is actually held back")
+
+    def test_the_durable_surface_names_a_step_that_can_be_performed(self):
+        """The durable text is NOT the text the terminal printed, and assuming it
+        was is how this entry ended up naming nothing.
+
+        The one renderer that turns a queue entry into operator-facing words
+        returns the suggested next step and DROPS the reason whenever a next step
+        exists. So the durable surface showed "do what the note above says" with
+        no note above it, followed by a re-run -- and re-running clears NONE of
+        the three causes on its own: the cause's own fix has to happen first.
+        That is a blocking entry whose instruction, performed exactly as written,
+        leaves the operator where they were.
+
+        The whole reason for writing a durable entry at all is that the printed
+        line scrolls away. Keeping the half that cannot be acted on and dropping
+        the half that can defeats it, so this asserts the cause AND its fix reach
+        the surface that survives."""
+        from external_write import _ext_write_state
+
+        root = self._project(descriptor_text="{not json")
+        result = self._reconcile(root)
+        entry = [e for e in self._queue(root)
+                 if e.get("kind") == "capability_compatibility_not_recorded"][0]
+        # The REAL renderer, and its non-bypass branch is the one this entry
+        # takes -- asserted, because the bypass branch would substitute a fixed
+        # sentence and this test would then be about a string nobody reads.
+        self.assertFalse(_ext_write_state.is_bypass_writer_entry(entry))
+        rendered = _ext_write_state.describe_blocking_entry(entry)
+        self.assertIn(
+            result.capability_compatibility_not_recorded, rendered,
+            "the durable surface drops what went wrong and the fix for it, "
+            "leaving an instruction the operator cannot act on")
+        self.assertNotIn(
+            "note above", rendered,
+            "the durable surface points at a note that is not on it")
 
     def test_the_not_recorded_entry_clears_once_the_list_is_repaired(self):
         """Set-reconciled, never append-only. An entry that outlives its cause is
