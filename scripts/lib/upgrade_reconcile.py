@@ -598,6 +598,16 @@ class ReconcileResult:
         notice to be written, or the terminal line to print, on its own. Split from the
         field above after the single-field form erased the correction from the one notice
         path the standalone ``reconcile`` route overwrites every run.
+
+    capability_compatibility_not_recorded: the recorder's own sentence when this pass did
+        NOT write the structural-compatibility record, and None when it did. Not an
+        error channel -- nothing raises on any of the three ways it can happen, which is
+        exactly what makes ignoring it silent: the pass wrote nothing, left any earlier
+        record as it was, and would otherwise report a completed step. Set-reconciled
+        every call (see ``record_capability_compatibility_state``), so it clears to None
+        on the next run once the check records. Must be surfaced by
+        ``render_reconcile_result``: it names a durable, blocking queue entry, and a
+        field that writes blocking state but renders nothing is a silent switch-off.
     """
     operator_project_path: str
     from_version: str
@@ -617,6 +627,7 @@ class ReconcileResult:
     tripwire_refusals: List[Dict[str, Any]] = field(default_factory=list)
     withdrawn_continuity_claim_files: List[str] = field(default_factory=list)
     withdrawn_continuity_claims_newly_named: List[str] = field(default_factory=list)
+    capability_compatibility_not_recorded: Optional[str] = None
 
     @property
     def any_affected(self) -> bool:
@@ -2584,6 +2595,143 @@ def record_adapter_enrolment_state(
                 "Until it is readable, this upgrade cannot safely tell which "
                 "adapters still need updating, so it has stopped rather than "
                 "guessing."),
+            "status": "pending",
+        })
+
+    if kept == existing:
+        return
+    _atomic_write(path, json.dumps(kept, indent=2, ensure_ascii=False,
+                                   sort_keys=True) + "\n")
+
+
+#: The one kind ``record_capability_compatibility_state`` owns. Spelled once,
+#: here, and read from here by everything that adds or removes it.
+_COMPATIBILITY_NOT_RECORDED_KIND = "capability_compatibility_not_recorded"
+
+
+def _declares_capabilities(operator_project_dir: Path) -> bool:
+    """Whether this project has a capability inventory AT ALL.
+
+    THE BOUND ON A FAIL-CLOSED CHECK'S INPUT SET, and it is here because the
+    unbounded form was measured and was wrong. The compatibility record exists to
+    answer a check that only ever asks about a DECLARED capability, so a project
+    that declares none has nothing that check can refuse -- and "nothing was
+    recorded" is not a finding about it. Quantified over every project instead,
+    the durable block fired on every project with no capability kernel, which
+    includes every build that does not write back at all.
+
+    Measured, with the population stated: of this toolkit's own tests, FIFTEEN
+    went red under the unbounded form. TWELVE were projects with no capability
+    inventory at all, and those are the ones this bound is for. The other THREE
+    declare a capability while carrying no file to run it, which this still
+    reports -- correctly, and with a repair that clears it, since installing that
+    file is what an update does.
+
+    A PRESENCE QUESTION, NOT A SECOND READING. This does not parse the inventory
+    or decide anything about its contents -- the classifier is the one reader of
+    that. It asks only whether the file is there, which is the same distinction
+    the classifier's own loader draws: a genuinely missing inventory means the
+    project declares no capabilities, which is a complete and true answer, while
+    a file that is present and damaged is a project whose declarations are
+    unknown -- and unknown owes a record.
+
+    ``os.stat``, never a truth-test on the path: a file that is there and cannot
+    be opened must not read as one that is not there. Those are opposite facts,
+    and here they point at opposite answers, so the unreadable case is treated as
+    present -- the fail-closed direction.
+    """
+    try:
+        os.stat(str(Path(operator_project_dir) / CAPABILITY_DESCRIPTOR_SET_REL))
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def record_capability_compatibility_state(
+    operator_project_dir: Path,
+    not_recorded_message: Optional[str],
+    *,
+    from_version: str,
+    to_version: str,
+) -> None:
+    """Persist "the structural-compatibility check was NOT recorded this run" as
+    durable, blocking, visible state -- set-reconciled from THIS run's outcome,
+    never append-only.
+
+    WHY A PASS THAT RECORDED NOTHING NEEDS ITS OWN DURABLE ENTRY. The recorder
+    returns rather than raises when it cannot write a verdict -- an unreadable
+    kernel, an inventory it could not read, a write that failed -- and in every
+    one of those it has written NOTHING and left any earlier record exactly as it
+    was. To anything that does not look at what it returned, that is
+    indistinguishable from a recorded pass: the upgrade reports success, the
+    record on disk is whatever it already was, and every capability edited since
+    then stays refused with nobody told why. Printing the reason is not enough,
+    for the reason this module already learned about a different field: the note
+    scrolls past and the project goes on reporting itself normal.
+
+    Mirrors ``record_adapter_enrolment_state`` -- read that docstring for the full
+    account of why this is set-reconciled. In short: an append-only recorder here
+    would be a PERMANENT block, because this kind carries no content hash the
+    stateless auto-reaper could clear (there is no single file whose editing
+    proves the check ran) and no canonical id an acceptance flow could match. The
+    only trustworthy clearing signal is "the check ran again and this time it
+    recorded" -- which is what rebuilding this kind's entry from
+    ``not_recorded_message`` on every call provides.
+
+    Call this UNCONDITIONALLY: passing None when the pass DID record is what
+    clears a previously written entry. Do not guard it with
+    ``if not_recorded_message:``.
+
+    ``reason`` is the recorder's own sentence, verbatim. It is not re-worded here
+    because it names which of the three things went wrong and the repair for that
+    one, and this function does not know which.
+
+    "BLOCKING" IS MEASURED, NOT ASSUMED. What makes an entry here hold a project
+    back is a selector in the emitted package, and which fields it reads is its
+    business, not this writer's. Driven for real against an entry this function
+    wrote, it classifies as one of the blocking writer states, so the word above
+    is earned; a test pins that, because the claim is about another module's
+    behaviour and would otherwise rot silently.
+
+    Single authority: only entries of this kind are added or removed; every other
+    entry is left exactly as found.
+    """
+    path = Path(operator_project_dir) / MIGRATION_QUEUE_REL
+    try:
+        existing = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+        if not isinstance(existing, list):
+            existing = []
+    except (json.JSONDecodeError, OSError):
+        existing = []
+
+    kept = [e for e in existing
+            if not (isinstance(e, dict)
+                    and e.get("kind") == _COMPATIBILITY_NOT_RECORDED_KIND)]
+
+    if not_recorded_message:
+        # Imported here rather than at module scope: this module is reached from
+        # the classifier's own import chain, so binding that chain at module
+        # scope would leave whichever module imported first holding a half-built
+        # copy of the other. Same convention as the migration set's own lazy
+        # imports. The path is READ from the writer that owns it, never
+        # re-spelled, so the entry always names the file that was not written.
+        from capability_compatibility_record import COMPATIBILITY_RECORD_REL
+        kept.append({
+            "mechanism_id": "capability_compatibility",
+            "writer_relpath": COMPATIBILITY_RECORD_REL,
+            "entrypoint_relpath": None,
+            "requested_at": _utcnow_iso(),
+            "from_version": from_version,
+            "to_version": to_version,
+            "kind": _COMPATIBILITY_NOT_RECORDED_KIND,
+            "reason": not_recorded_message,
+            "suggested_next_step": (
+                "Do what the note above says, then ask your assistant to run "
+                "`wizard reconcile`. That runs this check again against what is "
+                "installed now. This entry clears by itself once the check has "
+                "been recorded."),
             "status": "pending",
         })
 
@@ -5974,6 +6122,63 @@ def reconcile_upgrade(
         from_version=from_version, to_version=to_version,
     )
 
+    # WRITE DOWN WHAT THE ONE CLASSIFIER DECIDED about every capability this
+    # project declares, so the project's own pre-trial check can read it later.
+    # Those two never share a process, so the answer travels on disk.
+    #
+    # THIS CALL IS WHAT MAKES A SENTENCE IN THAT CHECK TRUE. It refuses a
+    # capability whose verdict is missing or no longer matches its code, and it
+    # names ONE repair to the operator: have this project updated with the
+    # wizard, which records this check. Take this call out and every one of those
+    # refusals names a repair that cannot clear it -- a state the operator has no
+    # way out of. Reached from both routes that sentence can mean: an
+    # `upgrade --apply`, and the standalone `reconcile` command an operator runs
+    # themselves after editing a capability, which is the ordinary case (editing
+    # a capability invalidates its verdict immediately).
+    #
+    # UNCONDITIONAL, and not part of any per-file loop. The check it feeds is
+    # never not-applicable -- it fires on every project that has no record yet --
+    # so a project this pass skipped is a project where every capability is
+    # refused. That rules out riding a loop with a population of its own: the
+    # adapter-migration pass above returns before its per-adapter loop when the
+    # enrolment manifest cannot be read, and a project in exactly that state
+    # still declares capabilities that still need recording.
+    #
+    # AFTER the library files are in place, not before. A verdict is bound to the
+    # bytes of the file that runs capabilities, so one recorded before an update
+    # replaces that file is stale the moment the update finishes -- and stale
+    # reads as refused. The apply delivers that file and returns before this
+    # whole pass is called, and this sits after every pass above that rewrites
+    # anything, so what is recorded is bound to the end state.
+    #
+    # The import is deferred into this function because the classifier this
+    # reaches imports this module back; binding it at module scope would leave
+    # whichever imported first holding a half-built copy of the other.
+    from capability_compatibility_record import record_capability_compatibility
+    compatibility_outcome = record_capability_compatibility(operator_project_dir)
+    # `recorded=False` IS A FAILED PASS, NOT A QUIET SUCCESS: nothing raised, and
+    # nothing was written either. Branch on it, or a silent no-op is reported as
+    # a completed step. The classifier RAISES when it cannot read which
+    # capabilities the project declares -- the recorder catches that and turns it
+    # into this outcome, which is what keeps a damaged inventory from taking down
+    # a pass whose whole job is to leave the project safe.
+    #
+    # BOUNDED to projects that declare capabilities, because the check this feeds
+    # can only ever refuse a declared one. Unbounded, this reported a problem on
+    # every project with no capability kernel -- see `_declares_capabilities` for
+    # what that measured. The recorder above still RUNS for every project; what is
+    # bounded is what counts as something to tell the operator about.
+    capability_compatibility_not_recorded = (
+        None if (compatibility_outcome.recorded
+                 or not _declares_capabilities(operator_project_dir))
+        else compatibility_outcome.operator_message)
+    # UNCONDITIONAL for the same set-reconciled reason as the recorder above it:
+    # passing None once the check records again is what clears the entry.
+    record_capability_compatibility_state(
+        operator_project_dir, capability_compatibility_not_recorded,
+        from_version=from_version, to_version=to_version,
+    )
+
     # The impact notice is written LAST, after the migration pass, so it can state
     # the re-acceptance consequence of an adapter edit this same pass made. It is
     # written whenever there is something to say -- a scanner-flagged mechanism OR
@@ -6051,7 +6256,8 @@ def reconcile_upgrade(
             # the wrong file.
             if (mechanisms or stale_acceptance_reset or predicate_stubs_scaffolded
                 or read_provisioner_violations or adapter_targets_blocking_reason
-                or undo_declaration_violations)
+                or undo_declaration_violations
+                or capability_compatibility_not_recorded)
             else None
         ),
         stale_acceptance_reset=stale_acceptance_reset,
@@ -6064,6 +6270,7 @@ def reconcile_upgrade(
         tripwire_refusals=tripwire_refusals,
         withdrawn_continuity_claim_files=withdrawn_continuity_claim_files,
         withdrawn_continuity_claims_newly_named=withdrawn_continuity_claims_newly_named,
+        capability_compatibility_not_recorded=capability_compatibility_not_recorded,
     )
 
 
@@ -6125,7 +6332,14 @@ def render_reconcile_result(result: ReconcileResult) -> str:
             # notice that names them is still on disk. Keying the guard on the wider
             # field instead would print "something to review" on every future reconcile,
             # forever, with nothing the operator can do to clear it.
-            or result.withdrawn_continuity_claims_newly_named):
+            or result.withdrawn_continuity_claims_newly_named
+            # SIXTH instance of the class this docstring enumerates, and it is
+            # joined here BEFORE it can become one: a pass that recorded no
+            # structural-compatibility verdict writes a durable blocking entry,
+            # and on an otherwise quiet project that entry is the only thing this
+            # run produced. Without it in this guard the terminal would print
+            # nothing while every capability in the project sits refused.
+            or result.capability_compatibility_not_recorded):
         return ""
     lines = ["", "Upgrade safety check found something to review:"]
     for m in result.mechanisms:
@@ -6264,6 +6478,12 @@ def render_reconcile_result(result: ReconcileResult) -> str:
             f"  - the list of adapters you have added "
             f"({_OPERATOR_ADAPTER_MANIFEST_REL}) could not be used this time: "
             f"{result.adapter_enrolment_blocking_reason}")
+    if result.capability_compatibility_not_recorded:
+        # The recorder's own sentence, repeated as it was written. Re-wording it
+        # here would be a second voice on a question this function does not
+        # answer, and the repair it names is specific to which of the three
+        # things went wrong -- which this function does not know.
+        lines.append(f"  - {result.capability_compatibility_not_recorded}")
     for _refusal in result.tripwire_refusals:
         # ONE line per refused wrapper on the surface the operator reads FIRST, so the
         # notice is not the only place this exists -- and it carries the SAME plain

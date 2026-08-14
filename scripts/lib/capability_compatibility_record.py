@@ -237,9 +237,16 @@ def record_capability_compatibility(project_root: Any) -> CompatibilityRecordOut
         any of these; that is deliberate, and it is exactly what makes ignoring
         the return value silent.
 
-    At the commit that introduced this function, nothing calls it. That is
-    deliberate sequencing, not an oversight, and it is the state this warning
-    exists to make impossible to leave behind.
+    WHERE IT IS CALLED FROM, so that the warning above can be checked rather
+    than trusted: the upgrade engine's reconcile pass, unconditionally, after
+    every pass that rewrites anything and after the library files are in place.
+    That one site is reached by both routes the refusal's sentence can mean --
+    an update that applies a new version, and the standalone reconcile command an
+    operator runs themselves, which is what makes the ordinary case (they edited
+    a capability, so its verdict no longer matches) recoverable without waiting
+    for a new version. It was written before any of that existed and said so
+    here; the sentence recording that state has been replaced by this one rather
+    than left to read as though it were still true.
     """
     root = Path(project_root)
 

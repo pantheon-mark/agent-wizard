@@ -48,6 +48,7 @@ from upgrade_reconcile import (  # noqa: E402
     _derive_owning_capability_at_reconcile,
     _missing_evidence_predicates_for_adapter,
     _write_paused_live_write_state,
+    _COMPATIBILITY_NOT_RECORDED_KIND,
     _GUARD_BEGIN,
     _guard_block,
     _relative_prefix,
@@ -165,6 +166,21 @@ def _iter_queue(queue):
             yield from entry
         else:
             yield entry
+
+
+def _capability_scoped(queue_entries):
+    """The queue entries an id-keying assertion is about.
+
+    Drops the project-wide structural-compatibility entry, which is keyed on the
+    CHECK it belongs to and never on a capability. A project that declares a
+    capability without carrying the file that runs capabilities gets one on every
+    pass -- correctly, since nothing could be recorded for it -- and several
+    fixtures below are exactly that shape. Folding it into an assertion about how
+    a CAPABILITY's entry is keyed would compare two different id spaces, so it is
+    excluded here rather than the assertion being loosened to tolerate it.
+    """
+    return [e for e in queue_entries
+            if e.get("kind") != _COMPATIBILITY_NOT_RECORDED_KIND]
 
 
 class _Base(unittest.TestCase):
@@ -2379,7 +2395,8 @@ class RealScaffoldFilenameMechanismIdJoinTests(_Base):
         # auto-closes the SAME queue entry (the migration-queue<->add-capability
         # coherence this fix must preserve).
         queue = json.loads((proj / MIGRATION_QUEUE_REL).read_text(encoding="utf-8"))
-        self.assertEqual({e["mechanism_id"] for e in queue}, {capability_id})
+        self.assertEqual({e["mechanism_id"] for e in _capability_scoped(queue)},
+                         {capability_id})
 
     def test_write_gate_refuses_the_resolved_op_kind_even_with_accepted_descriptor(self):
         capability_id = "acme_widget_deleter"
@@ -2577,7 +2594,8 @@ class RebuildForcesAcceptedFalseTests(_Base):
         # "not accepted AND migration pending" branch needed to see, to ensure the
         # marker (rather than treating this as "never accepted, nothing to do").
         queue = json.loads((proj / MIGRATION_QUEUE_REL).read_text(encoding="utf-8"))
-        self.assertEqual({e["mechanism_id"] for e in queue}, {"acme_widget_deleter"})
+        self.assertEqual({e["mechanism_id"] for e in _capability_scoped(queue)},
+                         {"acme_widget_deleter"})
 
     def test_idempotent_rerun_does_not_flip_accepted_or_duplicate_markers(self):
         proj = self._project_with_two_capabilities()
@@ -2744,7 +2762,8 @@ class ConformantRebuildStalenessTests(_Base):
         self.assertFalse(entries["acme_widget_sync"]["accepted"])
 
         queue = json.loads((proj / MIGRATION_QUEUE_REL).read_text(encoding="utf-8"))
-        self.assertEqual({e["mechanism_id"] for e in queue}, {"acme_widget_sync"})
+        self.assertEqual({e["mechanism_id"] for e in _capability_scoped(queue)},
+                         {"acme_widget_sync"})
 
         marker_dir = proj / PAUSED_MECHANISMS_DIR_REL
         self.assertTrue((marker_dir / "acme_widget_sync.pause").is_file())

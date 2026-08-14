@@ -90,7 +90,11 @@ BLOCKING IS PER-CAPABILITY
 A verdict is about one capability and says nothing about any other. It is
 INTENDED to bear on that capability's trial and its approval for live use and on
 nothing else -- not on other capabilities, not on read-only work -- but that is a
-property of how a caller uses it, and today there is no caller; see below.
+property of how a caller uses it rather than something this module can enforce.
+There is now one caller: the pass that writes these verdicts down for the
+project, which adds bindings and decides nothing. What a refusing verdict costs a
+capability is still decided further on, by the check that reads what was written,
+and that check asks about one declared capability at a time.
 
 EVERY refusal names a repair, but NOT the same repair, and anyone building an
 operator surface from these needs the difference. When the capability itself is
@@ -524,7 +528,8 @@ def classify_capability(project_root: Any, capability_id: str) -> CapabilityComp
     """Classify ONE declared capability. The single implementation of this
     decision: nothing else in this module decides it, and a consumer wanting it
     decided is meant to come through here rather than read source for itself.
-    (There is no consumer yet -- see the module docstring.)
+    (It is reached through ``classify_declared_capabilities`` by the pass that
+    records these verdicts for the project -- see the module docstring.)
 
     Reads two files and runs nothing: the project's own kernel, for the name of
     the step it calls, and the capability's own module, for what is bound to
