@@ -34,6 +34,10 @@ from unittest import mock
 # test_capability_health.py / test_external_write_acceptance_ceremony.py's own convention.
 _AGENTS_LIB = Path(__file__).resolve().parents[2] / "agents" / "lib"
 sys.path.insert(0, str(_AGENTS_LIB))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import capability_compatibility_record  # noqa: E402
+from capability_structural_compatibility import KERNEL_RUNNER_BASENAME as _KERNEL_RUNNER_BASENAME  # noqa: E402
 
 from external_write import capability_invariants  # noqa: E402
 from external_write.acceptance_ceremony import DEFAULT_AUDIT_LOG_PATH  # noqa: E402
@@ -351,6 +355,33 @@ class CapabilityInvariantsTestBase(unittest.TestCase):
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(_AGENTS_LIB / "external_write", dest)
 
+    def _record_structural_compatibility(self):
+        """Give this fixture project the recorded structural-compatibility
+        verdict check 8 requires, by running the WIZARD'S OWN recorder against
+        it -- the same call the update pass makes -- rather than hand-writing
+        the file it reads.
+
+        Two things have to be there first, and both are things a real operator
+        project always has: this project's copy of the module that runs
+        capabilities (the verdict is bound to its bytes) and the declared
+        capability inventory (the recorder's population). So call this AFTER
+        the fixture's capability source and descriptor set are written.
+
+        Check 8 is not N/A for anything, so every fixture that expects the
+        battery to pass needs this -- which is the mechanism working, not an
+        inconvenience: a project where nobody has recorded that check has not
+        had it done."""
+        kernel_dest = (self.project_root / "agents" / "lib" / "external_write"
+                       / _KERNEL_RUNNER_BASENAME)
+        if not kernel_dest.exists():
+            kernel_dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(_AGENTS_LIB / "external_write" / _KERNEL_RUNNER_BASENAME,
+                            kernel_dest)
+        outcome = capability_compatibility_record.record_capability_compatibility(
+            str(self.project_root))
+        self.assertTrue(outcome.recorded, outcome.operator_message)
+        return outcome
+
     def _assert_no_traceback(self, result):
         self.assertNotIn("Traceback", result.operator_message)
 
@@ -362,6 +393,7 @@ class TestFullyValidCapabilityPassesAll(CapabilityInvariantsTestBase):
             cap_id, _CLEAN_SOURCE.format(name="Acme Status Sync", op_kind=VALID_OP_KIND))
         self._write_descriptor_set([_base_descriptor_entry(cap_id)])
 
+        self._record_structural_compatibility()
         result = self._check(cap_id)
 
         self.assertTrue(result.ok, f"expected ok, got failures: {result.failures!r}")
@@ -376,6 +408,7 @@ class TestFullyValidCapabilityPassesAll(CapabilityInvariantsTestBase):
             cap_id, _CLEAN_SOURCE.format(name="Beta Priority Sync", op_kind=VALID_OP_KIND))
         self._write_descriptor_set([_base_descriptor_entry(cap_id)])
 
+        self._record_structural_compatibility()
         result = self._check(cap_id)
 
         self.assertTrue(result.ok, f"expected ok, got failures: {result.failures!r}")
@@ -697,6 +730,7 @@ class TestAdapterEvidencePredicatesCheckIndependent(CapabilityInvariantsTestBase
         )
         self._write_descriptor_set([_base_descriptor_entry(cap_id)])
 
+        self._record_structural_compatibility()
         result = self._check(cap_id)
 
         self.assertTrue(result.ok, f"expected ok, got failures: {result.failures!r}")
@@ -783,6 +817,7 @@ class TestAdapterEvidencePredicatesCheck7StructuralOnly(CapabilityInvariantsTest
             cap_id, _CLEAN_SOURCE.format(name="B2 Raising Stub Cap", op_kind=_B1_ADAPTER_OP_KIND))
         self._write_descriptor_set([_base_descriptor_entry(cap_id)])
 
+        self._record_structural_compatibility()
         result = self._check(cap_id)
 
         self.assertTrue(
@@ -824,6 +859,7 @@ class TestAdapterEvidencePredicatesSharedContractCoupling(CapabilityInvariantsTe
             cap_id, _CLEAN_SOURCE.format(name="B1 Coupling Baseline Cap", op_kind=_B1_ADAPTER_OP_KIND))
         self._write_descriptor_set([_base_descriptor_entry(cap_id)])
 
+        self._record_structural_compatibility()
         selfqa_result = self._check(cap_id)
         proof_result = validate_copy_run_proof(_b1_copy_run_proof())
 
@@ -844,6 +880,7 @@ class TestAdapterEvidencePredicatesSharedContractCoupling(CapabilityInvariantsTe
         # contract, with no other change, must make it required by BOTH gates.
         new_required = evidence.REQUIRED_EVIDENCE_PREDICATES + ("verify_b1_new_predicate_probe",)
         with mock.patch.object(evidence, "REQUIRED_EVIDENCE_PREDICATES", new_required):
+            self._record_structural_compatibility()
             selfqa_result = self._check(cap_id)
             proof_result = validate_copy_run_proof(_b1_copy_run_proof())
 
@@ -909,6 +946,7 @@ class TestAuditCheckPostAcceptanceOnly(CapabilityInvariantsTestBase):
             [_base_descriptor_entry(cap_id, accepted=True, phase_id=self.PHASE_ID)])
         self._write_audit_record(cap_id, self.PHASE_ID)
 
+        self._record_structural_compatibility()
         result = self._check(cap_id)
 
         self.assertFalse(
@@ -960,6 +998,7 @@ class TestMarkerResidueCheckIndependent(CapabilityInvariantsTestBase):
         self._write_audit_record(cap_id, self.PHASE_ID)
         # No marker written at all.
 
+        self._record_structural_compatibility()
         result = self._check(cap_id)
 
         self.assertFalse(any(f.startswith("Marker residue:") for f in result.failures))
@@ -1817,6 +1856,7 @@ class CapabilityInvariantsCLITests(CapabilityInvariantsTestBase):
             cap_id, _CLEAN_SOURCE.format(name="Cli All Pass Cap", op_kind=VALID_OP_KIND))
         self._write_descriptor_set([_base_descriptor_entry(cap_id)])
         self._stage_real_external_write()
+        self._record_structural_compatibility()
         module_name = f"{cap_id}_capability"
         test_source = f'''"""Fixture: real producer-entrypoint reference test (CLI fixture)."""
 

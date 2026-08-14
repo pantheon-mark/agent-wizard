@@ -61,6 +61,8 @@ from upgrade_reconcile import (  # noqa: E402
     reconcile_upgrade,
 )
 
+import capability_compatibility_record  # noqa: E402
+from capability_structural_compatibility import KERNEL_RUNNER_BASENAME  # noqa: E402
 from external_write import capability_invariants  # noqa: E402
 from external_write import contracts as contracts_mod  # noqa: E402
 from external_write import evidence  # noqa: E402
@@ -185,6 +187,22 @@ class ContractKernelSelfQAFailFastTests(unittest.TestCase):
             "blast_radius_cap": 5,
             "accepted": False,
         }]), encoding="utf-8")
+
+        # The self-QA battery also asks whether the wizard has recorded that
+        # this capability provides the step the project calls to work out what
+        # to change -- never N/A, so a fixture that expects the battery to pass
+        # needs it recorded. Recorded by the wizard's OWN recorder against this
+        # fixture, after its capability source and descriptor set exist, with
+        # this project given the copy of the capability-running module every
+        # real operator project has.
+        kernel_dest = (self.project_root / "agents" / "lib" / "external_write"
+                       / KERNEL_RUNNER_BASENAME)
+        kernel_dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(_AGENTS_LIB / "external_write" / KERNEL_RUNNER_BASENAME,
+                        kernel_dest)
+        outcome = capability_compatibility_record.record_capability_compatibility(
+            str(self.project_root))
+        assert outcome.recorded, outcome.operator_message
 
     def _unregister(self):
         unregister_adapter(self.OP_KIND)

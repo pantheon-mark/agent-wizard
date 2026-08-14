@@ -20,7 +20,7 @@ underneath varies. Task C2 (settings-allowlist + PreToolUse hook) and Task C3
 (the `bulk-verify`/`status` command this manifest reserves a slot for below)
 both read this module rather than re-deriving their own classification --
 exactly the same "one canonical source, every consumer reads it, none
-re-implements it" discipline `capability_invariants.py`'s own seven checks
+re-implements it" discipline `capability_invariants.py`'s own checks
 already follow for the primitives THEY compose.
 
 The one invariant that matters most: allowlist eligibility

@@ -279,10 +279,19 @@ def read_capability_module_abi(kernel_runner_source: str) -> Dict[str, Any]:
     return declaration
 
 
+def kernel_runner_path(project_root: Any) -> Path:
+    """Where this project's own copy of the file that runs capabilities lives.
+
+    One spelling of that join, so a caller that needs the same file -- to bind a
+    recorded verdict to the exact bytes of the contract it was made against, say
+    -- asks here rather than rebuilding the path beside this module's own."""
+    return (Path(project_root) / DEFAULT_EXTERNAL_WRITE_REL
+            / KERNEL_RUNNER_BASENAME)
+
+
 def _read_declared_entrypoint_symbol(project_root: Path) -> str:
     """The name of the step the PROJECT'S OWN kernel says it calls."""
-    path = (Path(project_root) / DEFAULT_EXTERNAL_WRITE_REL
-            / KERNEL_RUNNER_BASENAME)
+    path = kernel_runner_path(project_root)
     try:
         source = path.read_text(encoding="utf-8")
     except FileNotFoundError as exc:

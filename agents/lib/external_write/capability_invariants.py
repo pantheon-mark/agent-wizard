@@ -15,7 +15,7 @@ run in ``next-phase.md``'s Step 4 (technical verification), before Step 5
 (the supervised trial), so a structurally broken capability never reaches a
 live trial. D1-3 wires the stop; this module only computes the verdict.
 
-Every one of the seven checks below REUSES an existing, already-trusted
+Every one of the eight checks below REUSES an existing, already-trusted
 signal rather than re-implementing it:
 
   1. routing            -- ``external_write.scan``'s own AST bypass scanner
@@ -79,6 +79,24 @@ signal rather than re-implementing it:
                             constant both gates consume means a predicate
                             added to that list is required by BOTH, never
                             just one of them.
+  8. structural           -- the verdict the WIZARD'S OWN build-time checker
+     compatibility           recorded for this capability: does it provide the
+                             step this project calls to work out what to
+                             change, and is that step something other than the
+                             placeholder the emitter writes. That question is
+                             decided in exactly one place and that place is the
+                             wizard, not here: this check READS the recorded
+                             verdict, confirms it is still about the code and
+                             the machinery that are on disk right now (by
+                             digest, on both), and repeats what it said. It
+                             holds no copy of what a capability must provide
+                             and never parses a capability's source, so there
+                             is no second opinion here to fall out of step with
+                             the first. Unlike checks 5, 6 and 7 it is never
+                             N/A: a capability nobody has confirmed provides
+                             that step is exactly the one that must not reach a
+                             live trial, so nothing recorded means refused, not
+                             passed.
 
 Fail-closed, always
 --------------------
@@ -119,6 +137,8 @@ Stdlib only -- this module ships into the operator's own runtime,
 from __future__ import annotations
 
 import ast
+import hashlib
+import json
 import os
 import re
 import shutil
@@ -199,12 +219,77 @@ import external_write.registered_adapters  # noqa: E402,F401
 # test_capability_health.py's own TestPathConstantsAntiDrift.
 PAUSED_MECHANISMS_DIR_REL = ".wizard/paused-mechanisms"
 
+# --- Check 8's inputs: the recorded structural-compatibility verdict ---------
+#
+# WHAT CHECK 8 DOES WITH THEM, AND WHAT IT DELIBERATELY DOES NOT. The question
+# "does this capability provide the step this project calls to work out what to
+# change" is decided in exactly ONE place, and that place is the wizard's own
+# build-time checker -- not here. Check 8 READS the verdict that checker wrote,
+# confirms it is still about the code and the machinery that are on disk right
+# now, and repeats what it said. It holds no copy of what a capability must
+# provide, never reads a capability's source for anything but a digest of its
+# bytes, and never names the step -- so a change to what the kernel expects
+# cannot leave a stale second opinion behind it, because it forms no opinion.
+# (Other checks in this file DO parse a capability's source, for other
+# questions -- check 4 reads its declared operation kind. None of them reads it
+# for this one.)
+#
+# The names below are duplicated BY VALUE from the toolkit module that writes
+# the record -- the same "each runtime module declares its own copy so none of
+# them has a load-order dependency on another" convention PAUSED_MECHANISMS_DIR_REL
+# above already documents, and it is doubled here because the writer is a build-
+# side module: it is not among the files a build installs into a project, so an
+# operator project has nothing to import. (Measured on the one operator project
+# available to check against, where the writer's own module and its build-side
+# neighbours are absent while this file is present.) They are pinned against the
+# writer's own constants by scripts/lib/test_capability_compatibility_record.py,
+# so a rename on either side fails a test rather than silently producing a
+# record nothing reads.
+COMPATIBILITY_RECORD_REL = ".wizard/capability-compatibility.json"
+COMPATIBILITY_RECORD_SCHEMA = "capability_structural_compatibility-v1"
+COMPATIBILITY_SCHEMA_KEY = "schema"
+COMPATIBILITY_VERDICTS_KEY = "verdicts"
+COMPATIBILITY_CAPABILITY_ID_KEY = "capability_id"
+COMPATIBILITY_SOURCE_DIGEST_KEY = "capability_source_sha256"
+COMPATIBILITY_ABI_DIGEST_KEY = "abi_source_sha256"
+COMPATIBILITY_COMPATIBLE_KEY = "structurally_compatible"
+COMPATIBILITY_REASON_KEY = "reason"
+
+# The module whose declaration the recorded verdict was made against. A verdict
+# is bound to this file's exact bytes, so a project that has moved to a
+# different version of it is not still answered by a verdict made against the
+# old one. Same declare-your-own-copy convention as the constants above, and the
+# same shape as scan.py's SCAN_ENTRYPOINT_REL / trial_executor.py's
+# TRIAL_ENTRYPOINT_REL: a project-root-relative path to a sibling in this
+# package, spelled once here.
+KERNEL_RUNNER_REL = "agents/lib/external_write/capability_runner.py"
+
+#: How check 8's failure lines are labelled. Every check in this battery opens
+#: its lines with its own label, so a reader -- operator or test -- can tell
+#: WHICH check refused rather than only that something did.
+_COMPATIBILITY_LABEL = "Structural compatibility:"
+
+#: Named in every refusal that is cleared by recording the verdict again. It
+#: names the flow that WRITES the record rather than a mechanism inside this
+#: package, because nothing in an operator project computes this verdict -- the
+#: wizard's own checker does.
+#:
+#: ★ WHAT THIS SENTENCE DEPENDS ON, so that whoever changes either side can see
+#: it: it is true exactly as long as the wizard's update pass runs that checker
+#: and writes this record. A refusal that names a repair which does not clear it
+#: is the failure this whole area exists to stamp out, so if the recorder is
+#: ever taken off the update path, this sentence has to move with it.
+_COMPATIBILITY_REPAIR = (
+    "Fix step: ask your assistant to update this project with the wizard, which "
+    "records this check for every capability this project declares, then re-run "
+    "this check.")
+
 
 @dataclass(frozen=True)
 class InvariantResult:
     """The outcome of ``check_capability_invariants``.
 
-    ok:               True iff every one of the seven checks passed (or was
+    ok:               True iff every one of the eight checks passed (or was
                        N/A -- see checks 5, 6, and 7).
     failures:          Plain-language failure lines, one per violated check
                        (a capability can fail more than one at once). Empty
@@ -240,6 +325,185 @@ def _file_state(path: Path) -> str:
     except OSError:
         return "broken"
     return "present" if stat.S_ISREG(st.st_mode) else "broken"
+
+
+def _file_sha256(path: Path) -> Optional[str]:
+    """The SHA-256 of ``path``'s RAW BYTES, or ``None`` when it could not be
+    read at all.
+
+    BYTES, never text, and the difference is not cosmetic: reading a file
+    through a text API translates ``\\r\\n`` to ``\\n``, so a reader using text
+    and a reader using bytes compute two different digests for one file whose
+    lines end the Windows way. The two would then never agree, the verdict would
+    read stale forever, and nothing the operator did would clear it. The
+    build-time writer of this record digests bytes for the same reason, and a
+    test writes a capability with CRLF endings and drives both sides to prove
+    the pair agrees on it."""
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    return hashlib.sha256(data).hexdigest()
+
+
+def _structural_compatibility_failure(
+        root: Path, canonical_id: str, cap_path: Path) -> Optional[str]:
+    """Check 8's own failure line, or ``None`` when the recorded verdict both
+    still applies and says this capability provides the step.
+
+    READS A VERDICT; DECIDES NOTHING. Every way this can fail to produce a clean
+    answer -- nothing recorded, a record that cannot be read, a record that is
+    not the shape it says it is, a record that no longer matches what is on
+    disk, or a file this cannot digest -- produces a refusal, and they are
+    different refusals because they call for different repairs. None of them is
+    a skip and none of them is a pass: a capability whose step has not been
+    confirmed written must not reach a live trial, and "we could not tell" is
+    not confirmation.
+    """
+    def _not_recorded(detail: str) -> str:
+        return (
+            f'{_COMPATIBILITY_LABEL} whether capability "{canonical_id}" provides the step '
+            f"this project calls to work out what to change has not been recorded -- {detail}. "
+            f"It is not confirmed as ready. {_COMPATIBILITY_REPAIR}"
+        )
+
+    def _unreadable() -> str:
+        # One sentence, one spelling: the two ways a record can turn out
+        # unreadable -- it is not a file this can stat as one, or opening it
+        # fails -- are the same fact to an operator and want the same repair.
+        return (
+            f"{_COMPATIBILITY_LABEL} this project's record of that check "
+            f"({COMPATIBILITY_RECORD_REL}) could not be read, so what it says about capability "
+            f'"{canonical_id}" is unknown. This is NOT confirmation that nothing was recorded. '
+            "Fix step: check that file, and the folder holding it, can be opened, then re-run "
+            "this check."
+        )
+
+    record_path = root / COMPATIBILITY_RECORD_REL
+    record_state = _file_state(record_path)
+    if record_state == "absent":
+        return _not_recorded(
+            f"this project has no record of that check at all "
+            f"({COMPATIBILITY_RECORD_REL} is not there)")
+    if record_state == "broken":
+        return _unreadable()
+    try:
+        raw = record_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return _unreadable()
+
+    def _damaged(detail: str) -> str:
+        return (
+            f"{_COMPATIBILITY_LABEL} this project's record of that check "
+            f"({COMPATIBILITY_RECORD_REL}) is damaged ({detail}), so what it says about "
+            f'capability "{canonical_id}" cannot be relied on. {_COMPATIBILITY_REPAIR}'
+        )
+
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        return _damaged("it is not readable as the kind of file it should be")
+    if not isinstance(payload, dict):
+        return _damaged("it does not hold a list of checks")
+    if payload.get(COMPATIBILITY_SCHEMA_KEY) != COMPATIBILITY_RECORD_SCHEMA:
+        return _damaged("it is not the kind of record this project knows how to read")
+    verdicts = payload.get(COMPATIBILITY_VERDICTS_KEY)
+    if not isinstance(verdicts, list):
+        return _damaged("it does not hold a list of checks")
+
+    # The record is joined on the capability's own declared identity, never on
+    # where an entry sits in the list: an entry recorded for one capability
+    # answers for that capability and for no other, however alike their code
+    # happens to be.
+    matching = [item for item in verdicts
+                if isinstance(item, dict)
+                and item.get(COMPATIBILITY_CAPABILITY_ID_KEY) == canonical_id]
+    if not matching:
+        return _not_recorded(
+            "this project's record of that check covers other capabilities, but "
+            "not this one")
+    if len(matching) > 1:
+        # Two answers about one capability is not an answer. Picking either --
+        # the first, the last, the kinder one -- would be this module choosing
+        # what the check said, which is precisely what it must never do. The
+        # writer never produces this, so a record in this state has been edited
+        # by something else; recording it again replaces the whole file.
+        return _damaged(
+            f'it says more than one thing about capability "{canonical_id}"')
+    entry = matching[0]
+
+    # A key that is not there and a key holding nothing are different faults
+    # from a verdict that no longer matches, so they are told apart here rather
+    # than being folded into the staleness comparison below.
+    for required in (COMPATIBILITY_SOURCE_DIGEST_KEY, COMPATIBILITY_ABI_DIGEST_KEY,
+                     COMPATIBILITY_COMPATIBLE_KEY, COMPATIBILITY_REASON_KEY):
+        if required not in entry:
+            return _damaged(f'its entry for capability "{canonical_id}" is missing part '
+                            "of what a check has to say")
+    recorded_source = entry[COMPATIBILITY_SOURCE_DIGEST_KEY]
+    recorded_abi = entry[COMPATIBILITY_ABI_DIGEST_KEY]
+    compatible = entry[COMPATIBILITY_COMPATIBLE_KEY]
+    reason = entry[COMPATIBILITY_REASON_KEY]
+    # ``True``/``False`` and nothing else: a string or a number is a damaged
+    # entry, never an answer. Reading anything truthy as a yes is exactly how a
+    # damaged record turns into a pass.
+    if not isinstance(compatible, bool):
+        return _damaged("one of its entries does not say yes or no")
+    if not isinstance(reason, str) or not reason.strip():
+        return _damaged("one of its entries gives no reason")
+    if not isinstance(recorded_source, (str, type(None))):
+        return _damaged("one of its entries does not say which code it was checking")
+    if not isinstance(recorded_abi, (str, type(None))):
+        return _damaged("one of its entries does not say what it checked that code against")
+
+    def _unbindable(what: str, path: Path) -> str:
+        detail = ("it is not there" if _file_state(path) == "absent"
+                  else "it could not be opened")
+        return (
+            f'{_COMPATIBILITY_LABEL} the recorded check for capability "{canonical_id}" could '
+            f"not be checked against {what} ({detail}), so there is no way to tell from here "
+            "whether what it says is still true."
+        )
+
+    current_source = _file_sha256(cap_path)
+    if current_source is None:
+        return _unbindable(
+            "this capability's own code", cap_path) + (
+            " Fix step: restore or rebuild this capability's source file, then re-run this "
+            "check.")
+    kernel_path = root / KERNEL_RUNNER_REL
+    current_abi = _file_sha256(kernel_path)
+    if current_abi is None:
+        return _unbindable(
+            "the part of this project that runs capabilities", kernel_path) + (
+            " Fix step: ask your assistant to update this project with the wizard, which "
+            "installs that file, then re-run this check.")
+
+    # A recorded digest that is absent, or belongs to different bytes, fails the
+    # same way and for the same reason: what was checked is not what is here. The
+    # sentence says exactly that, and does not tell the operator they edited
+    # anything -- one of these two cases is a record that never carried a digest.
+    if recorded_source != current_source:
+        return (
+            f'{_COMPATIBILITY_LABEL} the recorded check for capability "{canonical_id}" does '
+            "not match this capability's code as it is on disk now, so it no longer describes "
+            f"this capability. {_COMPATIBILITY_REPAIR}"
+        )
+    if recorded_abi != current_abi:
+        return (
+            f'{_COMPATIBILITY_LABEL} the recorded check for capability "{canonical_id}" does '
+            "not match the part of this project that runs capabilities as it is on disk now, "
+            "so what a capability has to provide may have changed since that check was made. "
+            f"{_COMPATIBILITY_REPAIR}"
+        )
+
+    if compatible is not True:
+        # The recorded sentence is repeated as it was written, by the check that
+        # did the reading. Re-wording it here would be a second voice on a
+        # question this module deliberately does not answer, and the repair it
+        # names is specific to what was found -- which this module does not know.
+        return f"{_COMPATIBILITY_LABEL} {reason}"
+    return None
 
 
 def _extract_op_kind_literal(source_text: str) -> Optional[str]:
@@ -299,8 +563,9 @@ def _build_operator_message(failures: List[str]) -> str:
             "through the safe write path, its declared test target is valid, its identity "
             "is coherent across the descriptor/capability/mechanism/module names, its "
             "operation kind is registered, its registered adapter (if any) declares every "
-            "required evidence predicate, and (if accepted) it carries no residual pause "
-            "marker."
+            "required evidence predicate, (if accepted) it carries no residual pause "
+            "marker, and the check recorded for it still matches both its own code and "
+            "the part of this project that runs capabilities."
         )
     lines = [
         "This capability failed one or more required structural checks and must not proceed "
@@ -312,16 +577,16 @@ def _build_operator_message(failures: List[str]) -> str:
 
 
 def check_capability_invariants(project_root: str, canonical_id: str) -> InvariantResult:
-    """Run the seven AWB-authored, deterministic invariant checks for the
+    """Run the eight AWB-authored, deterministic invariant checks for the
     capability whose canonical (module-derived) id is ``canonical_id``, in
     the project rooted at ``project_root``. Never raises -- every check that
     cannot be positively evaluated is folded into ``failures`` as its own
     fail-closed line (see the module docstring). Composes existing signals
     only; this function does not re-implement the scanner, the identity
     resolver, the test-target vocabulary, the contract registry, the
-    audit-record dedup check, the pause-marker read, or the adapter-dispatch
-    registry -- see the module docstring's numbered list for exactly which
-    existing primitive backs each of the seven checks below.
+    audit-record dedup check, the pause-marker read, the adapter-dispatch
+    registry, or the structural-compatibility check -- see the module docstring's numbered list for exactly which
+    existing primitive backs each of the eight checks below.
     """
     root = Path(project_root)
     failures: List[str] = []
@@ -631,6 +896,29 @@ def check_capability_invariants(project_root: str, canonical_id: str) -> Invaria
                 "agents/lib/external_write/capability_health.py), which reconciles this "
                 "automatically on read, then re-run this check."
             )
+
+    # --- Check 8: the recorded structural-compatibility verdict --------------
+    # Unlike checks 5, 6 and 7, this one is never N/A. A capability nobody has
+    # confirmed provides the step this project calls to work out what to change
+    # is exactly the capability that must not reach a live trial, and a project
+    # that carries no record of that check has not had it done -- which is a
+    # refusal, not a pass granted because the evidence is missing. See
+    # _structural_compatibility_failure for what is read and what is refused.
+    try:
+        compatibility_failure = _structural_compatibility_failure(root, canonical_id, cap_path)
+    except Exception as exc:  # noqa: BLE001 - fail-closed, never let this crash the checker
+        # Belt and braces, exactly as check 1 does with the scan: this reads a
+        # file something else wrote, and a shape nobody anticipated must come
+        # out as a refusal rather than as a traceback in front of an operator.
+        # It is NOT the guard against a damaged record -- the reader above
+        # refuses each such shape by name, and this branch would fire on none of
+        # them. It is what keeps "this battery never raises" true anyway.
+        compatibility_failure = (
+            f"{_COMPATIBILITY_LABEL} the recorded check for capability "
+            f'"{canonical_id}" could not be looked at ({exc.__class__.__name__}), so it is not '
+            f"confirmed as ready. {_COMPATIBILITY_REPAIR}")
+    if compatibility_failure is not None:
+        failures.append(compatibility_failure)
 
     ok = not failures
     return InvariantResult(ok=ok, failures=failures, operator_message=_build_operator_message(failures))
