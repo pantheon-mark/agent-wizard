@@ -22,6 +22,7 @@ does not resolve), with an invented capability id and invented confirmation text
 content never enters this public subtree.
 """
 
+import ast
 import json
 import os
 import subprocess
@@ -459,8 +460,11 @@ class RepudiateAcceptanceTests(unittest.TestCase):
             self.assertFalse(retried.revoked, "nothing left to flip on the retry")
 
     def test_the_retrial_reason_does_not_claim_the_code_changed(self):
-        """The staleness path's reason says the implementation changed. That is false for a
-        repudiation, and the two must not share a sentence."""
+        """The staleness path's reason asserts the implementation changed. A withdrawal
+        establishes no such thing, so the two causes must not share a sentence. Note the
+        direction this one checks, because it is only half: it keeps the staleness CLAIM out of
+        the withdrawal entry, and could not see the withdrawal entry asserting the OPPOSITE --
+        which it did, until the section-8 guard below."""
         with tempfile.TemporaryDirectory() as tmp:
             root = _two_capability_project(tmp)
             _append(_log_path(root), _acceptance_record("acme_ledger_poster", _PHASE))
@@ -1008,8 +1012,8 @@ class ThePlaceholderIsNotTheOperatorsWordsTests(unittest.TestCase):
 
 class TheAddCapabilitySkillDescribesTheNewEntryKindTests(unittest.TestCase):
     """The pending-migration queue now carries an entry kind whose cause is the operator's own
-    withdrawal, with nothing changed about the capability's code. The skill's prose asserted the
-    opposite for every entry."""
+    withdrawal rather than anything an upgrade found. The skill's prose asserted the upgrade
+    cause for every entry."""
 
     SKILL = Path(__file__).resolve().parents[2] / "skills" / "add-capability.md"
 
@@ -1054,8 +1058,9 @@ class TheQueueEntryDeclaresWhatItIsTests(unittest.TestCase):
             self.assertEqual(entry["kind"], lifecycle_state.RETRIAL_KIND_REPUDIATED)
 
     def test_the_two_retrial_causes_declare_DIFFERENT_kinds(self):
-        """A reader that cannot tell them apart is back to guessing: one means the code moved,
-        the other means the operator changed their mind and the code is untouched."""
+        """A reader that cannot tell them apart is back to guessing: one means the code moved
+        under a live approval, the other means the operator withdrew the approval -- which
+        establishes nothing either way about the code."""
         self.assertNotEqual(lifecycle_state.RETRIAL_KIND_REPUDIATED,
                             lifecycle_state.RETRIAL_KIND_STALE)
 
@@ -1064,9 +1069,7 @@ class TheQueueEntryDeclaresWhatItIsTests(unittest.TestCase):
             root = _two_capability_project(tmp)
             lifecycle_state._queue_retrial_migration(
                 root, "acme_ledger_poster",
-                kind=lifecycle_state.RETRIAL_KIND_STALE,
-                reason=lifecycle_state.STALENESS_RETRIAL_REASON,
-                suggested_next_step=lifecycle_state.STALENESS_RETRIAL_NEXT_STEP)
+                kind=lifecycle_state.RETRIAL_KIND_STALE)
             entry = next(e for e in _queue(root) if e["mechanism_id"] == "acme_ledger_poster")
             self.assertEqual(entry["kind"], lifecycle_state.RETRIAL_KIND_STALE)
 
@@ -1398,7 +1401,7 @@ class RoundThreeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 lifecycle_state._revoke_and_queue_retrial(
                     root, frozenset({"acme_ledger_poster"}), "acme_ledger_poster",
-                    kind="not_a_declared_kind", reason="r", suggested_next_step="s")
+                    kind="not_a_declared_kind")
             self.assertIs(_entry(root, "acme_ledger_poster")["accepted"], True,
                           "authorization was revoked by a call that then refused")
             self.assertEqual(_queue(root), [],
@@ -1421,8 +1424,7 @@ class RoundThreeTests(unittest.TestCase):
 
             lifecycle_state._queue_retrial_migration(
                 root, "acme_ledger_poster",
-                kind=lifecycle_state.RETRIAL_KIND_REPUDIATED,
-                reason="r", suggested_next_step="s")
+                kind=lifecycle_state.RETRIAL_KIND_REPUDIATED)
 
             kinds = [e.get("kind") for e in _queue(root)]
             self.assertIn("external_write_gate_violation", kinds,
@@ -1455,8 +1457,7 @@ class RoundThreeTests(unittest.TestCase):
 
             lifecycle_state._queue_retrial_migration(
                 root, "acme_ledger_poster",
-                kind=lifecycle_state.RETRIAL_KIND_REPUDIATED,
-                reason="r", suggested_next_step="s")
+                kind=lifecycle_state.RETRIAL_KIND_REPUDIATED)
 
             mine = [e for e in _queue(root) if e.get("mechanism_id") == "acme_ledger_poster"]
             self.assertEqual(
@@ -1481,8 +1482,7 @@ class RoundThreeTests(unittest.TestCase):
 
             lifecycle_state._queue_retrial_migration(
                 root, "acme_ledger_poster",
-                kind=lifecycle_state.RETRIAL_KIND_REPUDIATED,
-                reason="r", suggested_next_step="s")
+                kind=lifecycle_state.RETRIAL_KIND_REPUDIATED)
 
             relpaths = [e.get("writer_relpath") for e in _queue(root)]
             self.assertIn("agents/acme_writer.py", relpaths,
@@ -1496,8 +1496,7 @@ class RoundThreeTests(unittest.TestCase):
             for _ in range(2):
                 lifecycle_state._queue_retrial_migration(
                     root, "acme_ledger_poster",
-                    kind=lifecycle_state.RETRIAL_KIND_REPUDIATED,
-                    reason="r", suggested_next_step="s")
+                    kind=lifecycle_state.RETRIAL_KIND_REPUDIATED)
             mine = [e for e in _queue(root)
                     if e.get("kind") == lifecycle_state.RETRIAL_KIND_REPUDIATED]
             self.assertEqual(len(mine), 1)
@@ -1508,13 +1507,161 @@ class RoundThreeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = _two_capability_project(tmp)
             lifecycle_state._queue_retrial_migration(
-                root, "acme_ledger_poster", kind=lifecycle_state.RETRIAL_KIND_STALE,
-                reason="r", suggested_next_step="s")
+                root, "acme_ledger_poster", kind=lifecycle_state.RETRIAL_KIND_STALE)
             lifecycle_state._queue_retrial_migration(
-                root, "acme_ledger_poster", kind=lifecycle_state.RETRIAL_KIND_REPUDIATED,
-                reason="r", suggested_next_step="s")
+                root, "acme_ledger_poster",
+                kind=lifecycle_state.RETRIAL_KIND_REPUDIATED)
             self.assertEqual(len(_queue(root)), 1)
             self.assertEqual(_queue(root)[0]["kind"], lifecycle_state.RETRIAL_KIND_REPUDIATED)
+
+
+# ---------------------------------------------------------------------------
+# 8. The durable reason may assert only the cause it was written for.
+#
+# The retrial queue is durable state a later reader acts on, and ``reason`` is the sentence that
+# reader repeats to the operator. For the operator-withdrawal cause it carried a hardcoded final
+# clause asserting the capability's code had not changed -- a fact the withdrawal path never
+# checks and cannot know. That clause was not merely unsupported: a withdrawal can land on an
+# acceptance that was ALREADY stale, in which case the clause is false AND the entry saying so
+# correctly is the one this write replaces. Two causes were collapsed into one sentence, and the
+# newer write won.
+# ---------------------------------------------------------------------------
+
+#: The exact durable sentence the withdrawal cause used to write. Carried here as the POSITIVE
+#: CONTROL input for the predicate below: a predicate that fires on nothing establishes nothing,
+#: and the one string it must certainly flag is the string it exists to keep out.
+_THE_DURABLE_SENTENCE_THAT_WAS_WRITTEN = (
+    "you took your approval for this capability back, so it was switched off pending a fresh "
+    "trial; nothing about its code changed")
+
+#: The same claim as the two operator-facing skills spelled it, for the same branch. Same role:
+#: positive-control input, one per file, so a zero from the predicate is readable.
+_THE_SKILL_SENTENCES_THAT_WERE_WRITTEN = {
+    "rebuild-paused-capability.md": (
+        "**Nothing about this capability's code changed, and there may be nothing wrong with it "
+        "at all**"),
+    "add-capability.md": (
+        "Nothing about the capability's code changed, and there may be nothing wrong with it at "
+        "all"),
+}
+
+
+def _asserts_something_about_the_code(text):
+    """Does ``text`` make a claim, in either direction, about whether the capability's code
+    changed?
+
+    BOUND, stated rather than implied: this is a PHRASE test over English, not a typed check, and
+    a paraphrase avoiding these words is not caught by it. It is a phrase test because the thing
+    it is about is a claim in English. What stops a caller reintroducing one STRUCTURALLY is that
+    the durable text is derived from the declared cause at all -- which is what the AST test in
+    this section pins, and which no phrasing can route around."""
+    low = text.lower()
+    return ("code changed" in low
+            or "code did not change" in low
+            or "code is untouched" in low)
+
+
+class TheDurableReasonAssertsOnlyItsOwnCauseTests(unittest.TestCase):
+    """A reason composed from a template and written to a durable record is the defect even when
+    it happens to be true. These pin the two halves of the repair: the withdrawal cause asserts
+    nothing about the code, and no caller composes the sentence in the first place."""
+
+    _SKILLS = Path(__file__).resolve().parents[2] / "skills"
+
+    def test_a_withdrawal_does_not_write_a_claim_about_the_capabilitys_code(self):
+        """The fixture is not neutral about this: its acceptance is one the module's OWN
+        staleness verdict reports as not-current, asserted below before the withdrawal runs. So
+        the clause this test keeps out was not an unsupported claim that happened to be right --
+        it was a claim written over a mechanism that already said the opposite."""
+        self.assertTrue(
+            _asserts_something_about_the_code(_THE_DURABLE_SENTENCE_THAT_WAS_WRITTEN),
+            "positive control: the predicate must fire on the sentence it exists to keep out")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _two_capability_project(tmp)
+            _append(_log_path(root), _acceptance_record("acme_ledger_poster", _PHASE))
+            self.assertIs(
+                lifecycle_state.acceptance_hash_is_stale(str(root), "acme_ledger_poster"), True,
+                "fixture premise: this acceptance is NOT verifiable as current")
+            lifecycle_state.repudiate_acceptance(
+                str(root), "acme_ledger_poster", operator_confirmation="take it back")
+            entry = next(e for e in _queue(root) if e["mechanism_id"] == "acme_ledger_poster")
+            self.assertFalse(
+                _asserts_something_about_the_code(entry["reason"]),
+                f"the durable reason asserts something about the code: {entry['reason']!r}")
+
+    def test_each_cause_queues_the_words_its_OWN_kind_declares(self):
+        """Derived, not merely matching. The entry's words are read from the mapping under the
+        entry's OWN declared kind, and both public causes are exercised because a single-kind
+        check cannot see a derivation that reads the other cause's row -- which would hand the
+        operator a correct-looking sentence about the wrong thing.
+
+        Honest about its own provenance: this assertion did NOT go red before the repair (the
+        pre-repair callers happened to hand in matched pairs, which is exactly why the drift went
+        unnoticed). Its falsifiability rests on a mutation of the derivation instead, recorded in
+        this task's report rather than implied here."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _two_capability_project(tmp)
+            _append(_log_path(root), _acceptance_record("acme_ledger_poster", _PHASE))
+            lifecycle_state.repudiate_acceptance(
+                str(root), "acme_ledger_poster", operator_confirmation="take it back")
+            entry = next(e for e in _queue(root) if e["mechanism_id"] == "acme_ledger_poster")
+            self.assertEqual(entry["kind"], lifecycle_state.RETRIAL_KIND_REPUDIATED)
+            self.assertEqual(
+                (entry["reason"], entry["suggested_next_step"]),
+                lifecycle_state.RETRIAL_TEXT[lifecycle_state.RETRIAL_KIND_REPUDIATED],
+                "the withdrawal entry does not carry the words its own kind declares")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _two_capability_project(tmp)
+            self.assertTrue(
+                lifecycle_state.revoke_stale_acceptance(str(root), "acme_ledger_poster").revoked,
+                "fixture premise: this acceptance revokes, so a staleness entry is queued")
+            entry = next(e for e in _queue(root) if e["mechanism_id"] == "acme_ledger_poster")
+            self.assertEqual(entry["kind"], lifecycle_state.RETRIAL_KIND_STALE)
+            self.assertEqual(
+                (entry["reason"], entry["suggested_next_step"]),
+                lifecycle_state.RETRIAL_TEXT[lifecycle_state.RETRIAL_KIND_STALE],
+                "the staleness entry does not carry the words its own kind declares")
+
+    def test_the_retrial_writers_take_no_caller_supplied_narration(self):
+        """The structural half, and the one a paraphrase cannot route around. ``kind`` is the
+        typed cause; ``reason`` and ``suggested_next_step`` are what that cause READS AS. A
+        caller that supplies the second pair alongside the first can put any sentence next to any
+        cause -- two things that must agree, which is the shape this package's worst defects take.
+        Derived from the kind, they cannot disagree with it."""
+        tree = ast.parse(Path(lifecycle_state.__file__).read_text(encoding="utf-8"))
+        by_name = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+        for fn_name in ("_queue_retrial_migration", "_revoke_and_queue_retrial"):
+            with self.subTest(fn=fn_name):
+                fn = by_name.get(fn_name)
+                self.assertIsNotNone(fn, f"{fn_name} was not found in the parsed source")
+                params = {a.arg for a in fn.args.args} | {a.arg for a in fn.args.kwonlyargs}
+                self.assertIn(
+                    "kind", params,
+                    "positive control: this walk really is reading this function's parameters")
+                self.assertNotIn("reason", params,
+                                 f"{fn_name} still lets its caller compose the durable reason")
+                self.assertNotIn(
+                    "suggested_next_step", params,
+                    f"{fn_name} still lets its caller compose the durable next step")
+
+    def test_neither_skills_withdrawal_branch_claims_the_code_is_unchanged(self):
+        """The same false claim reached the operator through two emitted skills, re-spelled. The
+        branch is located by the declared kind it dispatches on, not by a line number."""
+        for relname, historical in _THE_SKILL_SENTENCES_THAT_WERE_WRITTEN.items():
+            with self.subTest(skill=relname):
+                self.assertTrue(
+                    _asserts_something_about_the_code(historical),
+                    "positive control: the predicate must fire on this file's own old sentence")
+                text = (self._SKILLS / relname).read_text(encoding="utf-8")
+                branch = [ln for ln in text.splitlines()
+                          if lifecycle_state.RETRIAL_KIND_REPUDIATED in ln]
+                self.assertEqual(
+                    len(branch), 1,
+                    f"{relname}: expected exactly one branch naming the withdrawal kind")
+                self.assertFalse(
+                    _asserts_something_about_the_code(branch[0]),
+                    f"{relname} tells the operator's agent something about the code that the "
+                    f"entry does not establish: {branch[0]!r}")
 
 
 if __name__ == "__main__":  # pragma: no cover

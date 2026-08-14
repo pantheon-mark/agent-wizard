@@ -819,25 +819,34 @@ def _revoke_accepted_entries(
 # The rebuild flow dispatches on an entry's ``kind``. Before these existed, a re-trial entry
 # carried none, so it landed in that flow's "no kind field" branch -- a decision made from a
 # field's ABSENCE, which is inferring identity from incidental structure in the one place whose
-# output is a code rewrite of the operator's own file. A capability whose entry says "nothing
-# about its code changed" would have been routed to rewrite its writer.
+# output is a code rewrite of the operator's own file. A capability whose entry recorded nothing
+# but the operator's own withdrawal would have been routed to rewrite its writer.
 #
 # The writer declares what it wrote; the reader joins on the declared value. Two kinds, because
 # the two causes are genuinely different facts and a reader that cannot tell them apart is back
-# to guessing: one means the code moved under a live approval, the other means the operator
-# changed their mind and the code is untouched. Neither is in any set ``upgrade_reconcile``
-# reaps by kind, so its own families leave these alone -- and, unlike an un-kinded entry, they
-# are no longer swept by that module's gate-violation recorder, whose replace clause matches
-# ``kind in (its own kind, None)`` on the same ``mechanism_id``. That is the mirror-image
-# direction only, and naming it alone would read as though the whole class were handled: the
-# direction that mattered more -- THIS writer's replace clause destroying somebody else's live
-# SAFETY entry for the same capability -- is closed separately, in `_queue_retrial_migration`,
-# by scoping its replace to these two kinds.
+# to guessing: one means the code moved under a live approval; the other means the operator
+# withdrew the approval, which establishes nothing either way about the code. Neither is in any
+# set ``upgrade_reconcile`` reaps by kind, so its own families leave these alone -- and, unlike
+# an un-kinded entry, they are no longer swept by that module's gate-violation recorder, whose
+# replace clause matches ``kind in (its own kind, None)`` on the same ``mechanism_id``. That is
+# the mirror-image direction only, and naming it alone would read as though the whole class were
+# handled: the direction that mattered more -- THIS writer's replace clause destroying somebody
+# else's live SAFETY entry for the same capability -- is closed separately, in
+# `_queue_retrial_migration`, by scoping its replace to these two kinds.
+#
+# The entry's WORDS are derived from its declared kind, not handed in beside it. They used to be
+# a third and fourth parameter, which made the sentence and the cause two things that must agree
+# -- and they stopped agreeing: the withdrawal cause's words ended in a hardcoded clause
+# asserting the capability's code had not changed, which this path never checks and cannot know.
+# A withdrawal can land on an acceptance that was ALREADY stale, so the clause was false exactly
+# when it mattered, and the entry that recorded the staleness correctly is the one that write
+# replaced. Derived from the kind, the words cannot outrun the cause.
 # ---------------------------------------------------------------------------
 
 #: The capability's implementation changed after it was approved for live use.
 RETRIAL_KIND_STALE = "acceptance_stale"
-#: The operator took their approval back. Nothing about the capability's code changed.
+#: The operator took their approval back. This declares nothing about the capability's code, in
+#: either direction -- a withdrawal can land on an acceptance that was already stale.
 RETRIAL_KIND_REPUDIATED = "acceptance_repudiated"
 
 #: The re-trial entry's own words for the STALENESS cause (the code moved under an approval).
@@ -850,24 +859,64 @@ STALENESS_RETRIAL_NEXT_STEP = (
     "accept flow."
 )
 
+#: The re-trial entry's own words for the REPUDIATION cause. It names the operator's withdrawal
+#: and stops there, because that is the whole of what this cause establishes. It deliberately
+#: does NOT add that the capability's code is unchanged: that would be a second claim, from a
+#: path that reads no hash, and false on any withdrawal that lands on an already-stale
+#: acceptance. The staleness cause has its own kind and its own words, directly above; note that
+#: a withdrawal REPLACES a staleness entry for the same capability (one exit, not two competing
+#: ones), so the staleness sentence does not survive alongside this one -- which is the second
+#: reason this one must not contradict it. The re-trial both entries ask for is what settles the
+#: code's actual state.
+REPUDIATION_RETRIAL_REASON = (
+    "you took your approval for this capability back, so it was switched off pending a fresh "
+    "trial"
+)
+REPUDIATION_RETRIAL_NEXT_STEP = (
+    "If you want this capability back, run its trial again "
+    "(python3 agents/lib/external_write/trial_executor.py) and then approve it again "
+    "(python3 agents/lib/external_write/operator_acceptance.py). If you do not want it back, "
+    "leave it as it is -- it stays off."
+)
 
-def _queue_retrial_migration(
-    root: Path, canonical_id: str, *, kind: str, reason: str, suggested_next_step: str,
-) -> None:
+#: The ONE mapping from a declared re-trial kind to the words that kind reads as. It is also the
+#: only membership test for "is this a kind this module may queue" -- ``_revoke_and_queue_retrial``
+#: gates on this dict rather than on a second tuple of the same names, so the declared set and
+#: the worded set cannot drift apart.
+RETRIAL_TEXT: Dict[str, Tuple[str, str]] = {
+    RETRIAL_KIND_STALE: (STALENESS_RETRIAL_REASON, STALENESS_RETRIAL_NEXT_STEP),
+    RETRIAL_KIND_REPUDIATED: (REPUDIATION_RETRIAL_REASON, REPUDIATION_RETRIAL_NEXT_STEP),
+}
+
+
+def _queue_retrial_migration(root: Path, canonical_id: str, *, kind: str) -> None:
     """Land (or refresh) a durable, disk-first re-trial request in the pending-migration queue --
     the SAME queue ``wizard/skills/add-capability.md`` checks at its Step A, and the SAME
     idempotent replace-by-``mechanism_id`` convention ``upgrade_reconcile._append_migration_
     request`` uses (re-running a check for the same capability replaces its existing entry rather
     than duplicating it).
 
-    ``kind`` / ``reason`` / ``suggested_next_step`` are supplied by the caller rather than written
-    here because the two revocation causes are not the same fact: staleness means the code moved
-    under an approval, repudiation means the operator took the approval back with the code
-    untouched. One sentence covering both would be false for one of them, and -- more than
-    cosmetically -- the rebuild flow DISPATCHES on ``kind``, so an entry that declared none was
-    read there as a direct-write violation needing a code rewrite. The QUEUE WRITE itself stays a
-    single implementation: exactly one function puts a re-trial on the queue, and both causes go
-    through it."""
+    ``kind`` is the caller's -- each cause owns its own -- and the entry's ``reason`` /
+    ``suggested_next_step`` are DERIVED from it here, through ``RETRIAL_TEXT``, never handed in
+    beside it. The two revocation causes are not the same fact (staleness means the code moved
+    under an approval; repudiation means the operator withdrew the approval, which says nothing
+    about the code), so one sentence covering both would be false for one of them -- but a
+    caller free to supply its own sentence can put any words next to any cause, and that is how
+    the withdrawal cause came to assert, in durable state, that a capability's code had not
+    changed on an estate where it demonstrably had. The words are a property of the declared
+    cause, so they are read from the cause.
+
+    More than cosmetically, the rebuild flow DISPATCHES on ``kind``, so an entry that declared
+    none was read there as a direct-write violation needing a code rewrite. The QUEUE WRITE
+    itself stays a single implementation: exactly one function puts a re-trial on the queue, and
+    both causes go through it.
+
+    Assumes ``kind`` is one this module declares. Its one production caller,
+    ``_revoke_and_queue_retrial``, refuses an undeclared kind BEFORE anything irreversible
+    happens; a ``KeyError`` raised here would mean that refusal was bypassed, and it must stay a
+    hard error rather than a default sentence, because a defaulted one is how an entry acquires
+    words nobody chose. The refusal deliberately does NOT live here: this function runs AFTER the
+    descriptor flip, so refusing at this point strands the capability."""
     path = root / MIGRATION_QUEUE_REL
     try:
         existing = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
@@ -881,9 +930,9 @@ def _queue_retrial_migration(
     # than a duplicate. Scoped by kind, it stays idempotent for the entries this function owns
     # (a capability that went stale and was then repudiated gets one exit, not two competing
     # ones) and inert for everyone else's, which is the same single-authority discipline
-    # `upgrade_reconcile`'s own reapers already apply to their kinds.
-    _own_kinds = (RETRIAL_KIND_STALE, RETRIAL_KIND_REPUDIATED)
-
+    # `upgrade_reconcile`'s own reapers already apply to their kinds. The set of kinds that are
+    # "ours" is read from `RETRIAL_TEXT` rather than re-listed here: this module's declared kinds,
+    # the kinds it has words for, and the kinds its replace clause owns are one set, spelled once.
     def _is_this_writers_own(e: Any) -> bool:
         """Is this entry one THIS function wrote for THIS capability?
 
@@ -911,12 +960,13 @@ def _queue_retrial_migration(
         if not isinstance(e, dict) or e.get("mechanism_id") != canonical_id:
             return False
         kind_value = e.get("kind")
-        if kind_value in _own_kinds:
+        if kind_value in RETRIAL_TEXT:
             return True
         if kind_value is not None:
             return False
         return e.get("writer_relpath") in (None, "")
 
+    reason, suggested_next_step = RETRIAL_TEXT[kind]
     existing = [e for e in existing if not _is_this_writers_own(e)]
     existing.append({
         "mechanism_id": canonical_id,
@@ -931,8 +981,7 @@ def _queue_retrial_migration(
 
 
 def _revoke_and_queue_retrial(
-    root: Path, aliases: FrozenSet[str], canonical_id: str, *,
-    kind: str, reason: str, suggested_next_step: str,
+    root: Path, aliases: FrozenSet[str], canonical_id: str, *, kind: str,
 ) -> bool:
     """THE sanctioned acceptance-revocation transition: force ``accepted`` back to ``False`` for
     this capability's descriptor entries and put a named re-trial on the pending-migration queue,
@@ -957,16 +1006,17 @@ def _revoke_and_queue_retrial(
     # which runs AFTER the descriptor has already been written -- so a caller with an undeclared
     # kind would have had authorization revoked, no exit queued, and nothing naming a way back:
     # exactly the stranded state this package exists to prevent, manufactured by a guard added to
-    # prevent one. A refusal here changes nothing at all.
-    if kind not in (RETRIAL_KIND_STALE, RETRIAL_KIND_REPUDIATED):
+    # prevent one. A refusal here changes nothing at all. Gated on `RETRIAL_TEXT` rather than on
+    # a re-listed tuple of the same names, so "a kind this module declares" and "a kind this
+    # module has words for" are one question -- a kind that passed a second list and had no
+    # entry in the mapping would strand the caller in the queue writer instead, past the flip.
+    if kind not in RETRIAL_TEXT:
         raise ValueError(
             f"a re-trial entry must declare one of this module's own kinds; got {kind!r}. "
             "Nothing was changed.")
     descriptor_set = _load_descriptor_set(root)
     changed = _revoke_accepted_entries(root, descriptor_set, aliases)
-    _queue_retrial_migration(
-        root, canonical_id, kind=kind, reason=reason,
-        suggested_next_step=suggested_next_step)
+    _queue_retrial_migration(root, canonical_id, kind=kind)
     return changed
 
 
@@ -1028,10 +1078,7 @@ def revoke_stale_acceptance(
         index = build_capability_index(str(root))
         identity: CapabilityIdentity = index.resolve(canonical_id, "module_stem")
         _revoke_and_queue_retrial(
-            root, identity.aliases, identity.canonical_id,
-            kind=RETRIAL_KIND_STALE,
-            reason=STALENESS_RETRIAL_REASON,
-            suggested_next_step=STALENESS_RETRIAL_NEXT_STEP)
+            root, identity.aliases, identity.canonical_id, kind=RETRIAL_KIND_STALE)
         note = STALE_ACCEPTANCE_NOTE
 
     reconcile = reconcile_state(str(root), canonical_id)
@@ -1058,9 +1105,11 @@ def revoke_stale_acceptance(
 # ---------------------------------------------------------------------------
 
 #: The plain-language note surfaced to the operator on a successful repudiation. Deliberately
-#: NOT the staleness note: that one says the capability's code changed, which is false here --
-#: nothing changed except the operator's mind, and telling them their code moved would send them
-#: looking for an edit nobody made.
+#: NOT the staleness note: that one asserts the capability's code changed, and a withdrawal
+#: establishes no such thing -- telling them their code moved would send them looking for an edit
+#: nobody made. Note what this note therefore also does not say: that the code is UNCHANGED. A
+#: withdrawal can land on an acceptance that was already stale, so that would be the same
+#: unfounded claim pointed the other way, and the re-trial this queues is what settles it.
 REPUDIATION_NOTE = (
     "Your approval for this capability is now on record as taken back, and it is switched off. "
     "It will not run live again until you try it again and approve it again."
@@ -1076,17 +1125,10 @@ REPUDIATION_NOTE_STILL_ON = (
     "assistant to look at security/capability_descriptors.json with you."
 )
 
-#: The re-trial entry's own words for the REPUDIATION cause.
-REPUDIATION_RETRIAL_REASON = (
-    "you took your approval for this capability back, so it was switched off pending a fresh "
-    "trial; nothing about its code changed"
-)
-REPUDIATION_RETRIAL_NEXT_STEP = (
-    "If you want this capability back, run its trial again "
-    "(python3 agents/lib/external_write/trial_executor.py) and then approve it again "
-    "(python3 agents/lib/external_write/operator_acceptance.py). If you do not want it back, "
-    "leave it as it is -- it stays off."
-)
+# This cause's re-trial entry words (``REPUDIATION_RETRIAL_REASON`` /
+# ``REPUDIATION_RETRIAL_NEXT_STEP``) live beside the staleness cause's, above ``RETRIAL_TEXT``,
+# because that mapping is what the queue writer derives an entry's words from and all of it has
+# to be readable in one place.
 
 
 @dataclass(frozen=True)
@@ -1214,10 +1256,7 @@ def repudiate_acceptance(
 
     # Revoke FIRST: never leave live authorization standing behind a recorded withdrawal.
     revoked = _revoke_and_queue_retrial(
-        root, identity.aliases, identity.canonical_id,
-        kind=RETRIAL_KIND_REPUDIATED,
-        reason=REPUDIATION_RETRIAL_REASON,
-        suggested_next_step=REPUDIATION_RETRIAL_NEXT_STEP)
+        root, identity.aliases, identity.canonical_id, kind=RETRIAL_KIND_REPUDIATED)
 
     event = build_repudiation_record(
         record_capability_id, record_phase_id, operator_confirmation,

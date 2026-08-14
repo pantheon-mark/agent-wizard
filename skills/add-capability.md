@@ -47,7 +47,7 @@ Reading these is what lets the proposal in Step C fit the operator's real situat
 
 - **An upgrade found a safety problem.** An existing mechanism no longer follows a safety rule (see `operating_discipline.md`), so it was safe-paused rather than left running unsafely or broken outright. Its code needs rebuilding.
 - **`kind: acceptance_stale` — the code moved out from under an approval.** A capability's implementation changed after it was approved for live use, so the approval was switched off pending a fresh trial. This does not by itself mean anything is wrong with the code.
-- **`kind: acceptance_repudiated` — the operator took their approval back.** They withdrew it themselves. Nothing about the capability's code changed, and there may be nothing wrong with it at all — they simply do not want it live, or did not recognise the approval that was on record.
+- **`kind: acceptance_repudiated` — the operator took their approval back.** They withdrew it themselves. That withdrawal is the whole of what the entry records: it does not report a fault, and it says nothing either way about the state of the implementation — they simply do not want it live, or did not recognise the approval that was on record.
 
 The entry's own `kind` and `reason` say which. Do not tell the operator their code has a problem when the entry says they withdrew an approval. This list is not exhaustive — other kinds exist; when you meet one you do not recognise, read its `reason` and `suggested_next_step` rather than assuming it is like one of these.
 
