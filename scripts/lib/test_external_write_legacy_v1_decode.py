@@ -724,6 +724,8 @@ class TestNoLegacySentenceLeaksAnInternalName(unittest.TestCase):
                 _seed(led, _one_legacy_document_per_condition(led)[condition][0])
                 dec = _gate(led)
                 self.assertFalse(dec.permitted, condition)
+                self.assertEqual(dec.refusal.detail[wg.REFUSAL_CONDITION_KEY],
+                                 wg.CONDITION_LEDGER_UNDECODABLE, condition)
                 reason = dec.refusal.detail["reason"]
                 self.assertEqual([t for t in terms if t in reason], [],
                                  f"{condition}: {reason}")

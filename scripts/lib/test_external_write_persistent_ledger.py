@@ -29,6 +29,7 @@ _AGENTS_LIB = Path(__file__).resolve().parents[3] / "wizard" / "agents" / "lib"
 sys.path.insert(0, str(_AGENTS_LIB))
 
 from external_write.operations import Operation  # noqa: E402
+from external_write import write_gate  # noqa: E402
 from external_write.write_gate import (  # noqa: E402
     LedgerScope,
     PersistentInvocationLedger,
@@ -135,6 +136,8 @@ class TestF39FreshLedgerPerChunkCannotReset(unittest.TestCase):
             d2 = self._run_chunk("gmail.message.trash", "gmail", 10, d, win, ds, cap_id)
             self.assertFalse(d2.permitted,
                              "F-39: fresh ledger per chunk must NOT reset the window")
+            self.assertEqual(d2.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                             write_gate.CONDITION_BLAST_RADIUS_CAP_REACHED)
             # RETARGETED, and at something stronger than it pinned before. This
             # asserted the phrase "blast-radius cap" was a substring of the
             # refusal sentence -- a prose match, satisfied by several of this
@@ -158,6 +161,8 @@ class TestF39FreshLedgerPerChunkCannotReset(unittest.TestCase):
             d2 = self._run_chunk("delete_record", "google_sheets", 3, d, win, ds, cap_id)
             self.assertFalse(d2.permitted,
                              "F-39: accumulated irreversible count must be enforced")
+            self.assertEqual(d2.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                             write_gate.CONDITION_BLAST_RADIUS_CAP_REACHED)
 
 
 # ===========================================================================
@@ -286,6 +291,8 @@ class TestI2LockUnavailableFailsClosed(unittest.TestCase):
                 wg._fcntl = orig
             self.assertFalse(dec.permitted,
                              "a gated consume must fail CLOSED when the lock is unavailable")
+            self.assertEqual(dec.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                             write_gate.CONDITION_LEDGER_LOCK_UNAVAILABLE)
             self.assertEqual(
                 PersistentInvocationLedger(_window("run-nolock"),
                                            ledger_dir=d).reserved_units,

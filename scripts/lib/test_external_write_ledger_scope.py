@@ -867,6 +867,8 @@ class TestNoRefusalSentenceNamesAnInternalField(unittest.TestCase):
                 _seed(led, doc)
                 dec = _gate(led)
                 self.assertFalse(dec.permitted, name)
+                self.assertEqual(dec.refusal.detail[wg.REFUSAL_CONDITION_KEY],
+                                 wg.CONDITION_LEDGER_UNDECODABLE, name)
                 reason = dec.refusal.detail["reason"]
                 leaked = [t for t in terms if t in reason]
                 self.assertEqual(leaked, [], f"{name}: {reason}")
@@ -1058,6 +1060,8 @@ class TestTheENFORCEDPathRefusesRatherThanRaising(unittest.TestCase):
             finally:
                 os.chmod(os.path.dirname(led.path), _stat.S_IRWXU)
             self.assertFalse(blocked.permitted)
+            self.assertEqual(blocked.refusal.detail[wg.REFUSAL_CONDITION_KEY],
+                             wg.CONDITION_LEDGER_UNDECODABLE)
             # The instructed repair, and nothing else: the folder can be read and
             # written again.
             cleared = _gate(led)

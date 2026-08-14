@@ -608,6 +608,8 @@ class RecordTrialDeclarationTest(unittest.TestCase):
 
         before = gate()
         self.assertFalse(before.permitted)
+        self.assertEqual(before.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_TEST_TARGET_NOT_DECLARED)
         self.assertTrue(self._record().registered)
         after = gate()
         self.assertTrue(after.permitted, after.refusal.detail if after.refusal else None)
@@ -883,6 +885,8 @@ class RecordTrialDeclarationCliTest(unittest.TestCase):
             cap_ledger=InvocationLedger(), capability_id="inbox_management",
             bound_surface="inbox-labels")
         self.assertFalse(decision.permitted)
+        self.assertEqual(decision.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_DESCRIPTOR_RISK_CLASS_MISMATCH)
         reason = decision.refusal.detail["reason"]
         self.assertIn(cr.FLAG_RECORD_TRIAL_DECLARATION, reason)
         self.assertIn(cr.FLAG_APPROVAL, reason)

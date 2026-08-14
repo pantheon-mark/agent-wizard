@@ -47,6 +47,7 @@ from external_write.proof_hash import (  # noqa: E402
 )
 from external_write.verifiers import POSTWRITE_VERIFICATION_SCHEMA  # noqa: E402
 from external_write.operations import Operation  # noqa: E402
+from external_write import write_gate  # noqa: E402
 from test_external_write_write_gate import (  # noqa: E402
     _DeclaredDurableLedger,   # a counter store DECLARING the window survives
 )
@@ -180,6 +181,8 @@ class OperatorAcceptanceE2ETest(unittest.TestCase):
                                      capability_id="google_sheets",
                                      bound_surface=live_op.surface)
         self.assertFalse(before.permitted, "live write must be refused BEFORE acceptance")
+        self.assertEqual(before.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_CAPABILITY_NOT_ACCEPTED)
 
         # The operator confirms; the helper mints the receipt + drives the ceremony.
         res = self._call()
@@ -211,6 +214,8 @@ class OperatorAcceptanceE2ETest(unittest.TestCase):
                                     capability_id="asana",
                                     bound_surface=live_op.surface)
         self.assertFalse(other.permitted, "unaccepted capability must stay refused")
+        self.assertEqual(other.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_CAPABILITY_NOT_ACCEPTED)
 
     # -- Honest capture: never fabricate the operator's yes ---------------
 

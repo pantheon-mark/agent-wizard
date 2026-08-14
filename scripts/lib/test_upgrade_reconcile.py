@@ -2270,6 +2270,7 @@ class ScannerRedCapabilityRuntimeBlockTests(_Base):
         sys.path.insert(0, str(agents_lib))
         from external_write.write_gate import (  # noqa: E402
             evaluate_write_gate, InvocationLedger, LIVE_TARGET,
+            REFUSAL_CONDITION_KEY, CONDITION_OP_KIND_PAUSED,
         )
         from external_write.operations import Operation  # noqa: E402
 
@@ -2282,7 +2283,12 @@ class ScannerRedCapabilityRuntimeBlockTests(_Base):
         self.assertFalse(
             decision.permitted,
             "write_gate must REFUSE this op_kind even with an accepted descriptor present")
-        self.assertIn("paused", decision.refusal.detail["reason"])
+        # WHICH refusal, as a typed token. An accepted descriptor is present here on
+        # purpose, so several other conditions could also refuse this call -- and the
+        # marker this test exists to prove was written is the only one that means the
+        # pause took effect. A substring of the sentence cannot make that distinction.
+        self.assertEqual(decision.refusal.detail[REFUSAL_CONDITION_KEY],
+                         CONDITION_OP_KIND_PAUSED)
 
     def test_notice_drops_cannot_run_as_is_and_states_switched_off_until_rebuilt(self):
         proj, relpath, _ = self._project_with_scanner_red_capability()
@@ -2416,6 +2422,7 @@ class RealScaffoldFilenameMechanismIdJoinTests(_Base):
         sys.path.insert(0, str(agents_lib))
         from external_write.write_gate import (  # noqa: E402
             evaluate_write_gate, InvocationLedger, LIVE_TARGET,
+            REFUSAL_CONDITION_KEY, CONDITION_OP_KIND_PAUSED,
         )
         from external_write.operations import Operation  # noqa: E402
 
@@ -2432,7 +2439,12 @@ class RealScaffoldFilenameMechanismIdJoinTests(_Base):
             "this is exactly the safety gap R2-1 closes: pre-fix, the marker "
             "was never written at all for this real filename shape, so this "
             "assertion would have failed (decision.permitted would be True).")
-        self.assertIn("paused", decision.refusal.detail["reason"])
+        # WHICH refusal, as a typed token, for the same reason as the sibling test
+        # above: with an accepted descriptor deliberately present, several conditions
+        # could refuse this call, and only this one means the marker written for the
+        # real scaffold filename is the thing doing the refusing.
+        self.assertEqual(decision.refusal.detail[REFUSAL_CONDITION_KEY],
+                         CONDITION_OP_KIND_PAUSED)
 
 
 # ===================================================================================

@@ -61,6 +61,7 @@ from external_write.standing_automation import (  # noqa: E402
 )
 from external_write.acceptance_ceremony import ACCEPTANCE_RECORD_SCHEMA  # noqa: E402
 from external_write.proof_hash import compute_implementation_hash  # noqa: E402
+from external_write import write_gate  # noqa: E402
 from test_external_write_write_gate import (  # noqa: E402
     _DeclaredDurableLedger,   # a counter store DECLARING the window survives
 )
@@ -462,6 +463,8 @@ class TestAcceptanceStaleBlocksAutonomousLiveWrite(unittest.TestCase):
         self.assertFalse(
             decision.permitted,
             "write_gate must independently deny once accepted:false has been enforced")
+        self.assertEqual(decision.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_CAPABILITY_NOT_ACCEPTED)
         self.assertIn("no covering ACCEPTED descriptor phase",
                       decision.refusal.detail["reason"])
 

@@ -523,11 +523,37 @@ class TestF28FailSafeClassification(unittest.TestCase):
         self.assertEqual(result.status, "refused")
 
     def test_unknown_op_kind_resolves_to_fail_safe_risk_class(self):
+        # RETARGETED at the property this test's name states. It used to pass an EMPTY
+        # descriptor set, which refuses one gate earlier -- "this capability is not in
+        # the descriptor set" -- identically for a known op_kind and whatever class this
+        # one resolved to. So the refusal was real and the classification was never
+        # reached, which is the failure this file's pinning check exists to make loud.
+        #
+        # Recording the capability at a DIFFERENT gated class carries the call to the
+        # risk-class join, whose refusal reports the class it DEMANDED -- and that
+        # demanded class IS the resolved classification.
+        other_class = "sensitive_data"
+        self.assertIn(other_class, GATED_RISK_CLASSES)
+        self.assertNotEqual(other_class, FAIL_SAFE_RISK_CLASS)
+        ds = [_accepted_entry(risk_class=other_class)]
         decision = evaluate_write_gate(_op("totally_unregistered_writer"),
-                                       target=LIVE_TARGET, descriptor_set=[],
-                                       cap_ledger=InvocationLedger(), capability_id=CAPABILITY_ID,
-                          bound_surface=BOUND_SURFACE)
+                                       target=LIVE_TARGET, descriptor_set=ds,
+                                       cap_ledger=InvocationLedger(),
+                                       capability_id=CAPABILITY_ID,
+                                       bound_surface=BOUND_SURFACE)
         self.assertFalse(decision.permitted)
+        self.assertEqual(decision.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_DESCRIPTOR_RISK_CLASS_MISMATCH)
+        self.assertEqual(decision.refusal.detail["required_risk_class"],
+                         FAIL_SAFE_RISK_CLASS)
+        # THE DISCRIMINATING CONTROL. A REGISTERED reversible op_kind, same descriptor
+        # set, same call shape -- permitted. Without it the refusal above could be
+        # something about this descriptor set rather than about how the unregistered
+        # op_kind was classified.
+        self.assertTrue(evaluate_write_gate(
+            _op("set_status", field="Status", new_value="x"),
+            target=LIVE_TARGET, descriptor_set=ds, cap_ledger=InvocationLedger(),
+            capability_id=CAPABILITY_ID, bound_surface=BOUND_SURFACE).permitted)
 
     def test_corrupt_risk_class_treated_as_protected(self):
         contracts_mod.OPERATION_CONTRACTS["_corrupt_probe"] = OperationContract(
@@ -1148,6 +1174,8 @@ class TestPausedOpKindDenyBranch(unittest.TestCase):
             op = _op(self.OP_KIND, surface="google_sheets", object_id=f"obj:{target}")
             d = evaluate_write_gate(op, target=target, paused_root=str(self.marker_dir))
             self.assertFalse(d.permitted, target)
+            self.assertEqual(d.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                             write_gate.CONDITION_OP_KIND_PAUSED, target)
             self.assertIn("paused", d.refusal.detail["reason"], target)
 
     def test_paused_op_kind_refusal_routes_to_rebuild_flow_not_add_capability(self):
@@ -1167,6 +1195,8 @@ class TestPausedOpKindDenyBranch(unittest.TestCase):
         op = _op(self.OP_KIND, surface="google_sheets", object_id="obj:live")
         d = evaluate_write_gate(op, target="live", paused_root=str(self.marker_dir))
         self.assertFalse(d.permitted)
+        self.assertEqual(d.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_OP_KIND_PAUSED)
         reason = d.refusal.detail["reason"]
         self.assertIn("rebuild-paused-capability", reason)
         self.assertNotIn("add-capability", reason)
@@ -1194,6 +1224,8 @@ class TestPausedOpKindDenyBranch(unittest.TestCase):
         op = _op("set_status", field="Status", new_value="x")
         d = evaluate_write_gate(op, paused_root=str(self.marker_dir))
         self.assertFalse(d.permitted)
+        self.assertEqual(d.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_PAUSED_MARKER_UNREADABLE)
 
     def test_malformed_pause_state_wrong_shape_fails_closed(self):
         # Valid JSON, but paused_op_kinds is not a list of strings -- same
@@ -1202,6 +1234,8 @@ class TestPausedOpKindDenyBranch(unittest.TestCase):
         op = _op("set_status", field="Status", new_value="x")
         d = evaluate_write_gate(op, paused_root=str(self.marker_dir))
         self.assertFalse(d.permitted)
+        self.assertEqual(d.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_PAUSED_MARKER_UNREADABLE)
 
     def test_missing_paused_op_kinds_key_is_not_malformed(self):
         # A legacy B1 entrypoint_paused state marker never carries
@@ -1268,6 +1302,8 @@ class TestPausedOpKindDenyBranch(unittest.TestCase):
         with mock.patch.object(write_gate.os, "listdir", side_effect=_raising_listdir):
             d = evaluate_write_gate(op, paused_root=str(self.marker_dir))
         self.assertFalse(d.permitted)
+        self.assertEqual(d.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_PAUSED_MARKER_UNREADABLE)
         self.assertIn("could not be read", d.refusal.detail["reason"])
 
         # Regression: a genuinely ABSENT directory (isdir False) is
@@ -1303,6 +1339,8 @@ class TestPausedOpKindDenyBranch(unittest.TestCase):
                                     paused_root=str(self.marker_dir), capability_id=CAPABILITY_ID,
                           bound_surface=BOUND_SURFACE)
         self.assertFalse(d.permitted)
+        self.assertEqual(d.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_PAUSED_MARKER_UNREADABLE)
 
     def test_non_directory_at_paused_root_fails_closed(self):
         # A plain FILE sitting at paused_root (not a directory) -- something
@@ -1316,6 +1354,8 @@ class TestPausedOpKindDenyBranch(unittest.TestCase):
                                 paused_root=str(self.marker_dir), capability_id=CAPABILITY_ID,
                           bound_surface=BOUND_SURFACE)
         self.assertFalse(d.permitted)
+        self.assertEqual(d.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_PAUSED_MARKER_UNREADABLE)
 
     def test_genuinely_absent_dir_still_permits_regression(self):
         # (regression, pairs with the two tests above) A genuinely-absent
@@ -1438,12 +1478,16 @@ class TestDescriptorJoinIsIdentitySelected(unittest.TestCase):
         ds = [_accepted_entry(id="google_sheets", blast_radius_cap=2)]
         d = self._live(_identity_op(), ds)
         self.assertFalse(d.permitted)
+        self.assertEqual(d.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_CAPABILITY_IDENTITY_ABSENT)
 
     def test_surface_alone_does_not_open_the_live_bounded_gate(self):
         ds = [_accepted_entry(id="google_sheets", accepted=False,
                               declared_test_target="bounded_sample", blast_radius_cap=2)]
         d = self._bounded(_identity_op(), ds)
         self.assertFalse(d.permitted)
+        self.assertEqual(d.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_CAPABILITY_IDENTITY_ABSENT)
 
     def test_the_absent_identity_refusal_names_what_is_missing(self):
         # A blocking condition needs a named repair. "No covering descriptor" would send
@@ -1451,6 +1495,8 @@ class TestDescriptorJoinIsIdentitySelected(unittest.TestCase):
         ds = [_accepted_entry(id="google_sheets", blast_radius_cap=2)]
         d = self._live(_identity_op(), ds)
         self.assertFalse(d.permitted)
+        self.assertEqual(d.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_CAPABILITY_IDENTITY_ABSENT)
         self.assertIn("identity", d.refusal.detail["reason"].lower())
 
     def test_an_empty_or_non_string_identity_refuses(self):
@@ -1460,6 +1506,8 @@ class TestDescriptorJoinIsIdentitySelected(unittest.TestCase):
         for bad in ("", "   ", 0, 1, True, [], {}, object()):
             d = self._live(_identity_op(), ds, capability_id=bad)
             self.assertFalse(d.permitted, repr(bad))
+            self.assertEqual(d.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                             write_gate.CONDITION_CAPABILITY_IDENTITY_ABSENT)
             self.assertIn("identity", d.refusal.detail["reason"].lower(), repr(bad))
 
     def test_an_entry_whose_id_is_null_is_never_matched_by_an_absent_identity(self):
@@ -1472,7 +1520,11 @@ class TestDescriptorJoinIsIdentitySelected(unittest.TestCase):
                "accepted": True}]
         self.assertEqual(write_gate._matching_entries(ds, None, "irreversible_external"), [])
         self.assertFalse(self._live(_identity_op(), ds).permitted)
+        self.assertEqual(self._live(_identity_op(), ds).refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_CAPABILITY_IDENTITY_ABSENT)
         self.assertFalse(self._bounded(_identity_op(), ds).permitted)
+        self.assertEqual(self._bounded(_identity_op(), ds).refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_CAPABILITY_IDENTITY_ABSENT)
 
     def test_absence_refuses_before_any_ledger_consumption(self):
         ds = [_accepted_entry(id="google_sheets", blast_radius_cap=2)]
@@ -1480,6 +1532,8 @@ class TestDescriptorJoinIsIdentitySelected(unittest.TestCase):
         d = evaluate_write_gate(_identity_op(), target="live", descriptor_set=ds,
                                 cap_ledger=led)
         self.assertFalse(d.permitted)
+        self.assertEqual(d.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_CAPABILITY_IDENTITY_ABSENT)
         self.assertEqual(led.reserved_units, 0)
 
     # -- identity selects; surface does not ---------------------------------------
@@ -1509,6 +1563,8 @@ class TestDescriptorJoinIsIdentitySelected(unittest.TestCase):
         d = self._live(_identity_op(surface="capability_b"), ds,
                        capability_id="capability_a")
         self.assertFalse(d.permitted)
+        self.assertEqual(d.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_CAPABILITY_NOT_IN_DESCRIPTOR_SET)
 
     def test_one_capabilitys_declaration_does_not_cover_another(self):
         ds = [_accepted_entry(id="capability_b", accepted=False,
@@ -1516,6 +1572,8 @@ class TestDescriptorJoinIsIdentitySelected(unittest.TestCase):
         d = self._bounded(_identity_op(surface="capability_b"), ds,
                           capability_id="capability_a")
         self.assertFalse(d.permitted)
+        self.assertEqual(d.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_CAPABILITY_NOT_IN_DESCRIPTOR_SET)
 
     def test_the_entrys_name_is_not_an_identity_alias(self):
         # `name` is an operator-facing label, free-form and not unique. It never selects.
@@ -1524,6 +1582,8 @@ class TestDescriptorJoinIsIdentitySelected(unittest.TestCase):
         d = self._live(_identity_op(surface="Friendly label"), ds,
                        capability_id="Friendly label")
         self.assertFalse(d.permitted)
+        self.assertEqual(d.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_CAPABILITY_NOT_IN_DESCRIPTOR_SET)
 
     def test_the_risk_class_leg_of_the_join_survives(self):
         # An acceptance recorded at a different risk level does not cover.
@@ -1531,6 +1591,8 @@ class TestDescriptorJoinIsIdentitySelected(unittest.TestCase):
                               blast_radius_cap=2)]
         d = self._live(_identity_op(), ds, capability_id="google_sheets")
         self.assertFalse(d.permitted)
+        self.assertEqual(d.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_DESCRIPTOR_RISK_CLASS_MISMATCH)
 
     # -- ambiguity is identity-scoped, never risk_class-scoped ---------------------
 
@@ -1539,6 +1601,8 @@ class TestDescriptorJoinIsIdentitySelected(unittest.TestCase):
               _accepted_entry(id="google_sheets", blast_radius_cap=3)]
         d = self._live(_identity_op(), ds, capability_id="google_sheets")
         self.assertFalse(d.permitted)
+        self.assertEqual(d.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_DESCRIPTOR_AMBIGUOUS)
 
     def test_two_entries_claiming_one_identity_select_nothing_on_the_bounded_path(self):
         ds = [_accepted_entry(id="google_sheets", accepted=False,
@@ -1547,6 +1611,8 @@ class TestDescriptorJoinIsIdentitySelected(unittest.TestCase):
                               declared_test_target="bounded_sample", blast_radius_cap=3)]
         d = self._bounded(_identity_op(), ds, capability_id="google_sheets")
         self.assertFalse(d.permitted)
+        self.assertEqual(d.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_DESCRIPTOR_AMBIGUOUS)
 
     def test_a_shared_risk_class_across_DIFFERENT_identities_is_not_ambiguous(self):
         # Distinct capabilities sharing one risk_class is the ordinary, documented shape
@@ -1566,6 +1632,8 @@ class TestDescriptorJoinIsIdentitySelected(unittest.TestCase):
         d = evaluate_write_gate(_identity_op(), target="live", descriptor_set=ds,
                                 cap_ledger=led, capability_id="google_sheets")
         self.assertFalse(d.permitted)
+        self.assertEqual(d.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_DESCRIPTOR_AMBIGUOUS)
         self.assertEqual(led.reserved_units, 0)
 
     # -- the untouched branches stay untouched -------------------------------------
@@ -1581,6 +1649,8 @@ class TestDescriptorJoinIsIdentitySelected(unittest.TestCase):
     def test_an_unrecognized_target_still_reports_the_target_not_the_identity(self):
         d = evaluate_write_gate(_identity_op(), target="not_a_target")
         self.assertFalse(d.permitted)
+        self.assertEqual(d.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_TARGET_UNRECOGNIZED)
         self.assertIn("unrecognized target", d.refusal.detail["reason"])
 
 
@@ -1867,6 +1937,8 @@ class TestLedgerKeyIsBoundToTheRunningCapabilitysSurface(unittest.TestCase):
             led = InvocationLedger()
             d = self._gate(target=target, ds=entry, led=led)
             self.assertFalse(d.permitted, target)
+            self.assertEqual(d.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                             write_gate.CONDITION_BOUND_SURFACE_ABSENT, target)
             self.assertEqual(self._spent(led), 0, target)
 
     def test_a_none_bound_surface_refuses_on_every_funnel_branch(self):
@@ -1874,6 +1946,8 @@ class TestLedgerKeyIsBoundToTheRunningCapabilitysSurface(unittest.TestCase):
             led = InvocationLedger()
             d = self._gate(target=target, ds=entry, led=led, bound_surface=None)
             self.assertFalse(d.permitted, target)
+            self.assertEqual(d.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                             write_gate.CONDITION_BOUND_SURFACE_ABSENT, target)
             self.assertEqual(self._spent(led), 0, target)
 
     def test_an_empty_or_blank_bound_surface_refuses(self):
@@ -1882,6 +1956,8 @@ class TestLedgerKeyIsBoundToTheRunningCapabilitysSurface(unittest.TestCase):
                 led = InvocationLedger()
                 d = self._gate(target=target, ds=entry, led=led, bound_surface=bad)
                 self.assertFalse(d.permitted, (target, repr(bad)))
+                self.assertEqual(d.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                                 write_gate.CONDITION_BOUND_SURFACE_ABSENT)
                 self.assertEqual(self._spent(led), 0, (target, repr(bad)))
 
     def test_a_non_string_bound_surface_refuses(self):
@@ -1890,6 +1966,8 @@ class TestLedgerKeyIsBoundToTheRunningCapabilitysSurface(unittest.TestCase):
                 led = InvocationLedger()
                 d = self._gate(target=target, ds=entry, led=led, bound_surface=bad)
                 self.assertFalse(d.permitted, (target, repr(bad)))
+                self.assertEqual(d.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                                 write_gate.CONDITION_BOUND_SURFACE_ABSENT)
                 self.assertEqual(self._spent(led), 0, (target, repr(bad)))
 
     def test_a_mismatched_surface_refuses(self):
@@ -1898,6 +1976,8 @@ class TestLedgerKeyIsBoundToTheRunningCapabilitysSurface(unittest.TestCase):
             d = self._gate(target=target, ds=entry, led=led, surface=OTHER_SURFACE,
                            bound_surface=BOUND_SURFACE)
             self.assertFalse(d.permitted, target)
+            self.assertEqual(d.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                             write_gate.CONDITION_BOUND_SURFACE_MISMATCH, target)
             self.assertEqual(self._spent(led), 0, target)
 
     def test_an_exact_match_continues(self):
@@ -1932,6 +2012,8 @@ class TestLedgerKeyIsBoundToTheRunningCapabilitysSurface(unittest.TestCase):
             second.permitted,
             "a second operation carrying a different surface must not be authorized "
             "against the limit granted for the system this capability declares")
+        self.assertEqual(second.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_BOUND_SURFACE_MISMATCH)
         self.assertEqual(self._spent(led), 1,
                          "the refused operation must consume nothing")
 
@@ -1966,6 +2048,8 @@ class TestLedgerKeyIsBoundToTheRunningCapabilitysSurface(unittest.TestCase):
         d = self._gate(target="live", ds=_funnel_entry(), led=led, surface=BOUND_SURFACE,
                        bound_surface=None)
         self.assertFalse(d.permitted)
+        self.assertEqual(d.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_BOUND_SURFACE_ABSENT)
         self.assertEqual(self._spent(led), 0)
 
     def test_absence_and_equality_are_two_guards_and_neither_is_redundant(self):
@@ -1980,6 +2064,8 @@ class TestLedgerKeyIsBoundToTheRunningCapabilitysSurface(unittest.TestCase):
             d = self._gate(target="live", ds=_funnel_entry(), led=led, surface=bad,
                            bound_surface=bad)
             self.assertFalse(d.permitted, repr(bad))
+            self.assertEqual(d.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                             write_gate.CONDITION_BOUND_SURFACE_ABSENT)
             self.assertEqual(self._spent(led), 0, repr(bad))
 
     def test_the_funnel_source_contains_no_or_fallback_on_the_bound_surface(self):
@@ -2002,6 +2088,8 @@ class TestLedgerKeyIsBoundToTheRunningCapabilitysSurface(unittest.TestCase):
         d = self._gate(target="live", ds=_funnel_entry(), led=led,
                        surface=" " + BOUND_SURFACE, bound_surface=BOUND_SURFACE)
         self.assertFalse(d.permitted)
+        self.assertEqual(d.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_BOUND_SURFACE_MISMATCH)
         self.assertEqual(self._spent(led), 0)
 
     def test_case_is_not_folded_away_into_a_match(self):
@@ -2009,6 +2097,8 @@ class TestLedgerKeyIsBoundToTheRunningCapabilitysSurface(unittest.TestCase):
         d = self._gate(target="live", ds=_funnel_entry(), led=led,
                        surface=BOUND_SURFACE.upper(), bound_surface=BOUND_SURFACE)
         self.assertFalse(d.permitted)
+        self.assertEqual(d.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_BOUND_SURFACE_MISMATCH)
         self.assertEqual(self._spent(led), 0)
 
     def test_the_operation_is_not_rewritten_by_the_check(self):
@@ -2062,6 +2152,8 @@ class TestLedgerKeyIsBoundToTheRunningCapabilitysSurface(unittest.TestCase):
         d = self._gate(target="live", ds=_funnel_entry(), led=led, surface=BOUND_SURFACE,
                        bound_surface=COPY_SURFACE)
         self.assertFalse(d.permitted)
+        self.assertEqual(d.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_BOUND_SURFACE_MISMATCH)
         self.assertEqual(self._spent(led), 0)
 
     def test_the_funnel_names_no_test_surface_vocabulary(self):
@@ -2214,6 +2306,7 @@ class TestTheDiagnosisChangesNoOutcome(unittest.TestCase):
         # An outcome is not only permitted/refused: a refusal that consumed a ledger slot
         # would have changed what the NEXT operation may do, which is an authorization
         # change by a slower route.
+        conditions = {}
         for name, t, d, c, permitted in _A3_GRID:
             if permitted:
                 continue
@@ -2225,6 +2318,32 @@ class TestTheDiagnosisChangesNoOutcome(unittest.TestCase):
                 bound_surface=(COPY_SURFACE if t == "copy" else BOUND_SURFACE))
             self.assertFalse(decision.permitted, name)
             self.assertEqual(led.reserved_units, 0, name)
+            conditions[name] = decision.refusal.detail[write_gate.REFUSAL_CONDITION_KEY]
+        # WHICH refusal each row got, pinned. Without this the loop asserts only that
+        # every row refused, and a row that started refusing at an EARLIER gate would
+        # keep it green while no longer reaching the condition it was written for --
+        # the live/no-identity and live/not-accepted pair below being exactly that
+        # hazard, since both refuse a live write and only one of them is about
+        # acceptance.
+        self.assertEqual(conditions, {
+            "live/not-accepted": write_gate.CONDITION_CAPABILITY_NOT_ACCEPTED,
+            "live/absent-from-set": write_gate.CONDITION_CAPABILITY_NOT_IN_DESCRIPTOR_SET,
+            "live/empty-set": write_gate.CONDITION_CAPABILITY_NOT_IN_DESCRIPTOR_SET,
+            "live/risk-mismatch": write_gate.CONDITION_DESCRIPTOR_RISK_CLASS_MISMATCH,
+            "live/ambiguous": write_gate.CONDITION_DESCRIPTOR_AMBIGUOUS,
+            "live/no-identity": write_gate.CONDITION_CAPABILITY_IDENTITY_ABSENT,
+            "bounded/declares-other": write_gate.CONDITION_TEST_TARGET_NOT_DECLARED,
+            "bounded/absent-from-set":
+                write_gate.CONDITION_CAPABILITY_NOT_IN_DESCRIPTOR_SET,
+            "bounded/empty-set": write_gate.CONDITION_CAPABILITY_NOT_IN_DESCRIPTOR_SET,
+            "bounded/risk-mismatch": write_gate.CONDITION_DESCRIPTOR_RISK_CLASS_MISMATCH,
+            "bounded/ambiguous": write_gate.CONDITION_DESCRIPTOR_AMBIGUOUS,
+            "bounded/no-identity": write_gate.CONDITION_CAPABILITY_IDENTITY_ABSENT,
+            "trial/declares-other": write_gate.CONDITION_TEST_TARGET_NOT_DECLARED,
+            "trial/absent-from-set": write_gate.CONDITION_CAPABILITY_NOT_IN_DESCRIPTOR_SET,
+            "trial/risk-mismatch": write_gate.CONDITION_DESCRIPTOR_RISK_CLASS_MISMATCH,
+            "trial/ambiguous": write_gate.CONDITION_DESCRIPTOR_AMBIGUOUS,
+        })
 
     def test_the_refusals_differentiate_where_the_outcomes_do_not(self):
         # The other half of the bound, and the half a failure list can never surface: the
@@ -2310,28 +2429,43 @@ class TestTheTrialRecorderIsNamedOnlyWhereItRepairs(unittest.TestCase):
 
     _CMD = "--record-trial-declaration"
 
-    def _reason(self, ds):
+    def _refusal(self, ds):
+        """(condition, reason). The condition is handed back so each case can pin
+        WHICH gate it reached: these cases are told apart only by their refusal, so
+        a case that started refusing somewhere earlier would still satisfy an
+        assertion about the sentence while no longer testing this sentence's gate."""
         d = _a3_gate(write_gate.TRIAL_TARGET, ds, CAPABILITY_ID)
         self.assertFalse(d.permitted)
-        return d.refusal.detail["reason"]
+        return (d.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                d.refusal.detail["reason"])
 
     def test_named_where_the_recorder_can_repair(self):
-        for name, ds in (
+        for name, expected_condition, ds in (
             ("declares another target",
+             write_gate.CONDITION_TEST_TARGET_NOT_DECLARED,
              [_a3_entry(accepted=False, declared_test_target="bounded_sample")]),
             ("recorded at another risk class",
+             write_gate.CONDITION_DESCRIPTOR_RISK_CLASS_MISMATCH,
              [_a3_entry(accepted=False, risk_class=_A3_OTHER_RISK,
                         declared_test_target="bounded_sample")]),
             ("two entries claim the id",
+             write_gate.CONDITION_DESCRIPTOR_AMBIGUOUS,
              [_a3_entry(accepted=False, declared_test_target="bounded_sample"),
               _a3_entry(accepted=False, declared_test_target="bounded_sample")]),
         ):
-            self.assertIn(self._CMD, self._reason(ds), name)
+            condition, reason = self._refusal(ds)
+            self.assertEqual(condition, expected_condition, name)
+            self.assertIn(self._CMD, reason, name)
 
     def test_absent_where_it_cannot(self):
         for name, ds in (("no entry carries the id", [_a3_entry(id="someone_else")]),
                          ("the descriptor set is empty", [])):
-            reason = self._reason(ds)
+            condition, reason = self._refusal(ds)
+            # Both cases are the SAME condition -- the id is in no entry -- and that is
+            # the one the recorder cannot repair. Pinned, because the sentence-level
+            # assertions below would equally pass on a refusal from any other gate.
+            self.assertEqual(condition,
+                             write_gate.CONDITION_CAPABILITY_NOT_IN_DESCRIPTOR_SET, name)
             self.assertNotIn(self._CMD, reason, name)
             # ... and the operator is not left with nothing: the refusal names the step
             # that DOES clear this one.

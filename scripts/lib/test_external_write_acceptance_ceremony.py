@@ -665,6 +665,8 @@ class AcceptanceCeremonyTest(unittest.TestCase):
                                              capability_id="a_different_capability",
                                              bound_surface=live_op.surface)
         self.assertFalse(other_decision.permitted)
+        self.assertEqual(other_decision.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_CAPABILITY_NOT_IN_DESCRIPTOR_SET)
 
     # -- Task B4 (F-59): audit-append fires on every real re-acceptance ---
     # The dogfood finding: re-accepting an already-`accepted: true` descriptor could write NO
