@@ -5412,5 +5412,441 @@ class UndoDeclarationEndToEndTests(_Base):
                         f"{consequence[0]!r}")
 
 
+# ---------------------------------------------------------------------------
+# The kernel CALL-SHAPE conformance check.
+#
+# The failure it exists to enumerate, observed on a real operator project: an
+# upgrade widened a sealed-kernel function's keyword-only parameter list, and
+# TWO of that project's own check files carried a stand-in copy of the OLD
+# shape. Only ONE was repaired, because nothing named the other -- the reconcile
+# had both files in its scanned set and asked a ZONE question of them, never a
+# CONTRACT one.
+#
+# Every fixture below deliberately uses a made-up kernel symbol name, in
+# directories and filenames that carry no convention, because the detection must
+# join on the symbol the delivered kernel DECLARES and on nothing incidental.
+# ---------------------------------------------------------------------------
+
+_FIXTURE_KERNEL = (
+    '"""A stand-in for the sealed kernel module, for these tests only."""\n'
+    "\n"
+    "\n"
+    "def apply_change(op, receipt, client, extra=None, *, target=None,\n"
+    "                 register=None, ticket=None, ceiling=None):\n"
+    "    return None\n"
+    "\n"
+    "\n"
+    "def read_change(op):\n"
+    "    return None\n"
+)
+
+_FIXTURE_KERNEL_NARROWER = (
+    '"""A stand-in for the sealed kernel module, for these tests only."""\n'
+    "\n"
+    "\n"
+    "def apply_change(op, receipt, client, extra=None, *, target=None,\n"
+    "                 register=None):\n"
+    "    return None\n"
+    "\n"
+    "\n"
+    "def read_change(op):\n"
+    "    return None\n"
+)
+
+_STALE_STAND_IN = (
+    "import unittest\n"
+    "\n"
+    "import external_write.kernel_ops as _kernel\n"
+    "\n"
+    "\n"
+    "class Check(unittest.TestCase):\n"
+    "    def setUp(self):\n"
+    "        self._orig = _kernel.apply_change\n"
+    "\n"
+    "        def _double(op, receipt, client, extra=None, *, target=None,\n"
+    "                    register=None):\n"
+    "            return None\n"
+    "\n"
+    "        _kernel.apply_change = _double\n"
+    "\n"
+    "    def tearDown(self):\n"
+    "        _kernel.apply_change = self._orig\n"
+    "\n"
+    "    def test_something(self):\n"
+    "        self.assertTrue(True)\n"
+)
+
+_CONFORMING_STAND_IN = _STALE_STAND_IN.replace(
+    "                    register=None):", "                    register=None,\n"
+    "                    ticket=None, ceiling=None):")
+
+_KWARGS_STAND_IN = (
+    "import unittest\n"
+    "\n"
+    "import external_write.kernel_ops as _kernel\n"
+    "\n"
+    "\n"
+    "def _double(op, receipt, client, extra=None, **kwargs):\n"
+    "    return None\n"
+    "\n"
+    "\n"
+    "_kernel.apply_change = _double\n"
+)
+
+
+class KernelCallShapeConformanceTests(_Base):
+    """The CLASS the reconcile must enumerate, not the instance somebody noticed."""
+
+    def _project(self, files, *, kernel=_FIXTURE_KERNEL):
+        root = self.tmp / "proj_call_shape"
+        lib = root / "agents" / "lib" / "external_write"
+        lib.mkdir(parents=True, exist_ok=True)
+        (lib / "kernel_ops.py").write_text(kernel, encoding="utf-8")
+        for relpath, source in files.items():
+            target = root / relpath
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(source, encoding="utf-8")
+        return root
+
+    def test_both_instances_of_the_class_are_found_in_one_run(self):
+        """The whole point. Two files, byte-identical cause, ONE run, BOTH named
+        -- in two different directories, under two filenames sharing no stem,
+        prefix or suffix."""
+        from upgrade_reconcile import check_kernel_call_shape_conformance
+        root = self._project({
+            "agents/inbox/verify_inbox.py": _STALE_STAND_IN,
+            "agents/upkeep/sheet_probe.py": _STALE_STAND_IN,
+        })
+        drifts = check_kernel_call_shape_conformance(root)
+        self.assertEqual(
+            sorted(d.relpath for d in drifts),
+            ["agents/inbox/verify_inbox.py", "agents/upkeep/sheet_probe.py"],
+            drifts)
+        for d in drifts:
+            self.assertEqual(d.symbol, "apply_change")
+            self.assertEqual(d.kernel_module, "kernel_ops")
+            self.assertEqual(d.stand_in_name, "_double")
+            self.assertEqual(d.missing_keyword_parameters, ("ceiling", "ticket"))
+
+    def test_repairing_one_does_not_silence_the_other(self):
+        """A capable agent that fixes what it happened to notice must still be
+        told about the rest. Re-derived from source every run, so the set shrinks
+        by exactly the file that was repaired."""
+        from upgrade_reconcile import check_kernel_call_shape_conformance
+        root = self._project({
+            "agents/inbox/verify_inbox.py": _STALE_STAND_IN,
+            "agents/upkeep/sheet_probe.py": _STALE_STAND_IN,
+        })
+        self.assertEqual(len(check_kernel_call_shape_conformance(root)), 2)
+        (root / "agents/inbox/verify_inbox.py").write_text(
+            _CONFORMING_STAND_IN, encoding="utf-8")
+        remaining = check_kernel_call_shape_conformance(root)
+        self.assertEqual([d.relpath for d in remaining],
+                         ["agents/upkeep/sheet_probe.py"], remaining)
+
+    def test_a_conforming_stand_in_is_not_flagged(self):
+        from upgrade_reconcile import check_kernel_call_shape_conformance
+        root = self._project(
+            {"agents/inbox/verify_inbox.py": _CONFORMING_STAND_IN})
+        self.assertEqual(check_kernel_call_shape_conformance(root), [])
+
+    def test_a_stand_in_that_accepts_any_keyword_is_not_flagged(self):
+        from upgrade_reconcile import check_kernel_call_shape_conformance
+        root = self._project(
+            {"agents/inbox/verify_inbox.py": _KWARGS_STAND_IN})
+        self.assertEqual(check_kernel_call_shape_conformance(root), [])
+
+    def test_the_contract_is_read_off_the_declaration_not_a_second_spelling(self):
+        """POSITIVE CONTROL for the negative below: the SAME operator file that
+        is flagged against the wide declaration is clean against the narrow one.
+        Only the kernel's own `def` differs between the two runs, so nothing but
+        the declaration can be deciding the verdict."""
+        from upgrade_reconcile import check_kernel_call_shape_conformance
+        wide = self._project({"agents/inbox/verify_inbox.py": _STALE_STAND_IN})
+        self.assertEqual(len(check_kernel_call_shape_conformance(wide)), 1)
+        (wide / "agents/lib/external_write/kernel_ops.py").write_text(
+            _FIXTURE_KERNEL_NARROWER, encoding="utf-8")
+        self.assertEqual(check_kernel_call_shape_conformance(wide), [])
+
+    def test_restoring_the_kernels_own_function_is_not_a_stand_in(self):
+        """`_kernel.apply_change = self._orig` appears in every correct teardown.
+        Flagging it would fire on 100% of projects that patch correctly."""
+        from upgrade_reconcile import check_kernel_call_shape_conformance
+        root = self._project({"agents/inbox/verify_inbox.py": (
+            "import unittest\n"
+            "\n"
+            "import external_write.kernel_ops as _kernel\n"
+            "\n"
+            "\n"
+            "class Check(unittest.TestCase):\n"
+            "    def setUp(self):\n"
+            "        self._orig = _kernel.apply_change\n"
+            "\n"
+            "    def tearDown(self):\n"
+            "        _kernel.apply_change = self._orig\n"
+        )})
+        self.assertEqual(check_kernel_call_shape_conformance(root), [])
+
+    def test_a_stale_shaped_function_bound_to_nothing_kernel_is_not_flagged(self):
+        """The join is the DECLARED symbol, never the shape of a local function
+        or what it is called. This file defines a function with exactly the stale
+        shape and binds it to a symbol the kernel does not declare."""
+        from upgrade_reconcile import check_kernel_call_shape_conformance
+        root = self._project({"agents/inbox/verify_inbox.py": (
+            "import external_write.kernel_ops as _kernel\n"
+            "\n"
+            "\n"
+            "def _double(op, receipt, client, extra=None, *, target=None,\n"
+            "            register=None):\n"
+            "    return None\n"
+            "\n"
+            "\n"
+            "_kernel.apply_to_copy = _double\n"
+        )})
+        self.assertEqual(check_kernel_call_shape_conformance(root), [])
+
+    def test_the_sealed_kernel_itself_is_never_a_subject(self):
+        """The kernel is the contract, not a thing held to it."""
+        from upgrade_reconcile import check_kernel_call_shape_conformance
+        root = self._project({"agents/inbox/verify_inbox.py": _CONFORMING_STAND_IN})
+        lib = root / "agents/lib/external_write"
+        (lib / "kernel_helper.py").write_text(
+            "import external_write.kernel_ops as _kernel\n"
+            "\n"
+            "\n"
+            "def _double(op, receipt, client, extra=None, *, target=None):\n"
+            "    return None\n"
+            "\n"
+            "\n"
+            "_kernel.apply_change = _double\n", encoding="utf-8")
+        self.assertEqual(check_kernel_call_shape_conformance(root), [])
+
+    def test_it_finds_the_real_shipped_kernels_own_widened_contract(self):
+        """Not a shape this test invented: the REAL delivered kernel module, with
+        the parameter list it really carries, and a stand-in spelled the way a
+        real operator project spelled it before the widening."""
+        from upgrade_reconcile import check_kernel_call_shape_conformance
+        root = self.tmp / "proj_real_kernel"
+        lib = root / "agents" / "lib" / "external_write"
+        lib.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(_REAL_REPO / "wizard" / "agents" / "lib" / "external_write"
+                     / "adapters.py", lib / "adapters.py")
+        probe = root / "agents" / "upkeep" / "sheet_probe.py"
+        probe.parent.mkdir(parents=True, exist_ok=True)
+        probe.write_text(
+            "import external_write.adapters as _adapters_mod\n"
+            "\n"
+            "\n"
+            "def _fake_run_operation(op, receipt, client, *, target=None,\n"
+            "                        descriptor_set=None, cap_ledger=None,\n"
+            "                        clock=None, read_only_client=None):\n"
+            "    return None\n"
+            "\n"
+            "\n"
+            "_adapters_mod.run_operation = _fake_run_operation\n",
+            encoding="utf-8")
+        drifts = check_kernel_call_shape_conformance(root)
+        self.assertEqual(len(drifts), 1, drifts)
+        self.assertEqual(drifts[0].symbol, "run_operation")
+        self.assertEqual(drifts[0].missing_keyword_parameters,
+                         ("bound_surface", "capability_id", "run_ceiling"))
+
+
+class KernelCallShapeReachTests(_Base):
+    """The check has to be REACHED, and what it finds has to reach the operator."""
+
+    def _project_with_two_stale_test_files(self):
+        root = self.tmp / "proj_reach"
+        lib = root / "agents" / "lib" / "external_write"
+        lib.mkdir(parents=True, exist_ok=True)
+        (lib / "kernel_ops.py").write_text(_FIXTURE_KERNEL, encoding="utf-8")
+        for relpath in ("agents/inbox/test_inbox_probe.py",
+                        "agents/upkeep/test_upkeep_probe.py"):
+            target = root / relpath
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(_STALE_STAND_IN, encoding="utf-8")
+        return root
+
+    def _project_where_this_is_the_only_finding(self):
+        """A drifted file the bypass scanner has NOTHING to say about -- so
+        `mechanisms` is empty, no adapter is rewritten and no wrapper is refused,
+        and this finding is the only thing the pass produced. Measured: the
+        scanner returns {} for this shape. It is the sys.path-hack shape the
+        reconcile's own import-graph discovery exists to catch, not one invented
+        for this test."""
+        root = self.tmp / "proj_only_finding"
+        lib = root / "agents" / "lib" / "external_write"
+        lib.mkdir(parents=True, exist_ok=True)
+        (lib / "kernel_ops.py").write_text(_FIXTURE_KERNEL, encoding="utf-8")
+        probe = root / "agents" / "upkeep" / "sheet_probe.py"
+        probe.parent.mkdir(parents=True, exist_ok=True)
+        probe.write_text(
+            "import os\n"
+            "import sys\n"
+            "\n"
+            "sys.path.insert(0, os.path.join(os.path.dirname(__file__),\n"
+            "                                '..', 'lib', 'external_write'))\n"
+            "\n"
+            "import kernel_ops as _kernel\n"
+            "\n"
+            "\n"
+            "def _double(op, receipt, client, extra=None, *, target=None,\n"
+            "            register=None):\n"
+            "    return None\n"
+            "\n"
+            "\n"
+            "_kernel.apply_change = _double\n", encoding="utf-8")
+        return root
+
+    def test_reconcile_upgrade_reaches_the_check_and_names_both_files(self):
+        root = self._project_with_two_stale_test_files()
+        result = reconcile_upgrade(root, _REAL_REPO,
+                                   from_version="v0.23.0", to_version="v0.24.0")
+        self.assertEqual(
+            sorted(d.relpath for d in result.kernel_call_shape_drift),
+            ["agents/inbox/test_inbox_probe.py",
+             "agents/upkeep/test_upkeep_probe.py"],
+            result.kernel_call_shape_drift)
+        notice = Path(result.notice_path).read_text(encoding="utf-8")
+        self.assertIn("agents/inbox/test_inbox_probe.py", notice)
+        self.assertIn("agents/upkeep/test_upkeep_probe.py", notice)
+
+    def test_a_project_whose_only_finding_is_this_one_still_gets_a_notice(self):
+        """Computed and then dropped is how the refused-tripwire reasons were
+        lost. Nothing here is written to a durable queue, so the notice and the
+        terminal are the only two places this can exist at all."""
+        root = self._project_where_this_is_the_only_finding()
+        result = reconcile_upgrade(root, _REAL_REPO,
+                                   from_version="v0.23.0", to_version="v0.24.0")
+        self.assertEqual(result.mechanisms, [],
+                         "the fixture must reach this with nothing else found")
+        self.assertEqual([d.relpath for d in result.kernel_call_shape_drift],
+                         ["agents/upkeep/sheet_probe.py"])
+        self.assertIsNotNone(result.notice_path)
+        notice = Path(result.notice_path).read_text(encoding="utf-8")
+        self.assertIn("agents/upkeep/sheet_probe.py", notice)
+        self.assertIn("agents/upkeep/sheet_probe.py",
+                      render_reconcile_result(result))
+
+    def test_that_same_project_with_a_conforming_stand_in_reports_nothing(self):
+        """Positive control run FIRST above; this is its negative. Same fixture,
+        same code path, one parameter list changed -- and the pass goes silent."""
+        root = self._project_where_this_is_the_only_finding()
+        probe = root / "agents" / "upkeep" / "sheet_probe.py"
+        probe.write_text(probe.read_text(encoding="utf-8").replace(
+            "            register=None):", "            register=None,\n"
+            "            ticket=None, ceiling=None):"), encoding="utf-8")
+        result = reconcile_upgrade(root, _REAL_REPO,
+                                   from_version="v0.23.0", to_version="v0.24.0")
+        self.assertEqual(result.kernel_call_shape_drift, [])
+        self.assertIsNone(result.notice_path)
+        self.assertEqual(render_reconcile_result(result), "")
+
+    def test_the_notice_says_fixing_one_does_not_fix_the_others(self):
+        root = self._project_with_two_stale_test_files()
+        result = reconcile_upgrade(root, _REAL_REPO,
+                                   from_version="v0.23.0", to_version="v0.24.0")
+        notice = Path(result.notice_path).read_text(encoding="utf-8")
+        self.assertIn("fixing one does not fix the others", notice.lower())
+
+    def test_the_terminal_summary_names_every_file_and_withholds_the_all_clear(self):
+        """The surface the operator reads FIRST. It said `no action needed` about
+        both of these files, which is what let one of two get repaired."""
+        root = self._project_with_two_stale_test_files()
+        result = reconcile_upgrade(root, _REAL_REPO,
+                                   from_version="v0.23.0", to_version="v0.24.0")
+        summary = render_reconcile_result(result)
+        self.assertIn("agents/inbox/test_inbox_probe.py", summary)
+        self.assertIn("agents/upkeep/test_upkeep_probe.py", summary)
+        self.assertNotIn("no action needed", summary)
+
+    def test_the_terminal_all_clear_still_stands_for_an_undrifted_test_file(self):
+        """Never weakened: with no drift on it, a test file keeps the sentence
+        this surface has always carried."""
+        root = self._project_with_two_stale_test_files()
+        for relpath in ("agents/inbox/test_inbox_probe.py",
+                        "agents/upkeep/test_upkeep_probe.py"):
+            (root / relpath).write_text(_CONFORMING_STAND_IN, encoding="utf-8")
+        (root / "agents/cron/estate_upkeep.py").parent.mkdir(
+            parents=True, exist_ok=True)
+        (root / "agents/cron/estate_upkeep.py").write_text(
+            _DIRECT_WRITER, encoding="utf-8")
+        result = reconcile_upgrade(root, _REAL_REPO,
+                                   from_version="v0.23.0", to_version="v0.24.0")
+        summary = render_reconcile_result(result)
+        self.assertEqual(result.kernel_call_shape_drift, [])
+        self.assertIn("no action needed", summary)
+
+    def test_a_project_with_no_drift_gets_no_new_section(self):
+        """The negative control for the section: the same scanner-flagged files,
+        the same notice, one parameter list changed -- and the section is gone."""
+        root = self._project_with_two_stale_test_files()
+        for relpath in ("agents/inbox/test_inbox_probe.py",
+                        "agents/upkeep/test_upkeep_probe.py"):
+            (root / relpath).write_text(_CONFORMING_STAND_IN, encoding="utf-8")
+        result = reconcile_upgrade(root, _REAL_REPO,
+                                   from_version="v0.23.0", to_version="v0.24.0")
+        self.assertEqual(result.kernel_call_shape_drift, [])
+        notice = Path(result.notice_path).read_text(encoding="utf-8")
+        self.assertNotIn("fixing one does not fix the others", notice.lower())
+        self.assertIn("No action is needed for this one", notice)
+
+
+class KernelCallShapeNoticeHonestyTests(unittest.TestCase):
+    """A file this pass just told the operator to change must not also be told
+    it needs nothing. Both all-clear sentences the notice can reach are covered."""
+
+    def _test_file_mechanism(self):
+        return MechanismReport(
+            mechanism_id="test_upkeep_probe",
+            writer_relpath="agents/upkeep/test_upkeep_probe.py",
+            violation_summaries=["sealed_kernel_import:3"],
+            entrypoint_relpath=None,
+            paused=False,
+            pause_note="",
+            state="broken_requires_migration",
+            writer_state="non_live",
+        )
+
+    def _drift(self, relpath="agents/upkeep/test_upkeep_probe.py"):
+        return upgrade_reconcile.KernelCallShapeDrift(
+            relpath=relpath, lineno=12, kernel_module="kernel_ops",
+            symbol="apply_change", stand_in_name="_double",
+            missing_keyword_parameters=("ceiling", "ticket"))
+
+    def test_the_per_file_no_action_sentence_is_withheld_when_drift_was_found(self):
+        text = render_impact_notice(
+            [self._test_file_mechanism()], "v0.23.0", "v0.24.0",
+            kernel_call_shape_drift=[self._drift()])
+        self.assertNotIn("No action is needed for this one", text)
+
+    def test_the_per_file_no_action_sentence_still_stands_without_drift(self):
+        """Never weaken the existing wording: with nothing found, byte-for-byte
+        the sentence this notice has always carried."""
+        text = render_impact_notice(
+            [self._test_file_mechanism()], "v0.23.0", "v0.24.0")
+        self.assertIn("No action is needed for this one", text)
+
+    def test_the_all_test_files_all_clear_is_withheld_when_drift_was_found(self):
+        text = render_impact_notice(
+            [self._test_file_mechanism()], "v0.23.0", "v0.24.0",
+            kernel_call_shape_drift=[self._drift()])
+        self.assertNotIn("Nothing here needs anything from you", text)
+
+    def test_the_all_test_files_all_clear_still_stands_without_drift(self):
+        text = render_impact_notice(
+            [self._test_file_mechanism()], "v0.23.0", "v0.24.0")
+        self.assertIn("Nothing here needs anything from you", text)
+
+    def test_drift_on_a_different_file_does_not_withhold_this_files_all_clear(self):
+        """The withholding is keyed on the FILE, not on there being any drift
+        anywhere -- otherwise one finding mutes every unrelated true sentence."""
+        text = render_impact_notice(
+            [self._test_file_mechanism()], "v0.23.0", "v0.24.0",
+            kernel_call_shape_drift=[self._drift("agents/inbox/other_probe.py")])
+        self.assertIn("No action is needed for this one", text)
+
+
+
 if __name__ == "__main__":
     unittest.main()
