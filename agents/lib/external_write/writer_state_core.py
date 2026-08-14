@@ -547,16 +547,30 @@ ACKNOWLEDGEABLE_WRITER_STATES = frozenset({
 #: -- the producer's own de-duplication treats a missing kind as this recorder's
 #: pre-field shape for exactly that reason.
 #:
-#: The other kinds this queue carries are absent on purpose rather than by
-#: oversight. A missing evidence predicate, an unresolvable adapter
-#: registration, a refused adapter migration, an unreadable enrolment manifest,
-#: an unfinished reconcile, an unrecorded compatibility check, a capability with
-#: no registered adapter and one with no read provisioner each record something
-#: that is not a hand-rolled write path, and each already carries its own next
-#: step. Describing one of those as a bypass writer names a repair that cannot
-#: apply to it -- see ``describe_blocking_entry``. A kind not listed in either
-#: group is one nobody has classified: it takes the non-bypass branch and speaks
-#: in its own recorded words, which is the safe direction.
+#: MEMBERSHIP IS A RULE HERE, DELIBERATELY NOT AN INVENTORY OF THE QUEUE'S OTHER
+#: KINDS. The first version of this comment listed them -- and it was wrong on the
+#: day it was written, having missed two that a sibling recorder writes with a
+#: ``writer_relpath`` from a computed value rather than a literal. An inventory of
+#: another module's kinds is a second copy of a classification decision with
+#: nothing verifying it, so it decays silently the first time a kind is added; a
+#: rule survives that, and a list does not. The rule:
+#:
+#:     a kind belongs here iff its producer writes it to record a hand-rolled
+#:     write path in an operator-authored writer file -- the only thing the bypass
+#:     diagnosis describes, and the only thing the state->action registry has an
+#:     answer for.
+#:
+#: Every other entry on this shared queue records some other fact and already
+#: carries its own recorded next step, which is the one thing the registry cannot
+#: know. Describing one of those as a bypass writer names a repair that cannot
+#: apply to it -- see ``describe_blocking_entry``. A kind that is not a member,
+#: including one nobody has met yet, takes that non-bypass branch and speaks in
+#: its own recorded words: the safe direction, and what lets an unknown kind
+#: arrive without this predicate needing to have heard of it.
+#:
+#: To see what a producer actually stamps, read the recorder that writes it. The
+#: entries this predicate is about come from
+#: ``upgrade_reconcile._append_migration_request`` (build-side).
 _BYPASS_WRITER_KINDS = frozenset({"external_write_gate_violation"})
 
 
