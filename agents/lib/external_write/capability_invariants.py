@@ -293,6 +293,25 @@ _COMPATIBILITY_REPAIR = (
 #: sees, and telling the operator to record again would name a repair that
 #: leaves them exactly where they were -- a state they cannot get out of by
 #: doing as they were told. So the first step named is the declaring.
+#:
+#: ★ THE SAME DEPENDENCY AS THE CONSTANT ABOVE, and it is written out here
+#: rather than cross-referenced because someone editing this string may never
+#: read that one: its second step promises that updating the project RECORDS
+#: this check, which is true only while the wizard's update pass runs the
+#: recorder. If that changes, this sentence changes with it. The recorder's own
+#: docstring, on the build side, carries the full list of what else must move.
+#:
+#: ★ BOUND, measured rather than assumed: the descriptor-set path below is
+#: interpolated HERE, at import, while check 2 further down reads
+#: ``write_gate.DESCRIPTOR_SET_PATH`` LIVE at call time. The two can disagree
+#: only if something reassigns that attribute after this module is imported --
+#: nothing in shipped code does (it is a module-level literal), but two test
+#: modules in the wizard's own suite do exactly that, one setting it to ``None``
+#: (the case the ``or`` fallback is written for) and one patching it to a
+#: temporary path. Under either, this sentence would name the path as it was at
+#: import while the gate loads another. Left as it is because the value is not
+#: configurable at run time; if it ever becomes so, build this sentence where
+#: check 2 reads the value instead of freezing it here.
 _COMPATIBILITY_DECLARE_REPAIR = (
     "Fix step: check this capability is listed in "
     f"{write_gate.DESCRIPTOR_SET_PATH or 'the list of capabilities it declares'} -- the "

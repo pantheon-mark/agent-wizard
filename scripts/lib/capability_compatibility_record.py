@@ -186,12 +186,34 @@ def record_capability_compatibility(project_root: Any) -> CompatibilityRecordOut
     AS PART OF THAT UPDATE. Take it off that path -- or wire it somewhere the
     operator cannot reach -- and every one of those refusals names a repair that
     cannot clear it, which is a state the operator has no way out of and the
-    exact defect this work exists to remove. If it ever must move, the battery's
-    sentences move with it (they are built from two constants in
-    ``capability_invariants.py``, named ``_COMPATIBILITY_REPAIR`` and
-    ``_COMPATIBILITY_DECLARE_REPAIR``, each carrying the same warning).
+    exact defect this work exists to remove.
 
-    Two things follow for the wiring, and neither is decided here:
+    IF IT EVER MUST MOVE, THERE ARE THREE SURFACES TO MOVE WITH IT, NOT ONE.
+    Counted by reading them, because an enroller who fixes only the obvious one
+    leaves the rest saying something that is no longer true:
+
+      1. ``_COMPATIBILITY_REPAIR`` and ``_COMPATIBILITY_DECLARE_REPAIR`` in
+         ``capability_invariants.py``. Both promise that updating the project
+         records this check, so both are false the moment that stops happening.
+         Each carries this same warning at its own definition.
+      2. One further sentence inline in that module -- the branch for a kernel
+         module it cannot digest -- which promises the update *installs that
+         file*. That claim does not depend on where the recorder sits, and it
+         is listed here so that whoever sweeps for the phrase knows to leave it
+         alone rather than "fixing" a sentence that is not affected.
+      3. The classifier's own sentences, which this record carries and the
+         battery prints VERBATIM. Six of them name an update; five can reach an
+         operator this way (the sixth, for a kernel that is missing entirely,
+         cannot -- this function refuses to write any record in that state, so
+         there is nothing to print). Those five stay literally true, because the
+         update really does install the file they are about. What breaks is
+         subtler and worse: each is the way out of a refusal that only lifts
+         once a NEW verdict is recorded against the updated file, so with the
+         recorder off the update pass they name a route that no longer reaches
+         the exit. They are not built from either constant above, and a sweep
+         for the constants will not find them.
+
+    Three things follow for the wiring, and none is decided here:
 
       * ORDER. Verdicts are bound to the bytes of the module that declares what
         a capability must provide, so recording BEFORE an update replaces that
@@ -201,6 +223,19 @@ def record_capability_compatibility(project_root: Any) -> CompatibilityRecordOut
         normal case -- invalidates its verdict immediately, and cannot wait for
         the next update to get it back. A re-run they can invoke themselves is
         what makes the refusal recoverable in the ordinary case.
+      * ``recorded=False`` IS A FAILED PASS, NOT A QUIET SUCCESS. This returns
+        ``recorded=False`` from three places -- no kernel to bind verdicts to,
+        an inventory the classifier could not read, and a write that failed --
+        and in every one of them it has written NOTHING and left any earlier
+        record exactly as it was. To a caller that does not look at the return
+        value that is indistinguishable from a successful pass: the update
+        reports success, the record on disk is whatever it already was, and
+        every capability edited since then stays refused with nobody told why.
+        So a caller must branch on ``recorded`` and surface
+        ``operator_message``, and must never report the step as having recorded
+        anything on the strength of not having raised. Nothing here raises for
+        any of these; that is deliberate, and it is exactly what makes ignoring
+        the return value silent.
 
     At the commit that introduced this function, nothing calls it. That is
     deliberate sequencing, not an oversight, and it is the state this warning
