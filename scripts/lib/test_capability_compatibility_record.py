@@ -62,7 +62,13 @@ _KERNEL_RUNNER_SOURCE = (
 #: The failure lines this check produces all start with this, exactly as every
 #: other check in the battery labels its own lines. Tests assert on WHICH line
 #: appeared, never merely that something failed.
-_LABEL = "Structural compatibility:"
+#:
+#: READ FROM THE MODULE, never re-spelled here. A local copy would keep the
+#: negative tests honest -- they assert a line IS present -- while turning every
+#: positive one vacuous under a rename: the filter would match nothing, the list
+#: would come back empty, and `assertEqual(failures, [])` would pass while
+#: establishing nothing.
+_LABEL = capability_invariants._COMPATIBILITY_LABEL
 
 _IMPLEMENTED_MODULE = '''"""A capability whose proposal step is written."""
 
@@ -210,6 +216,44 @@ class TestNoRecordRefuses(unittest.TestCase):
             failures = _compatibility_failures(root, "acme_row_sync")
         self.assertEqual(len(failures), 1, f"expected one line, got {failures!r}")
         self.assertIn("has not been recorded", failures[0])
+
+    def test_a_record_that_covers_nothing_does_not_claim_to_cover_others(self):
+        """Built by the REAL writer, from the project shape that produces it: an
+        inventory whose only entry names no capability. The writer records
+        successfully with nothing in it, and the sentence the operator then gets
+        must not say the record covers other capabilities -- it covers none."""
+        with TemporaryDirectory() as tmp:
+            root = _make_project(tmp, {"acme_row_sync": _IMPLEMENTED_MODULE})
+            (Path(root) / csc.DESCRIPTOR_SET_REL).write_text(
+                json.dumps([{"name": "nameless"}]), encoding="utf-8")
+            outcome = ccr.record_capability_compatibility(root)
+            self.assertTrue(outcome.recorded, outcome.operator_message)
+            self.assertEqual(outcome.verdicts_written, 0)
+            self.assertEqual(
+                json.loads((Path(root) / ccr.COMPATIBILITY_RECORD_REL)
+                           .read_text(encoding="utf-8"))[ccr.VERDICTS_KEY], [])
+
+            failures = _compatibility_failures(root, "acme_row_sync")
+        self.assertEqual(len(failures), 1, f"expected one line, got {failures!r}")
+        self.assertIn("has not been recorded", failures[0])
+        self.assertNotIn("covers other capabilities", failures[0])
+        self.assertIn("names no capability at all", failures[0])
+
+    def test_a_capability_the_project_does_not_declare_is_told_to_declare_it(self):
+        """Recording again cannot clear this one, so the repair does not say to
+        record again first: the check is recorded for DECLARED capabilities, and
+        this capability is not among them."""
+        with TemporaryDirectory() as tmp:
+            root = _make_project(tmp, {"beta_row_sync": _IMPLEMENTED_MODULE})
+            (Path(root) / "agents" / "capabilities"
+             / "acme_row_sync_capability.py").write_text(
+                _IMPLEMENTED_MODULE, encoding="utf-8")
+            ccr.record_capability_compatibility(root)
+            failures = _compatibility_failures(root, "acme_row_sync")
+        self.assertEqual(len(failures), 1, f"expected one line, got {failures!r}")
+        self.assertIn("covers other capabilities", failures[0])
+        self.assertIn(csc.DESCRIPTOR_SET_REL, failures[0])
+        self.assertIn("listed", failures[0])
 
     def test_an_entry_recorded_under_another_identity_does_not_answer_for_this_one(self):
         """The digests can both match -- two capabilities can share a source --
@@ -654,12 +698,30 @@ class TestTheTwoSidesAgreeOnNames(unittest.TestCase):
         """The writer digests the file the emitter authored for an id; the
         battery digests the file it resolves from the same id. Two derivations,
         and a project where they disagree is one where every verdict reads
-        stale and nothing the operator does clears it."""
-        from capability_code_scaffold import module_stem_from_canonical_id
-        from external_write.capability_identity import CAPABILITY_FILE_SUFFIX
+        stale and nothing the operator does clears it.
+
+        Asserted on the WHOLE PATH, not on the filename alone: the join has two
+        legs and the directory is the other one. Each side names its own
+        directory constant, and those two constants are pinned nowhere else --
+        so a change to either, with the filenames still agreeing perfectly,
+        produces exactly that unclearable staleness."""
+        from capability_code_scaffold import (
+            DEFAULT_CAPABILITIES_REL, module_stem_from_canonical_id,
+        )
+        from external_write.capability_identity import (
+            CAPABILITIES_DIR_REL, CAPABILITY_FILE_SUFFIX,
+        )
+        root = Path("/somewhere/a-project")
         for capability_id in ("acme_row_sync", "beta", "x_y_z_capability_ish"):
+            # The battery's own construction, spelled as check 8's caller spells
+            # it, against the writer's own helper -- not against a third
+            # rebuilding of the path written for this test.
+            self.assertEqual(
+                ccr._capability_source_path(root, capability_id),
+                root / CAPABILITIES_DIR_REL / f"{capability_id}{CAPABILITY_FILE_SUFFIX}")
             self.assertEqual(f"{module_stem_from_canonical_id(capability_id)}.py",
                              f"{capability_id}{CAPABILITY_FILE_SUFFIX}")
+        self.assertEqual(str(DEFAULT_CAPABILITIES_REL), CAPABILITIES_DIR_REL)
 
 
 class TestTheBatteryClassifiesNothing(unittest.TestCase):

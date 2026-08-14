@@ -278,11 +278,27 @@ _COMPATIBILITY_LABEL = "Structural compatibility:"
 #: it: it is true exactly as long as the wizard's update pass runs that checker
 #: and writes this record. A refusal that names a repair which does not clear it
 #: is the failure this whole area exists to stamp out, so if the recorder is
-#: ever taken off the update path, this sentence has to move with it.
+#: ever taken off the update path, this sentence has to move with it. The same
+#: warning is written beside the recorder itself, on the build side, because
+#: that is the function someone wiring this up actually opens.
 _COMPATIBILITY_REPAIR = (
     "Fix step: ask your assistant to update this project with the wizard, which "
     "records this check for every capability this project declares, then re-run "
     "this check.")
+
+#: The repair for a capability THE RECORD DOES NOT NAME, which is a different
+#: repair and not a wordier version of the one above. Recording again cannot
+#: clear it on its own: the check is recorded for the capabilities the project
+#: DECLARES, so a capability missing from that list is one the recorder never
+#: sees, and telling the operator to record again would name a repair that
+#: leaves them exactly where they were -- a state they cannot get out of by
+#: doing as they were told. So the first step named is the declaring.
+_COMPATIBILITY_DECLARE_REPAIR = (
+    "Fix step: check this capability is listed in "
+    f"{write_gate.DESCRIPTOR_SET_PATH or 'the list of capabilities it declares'} -- the "
+    "check is recorded only for the capabilities listed there -- then ask your "
+    "assistant to update this project with the wizard, which records it, then "
+    "re-run this check.")
 
 
 @dataclass(frozen=True)
@@ -360,11 +376,11 @@ def _structural_compatibility_failure(
     confirmed written must not reach a live trial, and "we could not tell" is
     not confirmation.
     """
-    def _not_recorded(detail: str) -> str:
+    def _not_recorded(detail: str, repair: str = _COMPATIBILITY_REPAIR) -> str:
         return (
             f'{_COMPATIBILITY_LABEL} whether capability "{canonical_id}" provides the step '
             f"this project calls to work out what to change has not been recorded -- {detail}. "
-            f"It is not confirmed as ready. {_COMPATIBILITY_REPAIR}"
+            f"It is not confirmed as ready. {repair}"
         )
 
     def _unreadable() -> str:
@@ -419,9 +435,27 @@ def _structural_compatibility_failure(
                 if isinstance(item, dict)
                 and item.get(COMPATIBILITY_CAPABILITY_ID_KEY) == canonical_id]
     if not matching:
+        # TWO STATES, TWO SENTENCES. "It covers other capabilities, but not this
+        # one" is FALSE of a record that covers none -- and that record is not
+        # hypothetical: a project whose inventory names no capability the
+        # recorder could record produces exactly it, with an empty list of
+        # checks inside a perfectly valid file. Saying the wrong one of these to
+        # an operator is the overclaim this whole area exists to stamp out.
+        #
+        # Both share a repair, and it is NOT the plain record-again one: this
+        # capability is not in the record, and the check is only recorded for
+        # capabilities the project declares, so recording again would change
+        # nothing until it is declared. See _COMPATIBILITY_DECLARE_REPAIR.
+        names_something = any(
+            isinstance(item, dict)
+            and isinstance(item.get(COMPATIBILITY_CAPABILITY_ID_KEY), str)
+            and item.get(COMPATIBILITY_CAPABILITY_ID_KEY).strip()
+            for item in verdicts)
         return _not_recorded(
-            "this project's record of that check covers other capabilities, but "
-            "not this one")
+            ("this project's record of that check covers other capabilities, but "
+             "not this one") if names_something else
+            ("this project's record of that check names no capability at all"),
+            repair=_COMPATIBILITY_DECLARE_REPAIR)
     if len(matching) > 1:
         # Two answers about one capability is not an answer. Picking either --
         # the first, the last, the kinder one -- would be this module choosing

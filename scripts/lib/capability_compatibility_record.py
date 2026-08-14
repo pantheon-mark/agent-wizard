@@ -172,6 +172,39 @@ def record_capability_compatibility(project_root: Any) -> CompatibilityRecordOut
     an outcome carrying a plain-language reason. (The classifier RAISES on an
     unreadable inventory rather than returning an empty verdict set; catching
     that is this function's obligation and it is met here.)
+
+    ★★ WHOEVER WIRES THIS UP, READ THIS FIRST -- IT IS AN OBLIGATION, NOT A NOTE.
+
+    THIS FUNCTION HAS TO SIT ON THE PROJECT-UPDATE PATH, and it is written here
+    rather than anywhere else because this is the function that gets called and
+    therefore the docstring that gets read.
+
+    The reason is not tidiness. The emitted battery refuses a capability whose
+    verdict is missing or no longer matches, and the sentence it puts in front of
+    an operator names ONE repair: have this project updated with the wizard,
+    which records this check. That sentence is TRUE ONLY WHILE THIS FUNCTION RUNS
+    AS PART OF THAT UPDATE. Take it off that path -- or wire it somewhere the
+    operator cannot reach -- and every one of those refusals names a repair that
+    cannot clear it, which is a state the operator has no way out of and the
+    exact defect this work exists to remove. If it ever must move, the battery's
+    sentences move with it (they are built from two constants in
+    ``capability_invariants.py``, named ``_COMPATIBILITY_REPAIR`` and
+    ``_COMPATIBILITY_DECLARE_REPAIR``, each carrying the same warning).
+
+    Two things follow for the wiring, and neither is decided here:
+
+      * ORDER. Verdicts are bound to the bytes of the module that declares what
+        a capability must provide, so recording BEFORE an update replaces that
+        module leaves every verdict stale the moment the update finishes. Record
+        AFTER the library files are in place.
+      * THE OPERATOR'S OWN RE-RUN. An operator who edits a capability -- the
+        normal case -- invalidates its verdict immediately, and cannot wait for
+        the next update to get it back. A re-run they can invoke themselves is
+        what makes the refusal recoverable in the ordinary case.
+
+    At the commit that introduced this function, nothing calls it. That is
+    deliberate sequencing, not an oversight, and it is the state this warning
+    exists to make impossible to leave behind.
     """
     root = Path(project_root)
 
