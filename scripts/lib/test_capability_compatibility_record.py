@@ -516,9 +516,16 @@ class TestARefusalNamesARepairThatExists(unittest.TestCase):
     def test_the_re_run_command_clears_a_stale_verdict(self):
         """The property the naming rests on: performed exactly as named, it works.
 
-        Driven through the real recorder -- the same function the re-run command
-        reaches -- so this asserts the loop closes rather than that a string is
-        present."""
+        Driven through the real recorder, so this asserts the loop closes rather
+        than that a string is present.
+
+        WHAT THIS TEST DOES NOT ESTABLISH, named so the pair is not maintained
+        apart: that the re-run command actually REACHES this recorder. That
+        binding is real and guarded, but by a different test in a different file
+        -- ``test_the_entry_point_invokes_the_recorder`` in
+        ``test_migration_set_antidrift.py``, which reads the called names off the
+        parsed entry point. Break that one and this one still passes, so a change
+        to how the re-run is wired has to be checked against both."""
         with TemporaryDirectory() as tmp:
             root = _make_project(tmp, {"acme_row_sync": _IMPLEMENTED_MODULE})
             ccr.record_capability_compatibility(root)

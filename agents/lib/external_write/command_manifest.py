@@ -102,13 +102,40 @@ _VALID_CLASSES = frozenset({READ_ONLY, READ_ONLY_PII, LIVE_WRITE, PROJECT_LOCAL_
 #: ineligible without anything being written to make it so.
 _ELIGIBLE_CLASSES = frozenset({READ_ONLY, READ_ONLY_PII})
 
-#: The operator's own re-run of the upgrade safety check, spelled ONCE.
+#: The operator's own re-run of the upgrade safety check.
 #:
-#: It is imported by the check that names it as a repair, rather than being
-#: spelled a second time there. A named repair that is spelled twice is how a
-#: refusal comes to name a command that no longer exists -- the same reason the
-#: routing check takes its repair from the one renderer that owns it, and the
-#: reason the take-an-approval-back command is imported rather than re-typed.
+#: ONE SPELLING FOR EVERY CONSUMER IN THIS PACKAGE, AND NOT MORE THAN THAT --
+#: the bound is stated because the wider claim would be false and would invite
+#: exactly the edit it is meant to prevent. Inside this package the check that
+#: names this command as a repair IMPORTS it from here rather than typing it
+#: again, for the same reason the routing check takes its repair from the one
+#: renderer that owns it and the take-an-approval-back command is imported
+#: rather than re-typed: a named repair spelled twice is how a refusal comes to
+#: name a command that no longer exists.
+#:
+#: ★ OUTSIDE THIS PACKAGE THE COMMAND IS ALSO SPELLED BY HAND, AND CHANGING THIS
+#: CONSTANT ALONE WILL NOT MOVE THOSE. Whoever edits this must move them too, or
+#: they will go on naming the old command while this one names the new. They are
+#: named by SYMBOL rather than by line, because a line number written down here
+#: is wrong the next time anything above it is edited:
+#:
+#:   * the upgrade CLI's ``_run_reconcile_best_effort`` -- the note printed when
+#:     the safety check could not finish;
+#:   * the reconcile engine's ``record_capability_compatibility_state`` -- the
+#:     re-run clause of the durable entry for a pass that recorded nothing;
+#:   * the reconcile engine's ``record_reconcile_incomplete`` -- the same, for a
+#:     pass that did not finish.
+#:
+#: Those three are operator-facing. Instrument, so this can be re-measured rather
+#: than trusted: ``/usr/bin/grep -rn`` for the command text over the toolkit and
+#: this package, excluding tests and released bundle snapshots; that search also
+#: returns one docstring and one comment, which carry no operator-facing claim.
+#:
+#: They are deliberately NOT converted to import this constant, and the reason is
+#: worth writing down: they live on the far side of the toolkit / operator-runtime
+#: boundary, and making toolkit code depend on a module that ships INTO an
+#: operator's project -- where it can be edited -- would put the authority for
+#: what the command is inside the thing being repaired.
 #:
 #: This is the shim on the operator's PATH, not a project-relative script, which
 #: is why it does not share the `python3 agents/lib/...` shape of the entries

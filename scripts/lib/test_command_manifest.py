@@ -16,6 +16,7 @@ Covers:
     -maintained eligibility list.
 """
 
+import importlib.util
 import json
 import sys
 import unittest
@@ -24,6 +25,8 @@ from types import SimpleNamespace
 
 _AGENTS_LIB = Path(__file__).resolve().parents[3] / "wizard" / "agents" / "lib"
 sys.path.insert(0, str(_AGENTS_LIB))
+
+_WIZARD = Path(__file__).resolve().parents[2]
 
 from external_write import command_manifest as cm  # noqa: E402
 from external_write.command_manifest import (  # noqa: E402
@@ -455,6 +458,49 @@ class TestEveryOperatorInvocableEntrypointIsAccountedFor(unittest.TestCase):
                    "repair in an operator-facing refusal; it must be classified")
         self.assertEqual(entry.command_prefix, RECONCILE_COMMAND)
 
+    def test_the_reconcile_prefix_names_a_subcommand_the_cli_actually_has(self):
+        """ENROLMENT IS NOT EXISTENCE, and until this test the diff only proved the
+        first. The manifest entry and `RECONCILE_COMMAND` agree by construction --
+        they are the same object -- so every other assertion about them would stay
+        green if the CLI's own subcommand were renamed, leaving an operator-facing
+        refusal naming a command that does not exist. That is the failure this whole
+        area is about, so it is pinned against the CLI rather than argued.
+
+        Driven through the REAL parser, not a text search for the name: the parser
+        is built by the shipped factory and asked to parse the command, so this
+        fails if the subcommand is renamed, removed, or made to require arguments
+        the refusal does not tell the operator to pass.
+
+        The prefix's first token is the shim on the operator's PATH; the rest is
+        the argument vector the shim hands the engine."""
+        spec = importlib.util.spec_from_file_location(
+            "wizard_upgrade_under_test", _WIZARD / "scripts" / "wizard_upgrade.py")
+        cli = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cli)
+
+        shim, *argv = RECONCILE_COMMAND.split()
+        self.assertEqual(shim, "wizard",
+                         "the prefix's first token must be the shim the operator "
+                         "runs; if that changed, the rest of this test is about "
+                         "the wrong thing")
+        self.assertTrue(argv, "the prefix names no subcommand at all")
+
+        # argparse exits the process on an unknown subcommand, so the failure is
+        # turned into a NAMED one here: an unadorned parse would surface a missing
+        # command as `SystemExit: 2`, which reads like a broken test rather than
+        # like the defect it is.
+        try:
+            args = cli.build_parser().parse_args(argv)
+        except SystemExit:
+            self.fail(
+                f"the upgrade CLI has no `{' '.join(argv)}` subcommand, so "
+                f"`{RECONCILE_COMMAND}` -- the command this project's refusals tell "
+                "the operator to run -- does not exist")
+        self.assertEqual(
+            args.func, cli.cmd_reconcile,
+            "the command the refusal prints must dispatch to the re-run, not to "
+            "some other subcommand that happens to parse")
+
     def test_the_reconcile_entrypoint_is_neither_read_only_nor_a_live_write(self):
         """Measured, not argued, and it is why the fourth class exists.
 
@@ -469,6 +515,9 @@ class TestEveryOperatorInvocableEntrypointIsAccountedFor(unittest.TestCase):
         writes_external=True to force it into that class would be a false statement
         in the one field `is_allowlist_eligible` is built to keep honest."""
         entry = find_command(RECONCILE_COMMAND_NAME)
+        self.assertIsNotNone(entry, "the entry must exist before its class can be "
+                                    "asserted; without this a disenrolment reports "
+                                    "as an AttributeError instead of a named failure")
         self.assertEqual(entry.command_class, PROJECT_LOCAL_WRITE)
         self.assertFalse(entry.writes_external)
         self.assertNotEqual(entry.command_class, READ_ONLY)
@@ -480,6 +529,9 @@ class TestEveryOperatorInvocableEntrypointIsAccountedFor(unittest.TestCase):
         that writes inside the operator's project never becomes auto-approvable by
         anyone forgetting to add a guard for it."""
         entry = find_command(RECONCILE_COMMAND_NAME)
+        self.assertIsNotNone(entry, "the entry must exist before its eligibility "
+                                    "can be asserted; a disenrolled entry must "
+                                    "fail here by name, not by AttributeError")
         self.assertFalse(is_allowlist_eligible(entry))
         self.assertNotIn(RECONCILE_COMMAND, allowlist_eligible_prefixes())
 
