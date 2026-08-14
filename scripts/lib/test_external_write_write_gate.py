@@ -337,12 +337,23 @@ class TestDeleteRecordGating(unittest.TestCase):
         # is refused — EXCEPT dry_run (T1): dry_run is ISOLATED and permits unconditionally
         # regardless of surface (no live blast radius; T2's adapter guarantees no client.write).
         # dry_run's unconditional-permit is pinned separately in TestDryRunPermitsUnconditionally.
+        # WHICH gate refused, per target. Two different conditions answer here, and
+        # "refused" alone cannot tell them apart -- so a target that started refusing
+        # for the other one's reason, or for a third, would leave this green.
+        expected = {
+            "bounded_sample": write_gate.CONDITION_CAPABILITY_NOT_IN_DESCRIPTOR_SET,
+            "native_undo": write_gate.CONDITION_CAPABILITY_NOT_IN_DESCRIPTOR_SET,
+            "copy": write_gate.CONDITION_COPY_TARGET_ON_LIVE_SURFACE,
+        }
+        self.assertEqual(set(expected), TEST_TARGETS - {"dry_run"})
         for tt in sorted(TEST_TARGETS - {"dry_run"}):
             op = _op("delete_record", surface="google_sheets", object_id=f"obj:{tt}")
             result = run_operation(op, _receipt(op), _AcceptingClient(),
                                    target=tt, descriptor_set=[], capability_id=CAPABILITY_ID,
                           bound_surface=BOUND_SURFACE)
             self.assertEqual(result.status, "refused", tt)
+            self.assertEqual(result.detail[write_gate.REFUSAL_CONDITION_KEY],
+                             expected[tt], tt)
 
     def test_copy_surface_convention_is_a_test_target(self):
         # Reusing copy_run_proof's copy-surface convention: surface==copy_surface is
@@ -368,6 +379,8 @@ class TestDeleteRecordGating(unittest.TestCase):
         result = run_operation(op, _receipt(op), _AcceptingClient(),
                                descriptor_set=ds, cap_ledger=InvocationLedger())
         self.assertEqual(result.status, "refused")
+        self.assertEqual(result.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_TARGET_ABSENT)
         self.assertIn("target", result.detail["reason"].lower())
 
     def test_absent_descriptor_set_refuses_live(self):
@@ -378,6 +391,8 @@ class TestDeleteRecordGating(unittest.TestCase):
                                cap_ledger=InvocationLedger(), capability_id=CAPABILITY_ID,
                           bound_surface=BOUND_SURFACE)
         self.assertEqual(result.status, "refused")
+        self.assertEqual(result.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_CAPABILITY_NOT_IN_DESCRIPTOR_SET)
 
     def test_unrecognized_target_string_refused(self):
         op = _op("delete_record")
@@ -386,6 +401,8 @@ class TestDeleteRecordGating(unittest.TestCase):
                                target="production_for_real", descriptor_set=ds,
                                cap_ledger=InvocationLedger())
         self.assertEqual(result.status, "refused")
+        self.assertEqual(result.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_TARGET_UNRECOGNIZED)
 
 
 # ---------------------------------------------------------------------------
@@ -427,6 +444,8 @@ class TestBlastRadiusCap(unittest.TestCase):
                           target=LIVE_TARGET, descriptor_set=ds, cap_ledger=led, capability_id=CAPABILITY_ID,
                           bound_surface=BOUND_SURFACE)
         self.assertEqual(r.status, "refused")  # capped at 2, not 5
+        self.assertEqual(r.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_BLAST_RADIUS_CAP_REACHED)
 
     def test_absent_ledger_on_live_irreversible_refused(self):
         # Can't enforce the cap without a ledger -> fail-safe refuse.
@@ -436,6 +455,8 @@ class TestBlastRadiusCap(unittest.TestCase):
                                target=LIVE_TARGET, descriptor_set=ds, cap_ledger=None, capability_id=CAPABILITY_ID,
                           bound_surface=BOUND_SURFACE)
         self.assertEqual(result.status, "refused")
+        self.assertEqual(result.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_LEDGER_ABSENT)
         self.assertIn("ledger", result.detail["reason"].lower())
 
     def test_test_target_irreversible_does_not_consume_cap(self):
@@ -521,6 +542,8 @@ class TestF28FailSafeClassification(unittest.TestCase):
                                cap_ledger=InvocationLedger(), capability_id=CAPABILITY_ID,
                           bound_surface=BOUND_SURFACE)
         self.assertEqual(result.status, "refused")
+        self.assertEqual(result.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_CAPABILITY_NOT_IN_DESCRIPTOR_SET)
 
     def test_unknown_op_kind_resolves_to_fail_safe_risk_class(self):
         # RETARGETED at the property this test's name states. It used to pass an EMPTY
@@ -546,13 +569,25 @@ class TestF28FailSafeClassification(unittest.TestCase):
                          write_gate.CONDITION_DESCRIPTOR_RISK_CLASS_MISMATCH)
         self.assertEqual(decision.refusal.detail["required_risk_class"],
                          FAIL_SAFE_RISK_CLASS)
-        # THE DISCRIMINATING CONTROL. A REGISTERED reversible op_kind, same descriptor
-        # set, same call shape -- permitted. Without it the refusal above could be
-        # something about this descriptor set rather than about how the unregistered
-        # op_kind was classified.
+        # THE CONTROL, and it has to be a GATED op_kind to carry any information. A
+        # registered op_kind whose own class is `other_class` is PERMITTED through this
+        # same descriptor set, so the set is a working, permitting set and the refusal
+        # above is the unregistered op_kind's CLASSIFICATION rather than anything about
+        # the set. An ungated op_kind cannot say this: it never consults the descriptor
+        # set at all, so it permits identically against this set, an empty one, or a
+        # malformed one -- which is a control that cannot fail, the same hollow shape
+        # this file's pinning check exists to eliminate.
+        control_kind = "gmail.message.trash"
+        self.assertEqual(get_contract(control_kind).risk_class, other_class)
         self.assertTrue(evaluate_write_gate(
-            _op("set_status", field="Status", new_value="x"),
-            target=LIVE_TARGET, descriptor_set=ds, cap_ledger=InvocationLedger(),
+            _op(control_kind, surface=BOUND_SURFACE),
+            target=LIVE_TARGET, descriptor_set=ds, cap_ledger=_DeclaredDurableLedger(),
+            capability_id=CAPABILITY_ID, bound_surface=BOUND_SURFACE).permitted)
+        # ... and it is a control that CAN fail: the same op_kind against an empty set
+        # is refused, so its permit above is evidence about this set and not a constant.
+        self.assertFalse(evaluate_write_gate(
+            _op(control_kind, surface=BOUND_SURFACE),
+            target=LIVE_TARGET, descriptor_set=[], cap_ledger=_DeclaredDurableLedger(),
             capability_id=CAPABILITY_ID, bound_surface=BOUND_SURFACE).permitted)
 
     def test_corrupt_risk_class_treated_as_protected(self):
@@ -568,6 +603,8 @@ class TestF28FailSafeClassification(unittest.TestCase):
                               cap_ledger=InvocationLedger(), capability_id=CAPABILITY_ID,
                           bound_surface=BOUND_SURFACE)
             self.assertEqual(r.status, "refused")
+            self.assertEqual(r.detail[write_gate.REFUSAL_CONDITION_KEY],
+                             write_gate.CONDITION_CAPABILITY_NOT_IN_DESCRIPTOR_SET)
         finally:
             contracts_mod.OPERATION_CONTRACTS.pop("_corrupt_probe", None)
 
@@ -594,6 +631,8 @@ class TestF29StandingAutomation(unittest.TestCase):
                           cap_ledger=InvocationLedger(), capability_id=CAPABILITY_ID,
                           bound_surface=BOUND_SURFACE)
         self.assertEqual(r.status, "refused")
+        self.assertEqual(r.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_CAPABILITY_NOT_IN_DESCRIPTOR_SET)
 
     def test_standing_automation_test_target_allowed(self):
         # Honored on a recognized test/copy surface (I1); a live-surface copy claim would refuse.
@@ -612,6 +651,8 @@ class TestF29StandingAutomation(unittest.TestCase):
                           cap_ledger=InvocationLedger(), capability_id=CAPABILITY_ID,
                           bound_surface=BOUND_SURFACE)
         self.assertEqual(r.status, "refused")
+        self.assertEqual(r.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_RECOVERY_PROFILE_ABSENT)
         self.assertIn("recover", r.detail["reason"].lower())
 
     def test_standing_automation_accepted_with_recovery_ref_allowed(self):
@@ -776,6 +817,8 @@ class TestLiveBoundedSampleGating(unittest.TestCase):
                           cap_ledger=InvocationLedger(), capability_id=CAPABILITY_ID,
                           bound_surface=BOUND_SURFACE)
         self.assertEqual(r.status, "refused")
+        self.assertEqual(r.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_TEST_TARGET_NOT_DECLARED)
 
     def test_no_cap_anywhere_refused(self):
         # Neither the contract nor the descriptor entry carries a cap -> mandatory-cap refuse.
@@ -806,6 +849,8 @@ class TestLiveBoundedSampleGating(unittest.TestCase):
                           target="bounded_sample", descriptor_set=ds, cap_ledger=None, capability_id=CAPABILITY_ID,
                           bound_surface=BOUND_SURFACE)
         self.assertEqual(r.status, "refused")
+        self.assertEqual(r.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_LEDGER_ABSENT)
         self.assertIn("ledger", r.detail["reason"].lower())
 
 
@@ -889,6 +934,8 @@ class TestAdditiveTrialDeclaration(unittest.TestCase):
         without, led_without = self._run(
             _trial_pair_entries(with_trial_key=False), write_gate.TRIAL_TARGET)
         self.assertEqual(without.status, "refused")
+        self.assertEqual(without.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_TEST_TARGET_NOT_DECLARED)
         self.assertEqual(led_without.reserved_units, 0)
 
         # Arm B: byte-for-byte the same descriptor plus the additive trial declaration. Now
@@ -923,6 +970,8 @@ class TestAdditiveTrialDeclaration(unittest.TestCase):
                                  trial_value="bounded_sample")
         refused, led = self._run(ds, "bounded_sample")
         self.assertEqual(refused.status, "refused")
+        self.assertEqual(refused.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_TEST_TARGET_NOT_DECLARED)
         self.assertEqual(led.reserved_units, 0)
 
         # Half two — the REQUESTED target must be the trial target. A capability declared for
@@ -933,6 +982,8 @@ class TestAdditiveTrialDeclaration(unittest.TestCase):
         ds_real_token = _trial_pair_entries(with_trial_key=True, ordinary="copy")
         wrong_target, led_wrong = self._run(ds_real_token, "bounded_sample")
         self.assertEqual(wrong_target.status, "refused")
+        self.assertEqual(wrong_target.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_TEST_TARGET_NOT_DECLARED)
         self.assertEqual(led_wrong.reserved_units, 0)
 
         # Control differing in exactly one respect from the run directly above — the requested
@@ -951,6 +1002,8 @@ class TestAdditiveTrialDeclaration(unittest.TestCase):
                 ds = _trial_pair_entries(with_trial_key=True, trial_value=bad)
                 r, led = self._run(ds, write_gate.TRIAL_TARGET)
                 self.assertEqual(r.status, "refused")
+                self.assertEqual(r.detail[write_gate.REFUSAL_CONDITION_KEY],
+                                 write_gate.CONDITION_TEST_TARGET_NOT_DECLARED)
                 self.assertEqual(led.reserved_units, 0)
         good, led_good = self._run(
             _trial_pair_entries(with_trial_key=True), write_gate.TRIAL_TARGET)
@@ -974,6 +1027,8 @@ class TestAdditiveTrialDeclaration(unittest.TestCase):
         self.assertNotIn(write_gate.TRIAL_DECLARATION_KEY, released_shape)
         r, led = self._run([released_shape], write_gate.TRIAL_TARGET)
         self.assertEqual(r.status, "refused")
+        self.assertEqual(r.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_TEST_TARGET_NOT_DECLARED)
         self.assertEqual(led.reserved_units, 0)
         # ... and the intent it DOES declare is untouched.
         ok, led_ok = self._run([released_shape], "bounded_sample")

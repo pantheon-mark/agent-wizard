@@ -30,6 +30,7 @@ from external_write.adapter_registry import (                # noqa: E402
     register_adapter,
     unregister_adapter,
 )
+from external_write import write_gate  # noqa: E402
 from external_write.write_gate import (                      # noqa: E402
     InvocationLedger,
     LIVE_TARGET,
@@ -229,6 +230,11 @@ class TestExternalWriteAdapters(unittest.TestCase):
         client = _AcceptingClient()
         result = run_operation(op, None, client)
         self.assertEqual(result.status, "refused")
+        # WHY it refused. Bare "it refused" cannot tell this cause from any
+        # other the same call can produce. This refusal carries no gate
+        # condition token -- no gate condition produced it -- so the reason
+        # it does carry is what identifies it.
+        self.assertIn('receipt is missing', result.detail["reason"])
 
     def test_invalid_receipt_refused(self):
         op = Operation(
@@ -242,6 +248,11 @@ class TestExternalWriteAdapters(unittest.TestCase):
         client = _AcceptingClient()
         result = run_operation(op, {}, client)
         self.assertEqual(result.status, "refused")
+        # WHY it refused. Bare "it refused" cannot tell this cause from any
+        # other the same call can produce. This refusal carries no gate
+        # condition token -- no gate condition produced it -- so the reason
+        # it does carry is what identifies it.
+        self.assertIn('receipt is missing', result.detail["reason"])
 
     def test_expired_receipt_refused(self):
         op = Operation(
@@ -256,6 +267,11 @@ class TestExternalWriteAdapters(unittest.TestCase):
         receipt = _receipt(op, expired=True)
         result = run_operation(op, receipt, client)
         self.assertEqual(result.status, "refused")
+        # WHY it refused. Bare "it refused" cannot tell this cause from any
+        # other the same call can produce. This refusal carries no gate
+        # condition token -- no gate condition produced it -- so the reason
+        # it does carry is what identifies it.
+        self.assertIn('receipt has expired', result.detail["reason"])
 
     def test_wrong_digest_refused(self):
         op = Operation(
@@ -270,6 +286,11 @@ class TestExternalWriteAdapters(unittest.TestCase):
         receipt = _receipt(op, wrong_digest=True)
         result = run_operation(op, receipt, client)
         self.assertEqual(result.status, "refused")
+        # WHY it refused. Bare "it refused" cannot tell this cause from any
+        # other the same call can produce. This refusal carries no gate
+        # condition token -- no gate condition produced it -- so the reason
+        # it does carry is what identifies it.
+        self.assertIn('digest does not match', result.detail["reason"])
 
     # ------------------------------------------------------------------
     # Test 5: read-back mismatch -> 'refused' with read-back failure reason
@@ -301,6 +322,11 @@ class TestExternalWriteAdapters(unittest.TestCase):
             "run_operation must refuse when the read-back value does not match "
             "the written value (fail-closed trust path)",
         )
+        # WHY it refused. Bare "it refused" cannot tell this cause from any
+        # other the same call can produce. This refusal carries no gate
+        # condition token -- no gate condition produced it -- so the reason
+        # it does carry is what identifies it.
+        self.assertIn('read-back verification failed', result.detail["reason"])
         # The detail must indicate read-back verification failure so callers can
         # distinguish this failure mode from a receipt-validation refusal.
         self.assertIsNotNone(result.detail, "refused result must carry detail")
@@ -462,6 +488,11 @@ class TestDryRunNoMutation(unittest.TestCase):
         client = _RaisingClient()
         result = run_operation(op, None, client, target="dry_run")
         self.assertEqual(result.status, "refused")
+        # WHY it refused. Bare "it refused" cannot tell this cause from any
+        # other the same call can produce. This refusal carries no gate
+        # condition token -- no gate condition produced it -- so the reason
+        # it does carry is what identifies it.
+        self.assertIn('receipt is missing', result.detail["reason"])
 
     def test_dry_run_with_expired_receipt_is_refused(self):
         op = self._ungated_op(batch_id="dry-4")
@@ -469,6 +500,11 @@ class TestDryRunNoMutation(unittest.TestCase):
         receipt = _receipt(op, expired=True)
         result = run_operation(op, receipt, client, target="dry_run")
         self.assertEqual(result.status, "refused")
+        # WHY it refused. Bare "it refused" cannot tell this cause from any
+        # other the same call can produce. This refusal carries no gate
+        # condition token -- no gate condition produced it -- so the reason
+        # it does carry is what identifies it.
+        self.assertIn('receipt has expired', result.detail["reason"])
 
     def test_dry_run_with_wrong_digest_receipt_is_refused(self):
         op = self._ungated_op(batch_id="dry-5")
@@ -476,6 +512,11 @@ class TestDryRunNoMutation(unittest.TestCase):
         receipt = _receipt(op, wrong_digest=True)
         result = run_operation(op, receipt, client, target="dry_run")
         self.assertEqual(result.status, "refused")
+        # WHY it refused. Bare "it refused" cannot tell this cause from any
+        # other the same call can produce. This refusal carries no gate
+        # condition token -- no gate condition produced it -- so the reason
+        # it does carry is what identifies it.
+        self.assertIn('digest does not match', result.detail["reason"])
 
     # ------------------------------------------------------------------
     # dry_run of a gated op with NO covering/declared descriptor and no cap: still
@@ -734,6 +775,11 @@ class TestDescriptorCapTravelsWithTheCapabilityIdentity(unittest.TestCase):
         result, adapter = self._run(entry_id=self.CAP_ID, cap=1, n_units=3,
                                     capability_id=self.CAP_ID, batch_id="cap-one")
         self.assertEqual(result.status, "refused")
+        # WHY it refused. Bare "it refused" cannot tell this cause from any
+        # other the same call can produce. This refusal carries no gate
+        # condition token -- no gate condition produced it -- so the reason
+        # it does carry is what identifies it.
+        self.assertIn('exceeds the blast-radius cap', result.detail["reason"])
         self.assertEqual(len(adapter.applied), 0)
 
     def test_the_override_is_selected_by_identity_not_by_the_operations_surface(self):
@@ -745,6 +791,11 @@ class TestDescriptorCapTravelsWithTheCapabilityIdentity(unittest.TestCase):
         result, adapter = self._run(entry_id=self.CAP_ID, cap=5, n_units=10,
                                     capability_id=self.CAP_ID, batch_id="cap-surface")
         self.assertEqual(result.status, "refused")
+        # WHY it refused. Bare "it refused" cannot tell this cause from any
+        # other the same call can produce. This refusal carries no gate
+        # condition token -- no gate condition produced it -- so the reason
+        # it does carry is what identifies it.
+        self.assertIn('exceeds the blast-radius cap', result.detail["reason"])
         self.assertEqual(len(adapter.applied), 0)
 
     def test_another_capabilitys_tighter_cap_is_never_borrowed(self):
@@ -965,6 +1016,8 @@ class TestTheLedgerKeyBindingReachesTheAdapterPath(unittest.TestCase):
         result = self._run(self._op(surface="somewhere_else"),
                            bound_surface=self.SURFACE, adapter=adapter, led=led)
         self.assertEqual(result.status, "refused")
+        self.assertEqual(result.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_BOUND_SURFACE_MISMATCH)
         self.assertEqual(adapter.applied, [])
         self.assertEqual(led.reserved_units, 0)
 
@@ -974,6 +1027,8 @@ class TestTheLedgerKeyBindingReachesTheAdapterPath(unittest.TestCase):
         led = InvocationLedger()
         result = self._run(self._op(), bound_surface=None, adapter=adapter, led=led)
         self.assertEqual(result.status, "refused")
+        self.assertEqual(result.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_BOUND_SURFACE_ABSENT)
         self.assertEqual(adapter.applied, [])
         self.assertEqual(led.reserved_units, 0)
 
@@ -1090,6 +1145,11 @@ class TestPlanHoistTotality(unittest.TestCase):
 
         self.assertIsInstance(result, Result)
         self.assertEqual(result.status, "refused")
+        # WHY it refused. Bare "it refused" cannot tell this cause from any
+        # other the same call can produce. This refusal carries no gate
+        # condition token -- no gate condition produced it -- so the reason
+        # it does carry is what identifies it.
+        self.assertIn('could not plan effect units', result.detail["reason"])
         self.assertEqual(len(adapter.applied), 0)
 
     def test_dry_run_of_malformed_params_is_noop_preview_and_never_plans(self):
@@ -1392,6 +1452,11 @@ class TestPlanReturnTypeGuard(unittest.TestCase):
 
         self.assertIsInstance(result, Result)
         self.assertEqual(result.status, "refused")
+        # WHY it refused. Bare "it refused" cannot tell this cause from any
+        # other the same call can produce. This refusal carries no gate
+        # condition token -- no gate condition produced it -- so the reason
+        # it does carry is what identifies it.
+        self.assertIn('could not plan effect units', result.detail["reason"])
 
     def test_plan_returning_a_dict_is_refused_not_a_crash(self):
         adapter = _NonListPlanAdapter({"not": "a list"})
@@ -1402,6 +1467,11 @@ class TestPlanReturnTypeGuard(unittest.TestCase):
 
         self.assertIsInstance(result, Result)
         self.assertEqual(result.status, "refused")
+        # WHY it refused. Bare "it refused" cannot tell this cause from any
+        # other the same call can produce. This refusal carries no gate
+        # condition token -- no gate condition produced it -- so the reason
+        # it does carry is what identifies it.
+        self.assertIn('could not plan effect units', result.detail["reason"])
 
     def test_plan_returning_a_string_is_refused_not_silently_miscounted(self):
         # A string is len()-able AND iterable, so a naive len()-only guard (or
@@ -1417,6 +1487,11 @@ class TestPlanReturnTypeGuard(unittest.TestCase):
 
         self.assertIsInstance(result, Result)
         self.assertEqual(result.status, "refused")
+        # WHY it refused. Bare "it refused" cannot tell this cause from any
+        # other the same call can produce. This refusal carries no gate
+        # condition token -- no gate condition produced it -- so the reason
+        # it does carry is what identifies it.
+        self.assertIn('could not plan effect units', result.detail["reason"])
 
     def test_plan_returning_a_list_still_works_unaffected(self):
         # Control: a well-behaved plan() returning an actual list is unaffected

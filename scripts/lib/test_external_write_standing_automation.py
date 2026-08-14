@@ -304,6 +304,11 @@ class TestCheckModeRefusalBranch(unittest.TestCase):
         self.assertIn("NOT be allowed", outcome.message)
         self.assertIsNotNone(outcome.result)
         self.assertEqual(outcome.result.status, "refused")
+        # WHY it refused. Bare "it refused" cannot tell this cause from any
+        # other the same call can produce. This refusal carries no gate
+        # condition token -- no gate condition produced it -- so the reason
+        # it does carry is what identifies it.
+        self.assertIn('receipt has expired', outcome.result.detail["reason"])
 
 
 class TestLiveModeRunsExactlyOnce(unittest.TestCase):

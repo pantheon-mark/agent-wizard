@@ -262,6 +262,11 @@ class TestReleasedBundleReceiptStillReplays(unittest.TestCase):
                 kwargs = {"target": "copy"} if op_kind == "delete_record" else {}
                 result = run_operation(op, receipt, client, **kwargs)
                 self.assertEqual(result.status, "refused")
+                # WHY it refused. Bare "it refused" cannot tell this cause from any
+                # other the same call can produce. This refusal carries no gate
+                # condition token -- no gate condition produced it -- so the reason
+                # it does carry is what identifies it.
+                self.assertIn('digest does not match', result.detail["reason"])
 
 
 class TestFieldOpKindsUseUnregisteredFallbackPath(unittest.TestCase):

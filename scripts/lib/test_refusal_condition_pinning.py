@@ -12,6 +12,15 @@ So this is not a style rule about assertion strength. It closes the one failure
 mode in this family that no other gate can see: the gate got stricter, every
 suite stayed green, and the property under test stopped being tested.
 
+TWO SPELLINGS OF ONE REFUSAL, and both are checked. A test may hold the gate's
+`GateDecision` directly, or the `Result` that `run_operation` handed back -- which
+is the gate's own refusal object, token and all. They get different bars, because
+the second arm is not all gate refusals: a later stage can refuse on its own (an
+invalid receipt, a planned-units cap, a read-back mismatch) and those carry no
+token, because no gate condition produced them. Demanding one there would be a
+blocking state with no repair. So: the `permitted` arm must name the TOKEN; the
+`status` arm must at least say WHY, using whatever the refusal carries.
+
 WHAT COUNTS AS PINNING. Every refusal the gate emits carries a stable token in
 `detail[write_gate.REFUSAL_CONDITION_KEY]` naming the ONE condition that produced
 it, and the ledger decode path adds a second token for its own family. A function
@@ -68,6 +77,22 @@ _CONDITION_KEY_VALUE = write_gate.REFUSAL_CONDITION_KEY
 _CONDITION_VALUES = frozenset(
     getattr(write_gate, name) for name in _CONDITION_CONSTANT_NAMES
     if isinstance(getattr(write_gate, name), str))
+
+# THE SECOND WAY A GATE REFUSAL REACHES A TEST, and the one a `permitted`-only join
+# cannot see. `run_operation` returns the gate's refusal Result VERBATIM
+# (`write_authorization` hands back `decision.refusal` unchanged), so the caller sees
+# `Result.status == "refused"` carrying the very same `detail` mapping -- condition
+# token included. Same pin, different spelling of the same refusal.
+#
+# NOT every refused Result is a gate refusal, and that matters: the adapter layer
+# builds its own refusals (a planned-units cap, a read-back mismatch) that carry no
+# condition, because no gate condition produced them. Those are not pinnable and are
+# not defects. See the triage in this module's tests.
+#
+# `"refused"` is the value `operations.Result` documents for its status field. It is
+# a documented value rather than an exported constant -- there is no constant to
+# import -- so it is spelled here once and nowhere else in this file.
+_REFUSED_STATUS = "refused"
 
 # Equality-family assertions only. `assertIn` is excluded on purpose (see the
 # module docstring): it is substring matching, which is what the tokens exist to
@@ -129,6 +154,14 @@ def _is_false_literal(node):
     return isinstance(node, ast.Constant) and node.value is False
 
 
+def _is_refused_status(node):
+    return isinstance(node, ast.Constant) and node.value == _REFUSED_STATUS
+
+
+def _is_status_read(node):
+    return _trailing_name(node) == "status"
+
+
 def _names_a_condition(node):
     """True if `node` names one of the declared refusal conditions -- as the
     constant, or as the literal token that constant declares."""
@@ -151,8 +184,11 @@ def _bare_assert_is_a_refusal(test):
         if not isinstance(test.ops[0], (ast.Is, ast.Eq)):
             return False
         left, right = test.left, test.comparators[0]
-        return ((_trailing_name(left) == "permitted" and _is_false_literal(right))
-                or (_trailing_name(right) == "permitted" and _is_false_literal(left)))
+        if ((_trailing_name(left) == "permitted" and _is_false_literal(right))
+                or (_trailing_name(right) == "permitted" and _is_false_literal(left))):
+            return True
+        return ((_is_status_read(left) and _is_refused_status(right))
+                or (_is_status_read(right) and _is_refused_status(left)))
     return False
 
 
@@ -176,10 +212,18 @@ def _bare_assert_pins(test):
 
 
 def refusal_assertion_lines(func):
-    """Lines in `func` asserting that a gate decision REFUSED.
+    """Lines in `func` asserting that a write was REFUSED.
 
-    Joins on `GateDecision.permitted`, the field the gate declares, rather than
-    on anything about how the local variable holding the decision is named.
+    TWO spellings of the same refusal, because the gate's answer reaches a test by
+    two routes and a check that saw only one would repair a named instance and
+    leave its sibling nine lines away untouched:
+
+      * `GateDecision.permitted is False` -- the direct call, and
+      * `Result.status == "refused"` -- the same refusal after `run_operation`
+        handed it back verbatim.
+
+    Joins on `permitted` and `status`, the fields the gate and the Result declare,
+    rather than on anything about how the local variable holding them is named.
     """
     lines = []
     for node in ast.walk(func):
@@ -195,6 +239,9 @@ def refusal_assertion_lines(func):
             first, second = args[0], args[1]
             if ((_trailing_name(first) == "permitted" and _is_false_literal(second))
                     or (_trailing_name(second) == "permitted" and _is_false_literal(first))):
+                lines.append(node.lineno)
+            elif ((_is_status_read(first) and _is_refused_status(second))
+                    or (_is_status_read(second) and _is_refused_status(first))):
                 lines.append(node.lineno)
     return sorted(lines)
 
@@ -244,18 +291,89 @@ def pins_the_condition(func):
     return False
 
 
+def gate_decision_refusal_lines(func):
+    """The `GateDecision.permitted is False` arm only.
+
+    A `GateDecision` is the gate's own answer and nothing else produces one, so a
+    refusal asserted this way ALWAYS carries a condition token and the token is
+    always the right thing to demand.
+    """
+    return [n for n in refusal_assertion_lines(func)
+            if n not in set(_result_status_lines(func))]
+
+
+def _result_status_lines(func):
+    lines = []
+    for node in ast.walk(func):
+        if isinstance(node, ast.Assert) and isinstance(node.test, ast.Compare) \
+                and len(node.test.ops) == 1 and isinstance(node.test.ops[0], (ast.Is, ast.Eq)):
+            l, r = node.test.left, node.test.comparators[0]
+            if ((_is_status_read(l) and _is_refused_status(r))
+                    or (_is_status_read(r) and _is_refused_status(l))):
+                lines.append(node.lineno)
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
+                and node.func.attr in ("assertIs", "assertEqual") and len(node.args) >= 2:
+            a, b = node.args[0], node.args[1]
+            if ((_is_status_read(a) and _is_refused_status(b))
+                    or (_is_status_read(b) and _is_refused_status(a))):
+                lines.append(node.lineno)
+    return sorted(lines)
+
+
+def says_why_it_refused(func):
+    """True if `func` asserts ANYTHING out of the refusal's own detail.
+
+    The weaker bar, and it applies only to the `Result.status` arm. That arm is
+    NOT all gate refusals: `run_operation` hands the gate's refusal back verbatim
+    -- token and all -- but a later stage can refuse on its own (an invalid
+    receipt, a planned-units cap, a read-back mismatch), and those refusals carry
+    no token because no gate condition produced them.
+
+    Demanding a token there would be demanding something that does not exist --
+    a blocking state with no repair, which is the one thing a gate must never
+    create. So this arm demands only that the test say SOMETHING about why the
+    refusal happened, using whatever that refusal actually carries. A test that
+    asserts a bare "it refused" and nothing else still cannot tell one cause from
+    another, and that is what this catches.
+    """
+    if pins_the_condition(func):
+        return True
+    for node in ast.walk(func):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+            continue
+        if not node.func.attr.startswith("assert"):
+            continue
+        for operand in list(node.args) + [kw.value for kw in node.keywords]:
+            for inner in ast.walk(operand):
+                if isinstance(inner, ast.Subscript) \
+                        and _trailing_name(inner.value) == "detail":
+                    return True
+                if (isinstance(inner, ast.Call) and isinstance(inner.func, ast.Attribute)
+                        and inner.func.attr == "get"
+                        and _trailing_name(inner.func.value) == "detail"):
+                    return True
+    return False
+
+
 def unpinned_refusal_assertions(paths):
-    """[(path, function name, first refusal-assertion line)] for every function
-    that asserts a refusal without saying which one."""
+    """[(path, function name, first offending line)] for every function that
+    asserts a refusal without saying which one.
+
+    TWO BARS, because the two arms carry different evidence:
+      * a `GateDecision` refusal must name the CONDITION TOKEN; and
+      * a `Result.status == "refused"` refusal must at minimum say WHY, since
+        that arm includes refusals no gate condition produced.
+    """
     offenders = []
     for path in paths:
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for func in ast.walk(tree):
             if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
-            lines = refusal_assertion_lines(func)
-            if lines and not pins_the_condition(func):
-                offenders.append((path, func.name, lines[0]))
+            if gate_decision_refusal_lines(func) and not pins_the_condition(func):
+                offenders.append((path, func.name, gate_decision_refusal_lines(func)[0]))
+            elif _result_status_lines(func) and not says_why_it_refused(func):
+                offenders.append((path, func.name, _result_status_lines(func)[0]))
     return offenders
 
 
@@ -413,6 +531,67 @@ class DetectorTests(unittest.TestCase):
         self.assertTrue(refusal_assertion_lines(func))
         self.assertFalse(pins_the_condition(func))
 
+    # ---- the `Result.status == "refused"` arm -------------------------------
+    # The same gate refusal after `run_operation` handed it back. A check that saw
+    # only the `permitted` spelling repaired one test and left its sibling nine
+    # lines above it untouched, which is the failure this arm exists to close.
+
+    def test_POSITIVE_CONTROL_a_refused_status_assertion_is_detected(self):
+        for source in (
+                'def t(self):\n    self.assertEqual(r.status, "refused")\n',
+                'def t(self):\n    self.assertEqual("refused", r.status)\n',
+                'def t(self):\n    self.assertEqual(r.status, "refused", tt)\n',
+                'def t(self):\n    assert r.status == "refused"\n'):
+            with self.subTest(source=source):
+                self.assertEqual(refusal_assertion_lines(self._func(source)), [2])
+
+    def test_a_written_status_is_not_a_refusal(self):
+        """NEGATIVE CONTROL: the arm keys on the refused value, not on `.status`."""
+        for source in ('def t(self):\n    self.assertEqual(r.status, "written")\n',
+                       'def t(self):\n    self.assertNotEqual(r.status, "refused")\n'):
+            with self.subTest(source=source):
+                self.assertEqual(refusal_assertion_lines(self._func(source)), [])
+
+    def test_the_two_arms_are_told_apart(self):
+        """The split that gives them different bars has to actually split."""
+        gate = self._func("def t(self):\n    self.assertFalse(d.permitted)\n")
+        result = self._func('def t(self):\n    self.assertEqual(r.status, "refused")\n')
+        self.assertEqual(gate_decision_refusal_lines(gate), [2])
+        self.assertEqual(gate_decision_refusal_lines(result), [])
+        self.assertEqual(_result_status_lines(result), [2])
+        self.assertEqual(_result_status_lines(gate), [])
+
+    def test_a_status_refusal_saying_WHY_out_of_the_detail_satisfies_that_arm(self):
+        func = self._func(
+            'def t(self):\n'
+            '    self.assertEqual(r.status, "refused")\n'
+            '    self.assertIn("receipt has expired", r.detail["reason"])\n')
+        self.assertTrue(says_why_it_refused(func))
+        self.assertFalse(pins_the_condition(func),
+                         "prose is NOT a condition pin -- only enough for this arm")
+
+    def test_a_status_refusal_saying_NOTHING_about_why_does_not(self):
+        """The discriminating half, and the shape all 22 repaired ones had."""
+        func = self._func(
+            'def t(self):\n'
+            '    self.assertEqual(r.status, "refused")\n'
+            '    self.assertEqual(client.writes, [])\n')
+        self.assertTrue(refusal_assertion_lines(func))
+        self.assertFalse(says_why_it_refused(func))
+
+    def test_a_GATE_refusal_is_NOT_let_off_with_prose(self):
+        """The two bars must not collapse into the weaker one: a `permitted`
+        refusal still needs the token even when the reason is asserted."""
+        func = self._func(
+            'def t(self):\n'
+            '    self.assertFalse(d.permitted)\n'
+            '    self.assertIn("paused", d.refusal.detail["reason"])\n')
+        self.assertTrue(says_why_it_refused(func))
+        self.assertFalse(pins_the_condition(func))
+        offenders = [f for f in [func] if gate_decision_refusal_lines(f)
+                     and not pins_the_condition(f)]
+        self.assertEqual(len(offenders), 1)
+
     def test_the_declared_token_set_is_read_from_the_gate_and_is_not_empty(self):
         """A token set that came back empty would make every pin unrecognisable
         and every function an offender -- loud, but for the wrong reason."""
@@ -442,13 +621,19 @@ class CorpusTests(unittest.TestCase):
                 "  %s:%d  %s" % (p.relative_to(_REPO_ROOT), line, name)
                 for p, name, line in offenders)
             self.fail(
-                "%d function(s) assert that the write gate refused without "
-                "asserting WHICH condition refused. Such a test keeps passing "
-                "when the refusal moves to a different gate, which is how a "
-                "safety test stops guarding its property in silence. Add an "
-                "equality assertion on "
+                "%d function(s) assert that a write was refused without saying "
+                "which refusal they got. Such a test keeps passing when the "
+                "refusal moves to a different gate, which is how a safety test "
+                "stops guarding its property in silence.\n"
+                "  * A `GateDecision.permitted is False` refusal is always the "
+                "gate's, so assert the token: "
                 "detail[write_gate.REFUSAL_CONDITION_KEY] (or the ledger "
-                "family's own token):\n%s" % (len(offenders), listing))
+                "family's own).\n"
+                "  * A `Result.status == \"refused\"` refusal may be the gate's "
+                "handed back verbatim, or one a later stage built with no token "
+                "at all. Assert the token where there is one; otherwise assert "
+                "something out of detail that identifies the cause.\n%s"
+                % (len(offenders), listing))
 
 
 if __name__ == "__main__":

@@ -312,6 +312,11 @@ class TestConfirmMintReceipt(unittest.TestCase):
             result.status, "refused",
             "run_operation must refuse a receipt from a different op set",
         )
+        # WHY it refused. Bare "it refused" cannot tell this cause from any
+        # other the same call can produce. This refusal carries no gate
+        # condition token -- no gate condition produced it -- so the reason
+        # it does carry is what identifies it.
+        self.assertIn('digest does not match', result.detail["reason"])
 
 
 # ---------------------------------------------------------------------------
@@ -358,6 +363,11 @@ class TestPendingTokenVoidOnChange(unittest.TestCase):
                 result.status, "refused",
                 "A receipt minted for opsA must be refused for opsB ops",
             )
+            # WHY it refused. Bare "it refused" cannot tell this cause from any
+            # other the same call can produce. This refusal carries no gate
+            # condition token -- no gate condition produced it -- so the reason
+            # it does carry is what identifies it.
+            self.assertIn('digest does not match', result.detail["reason"])
 
     def test_unknown_token_raises(self):
         """A completely unknown token must be rejected."""

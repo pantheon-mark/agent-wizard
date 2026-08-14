@@ -257,6 +257,8 @@ class TestBothCeilingsAreNamedByTheOneTransition(_EnvelopeRunFixture):
             self.assertLess(self.OP_CAP, env.ceiling.granted_this_approval)
             result, store, _ = self._run(d, env, 5)
             self.assertEqual(result.status, "refused", result.detail)
+            self.assertEqual(result.detail[wg.REFUSAL_CONDITION_KEY],
+                             wg.CONDITION_BLAST_RADIUS_CAP_REACHED)
             self.assertEqual(result.detail["ceiling_exceeded"],
                              wg.CEILING_OPERATION)
             self.assertEqual(result.detail["ceiling_limit"], 4)
@@ -278,6 +280,8 @@ class TestBothCeilingsAreNamedByTheOneTransition(_EnvelopeRunFixture):
                             "the run's budget must be the binding ceiling here")
             result, store, _ = self._run(d, env, 4)
             self.assertEqual(result.status, "refused", result.detail)
+            self.assertEqual(result.detail[wg.REFUSAL_CONDITION_KEY],
+                             wg.CONDITION_BLAST_RADIUS_CAP_REACHED)
             self.assertEqual(result.detail["ceiling_exceeded"],
                              wg.CEILING_RUN_APPROVAL)
             self.assertEqual(result.detail["ceiling_limit"], 3)
@@ -300,6 +304,8 @@ class TestBothCeilingsAreNamedByTheOneTransition(_EnvelopeRunFixture):
             self.assertLess(self.OP_CAP, granted, "the two limits must differ")
             result, _store, _ = self._run(d, env, 6)
             self.assertEqual(result.status, "refused", result.detail)
+            self.assertEqual(result.detail[wg.REFUSAL_CONDITION_KEY],
+                             wg.CONDITION_BLAST_RADIUS_CAP_REACHED)
             self.assertEqual(sorted(result.detail["ceilings"].values()),
                              [self.OP_CAP, granted],
                              "both ceilings must be in play for this to measure "
@@ -346,6 +352,8 @@ class TestTheRunApprovalCeilingStillBindsAnUngatedOpKind(_EnvelopeRunFixture):
             r2, _, _ = self._run(d, env, 4, store=store)
             self.assertEqual(r2.status, "refused",
                              "4 + 4 > 6 must refuse on the run's own budget")
+            self.assertEqual(r2.detail[wg.REFUSAL_CONDITION_KEY],
+                             wg.CONDITION_BLAST_RADIUS_CAP_REACHED)
             self.assertEqual(r2.detail["ceiling_exceeded"],
                              wg.CEILING_RUN_APPROVAL)
             self.assertEqual(self._record(d)["reserved_units"], 4,

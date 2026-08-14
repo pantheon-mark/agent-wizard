@@ -807,6 +807,8 @@ class TestTheEnvelopeSuppliesTheIdentityTheGateSelectsOn(unittest.TestCase):
             env = self._mint(d, self.CAP_ID)
             _updated, result = self._run(d, env, [self._entry("some_other_capability")])
             self.assertEqual(result.status, "refused")
+            self.assertEqual(result.detail[write_gate_mod.REFUSAL_CONDITION_KEY],
+                             write_gate_mod.CONDITION_CAPABILITY_NOT_IN_DESCRIPTOR_SET)
             self.assertIn("no covering ACCEPTED descriptor phase",
                           result.detail["reason"])
 
@@ -988,6 +990,8 @@ class TestTheRunPathBindsTheLedgerKeyToTheDeclaredSurface(unittest.TestCase):
             self._capability_module(d, capability_id=cap, declares=self.SURFACE)
             result, store = self._run(d, cap, self._op(surface="somewhere_else"))
             self.assertEqual(result.status, "refused")
+            self.assertEqual(result.detail[write_gate_mod.REFUSAL_CONDITION_KEY],
+                             write_gate_mod.CONDITION_BOUND_SURFACE_MISMATCH)
             # Pinned to THIS refusal, so the test cannot later pass on some other one.
             self.assertEqual(result.detail["surface"], "somewhere_else")
             self.assertEqual(result.detail["bound_surface"], self.SURFACE)
@@ -1009,6 +1013,8 @@ class TestTheRunPathBindsTheLedgerKeyToTheDeclaredSurface(unittest.TestCase):
             self._capability_module(d, capability_id=cap, declares="what_the_module_says")
             result, _store = self._run(d, cap, self._op(surface="what_the_op_says"))
             self.assertEqual(result.status, "refused")
+            self.assertEqual(result.detail[write_gate_mod.REFUSAL_CONDITION_KEY],
+                             write_gate_mod.CONDITION_BOUND_SURFACE_MISMATCH)
             self.assertIn("what_the_module_says", result.detail["reason"])
             self.assertIn("what_the_op_says", result.detail["reason"])
 
@@ -1092,6 +1098,8 @@ class TestTheRunPathBindsTheLedgerKeyToTheDeclaredSurface(unittest.TestCase):
             # capability, so a DIFFERENT condition refuses.
             result, store = self._run(d, cap, self._op(), descriptor_set=[])
             self.assertEqual(result.status, "refused")
+            self.assertEqual(result.detail[write_gate_mod.REFUSAL_CONDITION_KEY],
+                             write_gate_mod.CONDITION_CAPABILITY_NOT_IN_DESCRIPTOR_SET)
             self.assertNotEqual(result.detail.get(REFUSAL_CONDITION_KEY),
                                 CONDITION_BOUND_SURFACE_ABSENT)
             self.assertNotIn("capability_surface_unavailable", result.detail)
@@ -1283,6 +1291,11 @@ class TestEnvelopedRunPathRecordsTranches(unittest.TestCase):
                 empty, op, _receipt(op), _FieldWriteClient(store),
                 read_only_client=_FieldReadOnlyClient(store), envelope_dir=d, ledger_dir=d)
             self.assertEqual(result.status, "refused")
+            # WHY it refused. Bare "it refused" cannot tell this cause from any
+            # other the same call can produce. This refusal carries no gate
+            # condition token -- no gate condition produced it -- so the reason
+            # it does carry is what identifies it.
+            self.assertIn('run envelope is not spendable', result.detail["reason"])
             self.assertEqual(len(updated.tranches), 0)
 
     def test_run_path_refuses_a_fabricated_in_memory_spendable_envelope(self):
@@ -1324,6 +1337,11 @@ class TestEnvelopedRunPathRecordsTranches(unittest.TestCase):
             self.assertEqual(result.status, "refused",
                              "a fabricated in-memory envelope with a fresh run_id must be "
                              "refused — the run path reloads authority from disk (C1)")
+            # WHY it refused. Bare "it refused" cannot tell this cause from any
+            # other the same call can produce. This refusal carries no gate
+            # condition token -- no gate condition produced it -- so the reason
+            # it does carry is what identifies it.
+            self.assertIn('run envelope is not spendable', result.detail["reason"])
             self.assertEqual(len(updated.tranches), 0)
             self.assertEqual(write_client.write_calls, [],
                              "nothing may be written for a fabricated envelope")
@@ -1669,6 +1687,8 @@ class TestI3AggregateCeilingComposesWithPerOpCap(unittest.TestCase):
                              "the aggregate approval ceiling must refuse the chunk that "
                              "would exceed granted_this_approval, even though the "
                              "reversible per-op gate passes every chunk (I-3)")
+            self.assertEqual(r3.detail[write_gate_mod.REFUSAL_CONDITION_KEY],
+                             write_gate_mod.CONDITION_BLAST_RADIUS_CAP_REACHED)
             # RETARGETED at a STRONGER pin. `gate` was one literal shared by
             # every refusal of this reservation; `ceiling_exceeded` says which of
             # the two limits stopped it, and only the run's approved budget can
@@ -2662,6 +2682,11 @@ class TestTheEnvelopesIdentityIsBoundToTheOperationItRuns(unittest.TestCase):
             _u, refused, _c = self._run(
                 d, env, self._op(self.OTHER_OP_KIND), [self._entry(self.CAP_ID)])
             self.assertEqual(refused.status, "refused", refused.detail)
+            # WHY it refused. Bare "it refused" cannot tell this cause from any
+            # other the same call can produce. This refusal carries no gate
+            # condition token -- no gate condition produced it -- so the reason
+            # it does carry is what identifies it.
+            self.assertIn('this run was approved for', refused.detail["reason"])
             self.assertEqual(self._aggregate_consumed(d, env), 0)
             _u2, result, client = self._run(
                 d, env, self._op(self.OP_KIND), [self._entry(self.CAP_ID)])

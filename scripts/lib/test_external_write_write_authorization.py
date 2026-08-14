@@ -1248,6 +1248,8 @@ class OrdinaryPathIsUnchangedTests(unittest.TestCase):
             cap_ledger=self.ledger, capability_id=CAPABILITY_ID,
             bound_surface=op.surface)
         self.assertEqual(result.status, "refused")
+        self.assertEqual(result.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_CAPABILITY_NOT_ACCEPTED)
         self.assertIn("no covering ACCEPTED descriptor phase",
                       result.detail["reason"])
 
@@ -1256,6 +1258,8 @@ class OrdinaryPathIsUnchangedTests(unittest.TestCase):
         result = adapters_mod.run_operation(op, _receipt(op), None,
                                            descriptor_set=[], cap_ledger=self.ledger)
         self.assertEqual(result.status, "refused")
+        self.assertEqual(result.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_TARGET_ABSENT)
         self.assertIn("no target signal", result.detail["reason"])
 
     def test_a_bad_receipt_is_still_refused_after_the_gate(self):
