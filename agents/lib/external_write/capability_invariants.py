@@ -193,8 +193,12 @@ from external_write.acceptance_ceremony import (  # noqa: E402
 # repair comes to name a path that no longer exists. No cycle: that module reaches
 # lifecycle_state and capability_identity, neither of which reaches this one.
 from external_write.acceptance_repudiation import repudiation_command  # noqa: E402
-# The ONE spelling of the operator's own re-run of the upgrade safety check. Check 8
-# names that command as the way out of a check that has gone stale, and it names it
+# THE SPELLING EVERY CONSUMER IN THIS PACKAGE TAKES THE OPERATOR'S OWN RE-RUN OF THE
+# UPGRADE SAFETY CHECK FROM, AND NOT MORE THAN THAT: outside this package the wizard's
+# own toolkit spells the same command by hand, so changing it there is a separate edit,
+# and `RECONCILE_COMMAND`'s own block accounts for those carriers.
+#
+# Check 8 names that command as the way out of a check that has gone stale, and it names it
 # FROM the manifest that enrolls it -- so the refusal and the manifest cannot come to
 # disagree about what the command is, and a refusal can never name a command this
 # project does not record having. Same reason the repudiation command is imported

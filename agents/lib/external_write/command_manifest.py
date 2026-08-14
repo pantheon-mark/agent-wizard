@@ -400,11 +400,18 @@ def is_allowlist_eligible(entry) -> bool:
 #
 # The prefix is the `wizard` shim as an operator types it, not a project-relative
 # script: unlike every entry above, the tool that runs it is installed alongside the
-# project rather than inside it. It is spelled once, in `RECONCILE_COMMAND`, and the
-# check that names it as a repair imports that constant.
+# project rather than inside it. Its prefix is taken from `RECONCILE_COMMAND` rather
+# than typed here, and so is the in-package check that names this command as a repair:
+# one spelling for every consumer in this package. THAT BOUND IS THE PACKAGE, NOT THE
+# TREE -- outside it the same command is spelled by hand, and editing the constant will
+# not move those spellings. Before changing the prefix, read `RECONCILE_COMMAND`'s own
+# block above: it names the outside carriers and states the instrument to re-measure
+# them with. Deliberately not restated here -- a second enumeration is a second thing
+# that has to be kept true.
 #
-# The prefix is hand-spelled here, like the five above, rather than imported from
-# `trial_recovery.RECOVERY_ENTRYPOINT_REL`: this module is loaded by the
+# `trial-recovery`'s prefix -- naming its subject, because the paragraphs above are
+# about a different entry -- is hand-spelled here, like the five above, rather than
+# imported from `trial_recovery.RECOVERY_ENTRYPOINT_REL`: this module is loaded by the
 # settings-allowlist build and the PreToolUse hook, and importing it from here
 # would pull the whole recovery stack (the adapter registry, the read facade, the
 # trial executor) into those paths for a string. The agreement is pinned at build
