@@ -960,7 +960,15 @@ def _queue_retrial_migration(root: Path, canonical_id: str, *, kind: str) -> Non
         if not isinstance(e, dict) or e.get("mechanism_id") != canonical_id:
             return False
         kind_value = e.get("kind")
-        if kind_value in RETRIAL_TEXT:
+        # `in tuple(...)`, NOT `in RETRIAL_TEXT`, and the difference is load-bearing. This value
+        # came off disk, so it can be any JSON type; a membership test against a MAPPING hashes
+        # its left operand and raises `TypeError` on a list or an object, where a test against a
+        # TUPLE only compares and returns False. Everything else in this function is written for
+        # malformed input -- a decode error, a non-list document, a non-dict element -- and this
+        # line runs AFTER the descriptor flip, so raising here would revoke authorization, queue
+        # no exit and record no withdrawal. Same single source either way: the tuple is built
+        # from `RETRIAL_TEXT`, never re-listed.
+        if kind_value in tuple(RETRIAL_TEXT):
             return True
         if kind_value is not None:
             return False
@@ -1010,7 +1018,11 @@ def _revoke_and_queue_retrial(
     # a re-listed tuple of the same names, so "a kind this module declares" and "a kind this
     # module has words for" are one question -- a kind that passed a second list and had no
     # entry in the mapping would strand the caller in the queue writer instead, past the flip.
-    if kind not in RETRIAL_TEXT:
+    # Tested against a tuple rather than the mapping for the same reason as the queue writer's
+    # own predicate: an unhashable `kind` must reach the ValueError below, whose message names
+    # what was wrong and says nothing changed, rather than raise a bare TypeError that says
+    # neither.
+    if kind not in tuple(RETRIAL_TEXT):
         raise ValueError(
             f"a re-trial entry must declare one of this module's own kinds; got {kind!r}. "
             "Nothing was changed.")

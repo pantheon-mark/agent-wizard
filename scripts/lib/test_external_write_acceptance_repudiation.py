@@ -1561,6 +1561,32 @@ def _asserts_something_about_the_code(text):
             or "code is untouched" in low)
 
 
+def _asserts_an_unhedged_negative_about_the_capability(text):
+    """Does ``text`` assert, flatly, that there is nothing wrong with the capability or that its
+    code did not move?
+
+    WHY THIS EXISTS SEPARATELY, and why it is scoped to the WHOLE FILE while the predicate above
+    is scoped to one branch. The first version of this section's skill guard selected only the
+    single line naming the withdrawal kind -- line-scoped in exactly the way the pre-existing
+    reason guard was direction-scoped, which is the blind spot this section was written about.
+    Eight lines below the branch, ``add-capability.md`` still told the operator's agent "nothing
+    is broken", unhedged, about the same cause. A branch-scoped check structurally could not see
+    it.
+
+    The phrase list here is deliberately NOT the one above. A bare "code changed" is the
+    STALENESS cause's own true statement and appears legitimately wherever both causes are
+    enumerated in one sentence -- scanning a whole file for it produces false positives on
+    correct prose (measured: two such lines, one per file). What no cause-enumeration ever needs,
+    and what is true of no withdrawal, is the flat NEGATIVE: nothing wrong, nothing broken, code
+    untouched. So the file-wide rule bans only those."""
+    low = text.lower()
+    return ("nothing wrong" in low
+            or "nothing is broken" in low
+            or "code is untouched" in low
+            or "code did not change" in low
+            or "nothing about its code" in low)
+
+
 class TheDurableReasonAssertsOnlyItsOwnCauseTests(unittest.TestCase):
     """A reason composed from a template and written to a durable record is the defect even when
     it happens to be true. These pin the two halves of the repair: the withdrawal cause asserts
@@ -1662,6 +1688,99 @@ class TheDurableReasonAssertsOnlyItsOwnCauseTests(unittest.TestCase):
                     _asserts_something_about_the_code(branch[0]),
                     f"{relname} tells the operator's agent something about the code that the "
                     f"entry does not establish: {branch[0]!r}")
+
+    def test_no_line_of_either_skill_flatly_denies_a_fault_or_a_code_change(self):
+        """The widening, and the reason for it: a branch-scoped check cannot see a claim made
+        about the same cause outside the branch, which is where one survived. This one is scoped
+        to every line of both files, with the narrower phrase list that a correct
+        cause-enumeration never needs.
+
+        Nothing here is exempted by position, so the guard cannot be defeated by moving a
+        sentence. If a future line legitimately needs one of these phrases, the fix is to attach
+        it to the cause that establishes it -- not to add an exemption."""
+        for phrase_source in _THE_SKILL_SENTENCES_THAT_WERE_WRITTEN.values():
+            self.assertTrue(
+                _asserts_an_unhedged_negative_about_the_capability(phrase_source),
+                "positive control: the file-wide predicate must fire on the historical sentences")
+        self.assertTrue(
+            _asserts_an_unhedged_negative_about_the_capability(
+                _THE_DURABLE_SENTENCE_THAT_WAS_WRITTEN),
+            "positive control: and on the durable one")
+        for relname in _THE_SKILL_SENTENCES_THAT_WERE_WRITTEN:
+            with self.subTest(skill=relname):
+                offenders = [
+                    (i, ln)
+                    for i, ln in enumerate(
+                        (self._SKILLS / relname).read_text(encoding="utf-8").splitlines(), 1)
+                    if _asserts_an_unhedged_negative_about_the_capability(ln)]
+                self.assertEqual(
+                    offenders, [],
+                    f"{relname} states flatly what a withdrawal does not establish: {offenders!r}")
+
+
+class TheRetrialQueueSurvivesMalformedOnDiskDataTests(unittest.TestCase):
+    """The queue writer reads a file the operator can edit and an upgrade can half-write, and
+    every other line of it is built for that: a decode error, a non-list document and a non-dict
+    element are each tolerated. The entry's ``kind``, though, is fed to a membership test, and a
+    membership test against a MAPPING hashes its left operand where a membership test against a
+    TUPLE only compares it. A JSON ``kind`` of ``[]`` or ``{}`` is unhashable.
+
+    That is not a cosmetic difference here. The queue write happens AFTER the descriptor flip and
+    BEFORE the withdrawal is appended to the acceptance log, so a raise at that line leaves
+    authorization revoked, no exit queued, and no record of the withdrawal -- the unleavable state
+    this cut exists to close, reached through a defensive posture being quietly narrowed."""
+
+    _MALFORMED = {"mechanism_id": "acme_ledger_poster", "kind": [], "status": "pending"}
+
+    @staticmethod
+    def _seed(root, entry):
+        (Path(root) / "agents" / "handoffs").mkdir(parents=True, exist_ok=True)
+        (Path(root) / lifecycle_state.MIGRATION_QUEUE_REL).write_text(
+            json.dumps([entry]), encoding="utf-8")
+
+    def test_an_unhashable_kind_on_a_foreign_entry_does_not_stop_the_queue_write(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _two_capability_project(tmp)
+            self._seed(root, dict(self._MALFORMED))
+            lifecycle_state._queue_retrial_migration(
+                root, "acme_ledger_poster", kind=lifecycle_state.RETRIAL_KIND_REPUDIATED)
+            kinds = [e.get("kind") for e in _queue(root)]
+            self.assertIn([], kinds,
+                          "the malformed foreign entry was destroyed, not left alone")
+            self.assertIn(lifecycle_state.RETRIAL_KIND_REPUDIATED, kinds,
+                          "our own exit was never queued")
+
+    def test_an_unhashable_kind_never_strands_a_withdrawal_mid_transition(self):
+        """The hard invariant, on the irreversible path: whatever the queue holds, a withdrawal
+        must not end with authorization revoked and no exit and no record."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _two_capability_project(tmp)
+            _append(_log_path(root), _acceptance_record("acme_ledger_poster", _PHASE))
+            self._seed(root, dict(self._MALFORMED))
+            result = lifecycle_state.repudiate_acceptance(
+                str(root), "acme_ledger_poster", operator_confirmation="take it back")
+            self.assertTrue(result.repudiated, "the withdrawal was not recorded")
+            self.assertIs(_entry(root, "acme_ledger_poster")["accepted"], False)
+            self.assertIn(
+                lifecycle_state.RETRIAL_KIND_REPUDIATED, [e.get("kind") for e in _queue(root)],
+                "authorization was revoked with no exit queued")
+            self.assertEqual(
+                reduce_acceptance_log(
+                    str(_log_path(root)), frozenset({"acme_ledger_poster"}), _PHASE).status,
+                ACCEPTANCE_STATUS_REPUDIATED,
+                "the flag went off with no withdrawal on record")
+
+    def test_an_unhashable_kind_ARGUMENT_still_refuses_in_this_modules_own_words(self):
+        """The pre-flip guard's own message is the point: it names what was wrong and states
+        that nothing changed. A TypeError from the membership test says neither."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _two_capability_project(tmp)
+            with self.assertRaises(ValueError) as caught:
+                lifecycle_state._revoke_and_queue_retrial(
+                    root, frozenset({"acme_ledger_poster"}), "acme_ledger_poster", kind=[])
+            self.assertIn("Nothing was changed", str(caught.exception))
+            self.assertIs(_entry(root, "acme_ledger_poster")["accepted"], True)
+            self.assertEqual(_queue(root), [])
 
 
 if __name__ == "__main__":  # pragma: no cover
