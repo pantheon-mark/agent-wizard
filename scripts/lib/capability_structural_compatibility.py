@@ -260,11 +260,31 @@ def read_capability_module_abi(kernel_runner_source: str) -> Dict[str, Any]:
             values.append(node.value)
 
     if len(values) != 1:
+        # THE ONE CAUSE HERE THAT RE-RUNNING CANNOT CLEAR, which is why this
+        # sentence names a version update and deliberately does NOT name the
+        # re-run command the stale-verdict refusals name. Found-zero is the state
+        # of every project whose copy of that file predates the declaration --
+        # i.e. every project already deployed before it existed -- and a re-run
+        # reads the same file and writes the same refusal. Sending an operator to
+        # a command that completes cleanly and changes nothing is worse than
+        # refusing: it teaches them the instruction was followed.
+        #
+        # The bound is disclosed rather than left to be discovered, because the
+        # update this names can only be applied once a version carrying the
+        # declaration has been released, and the wizard refuses an update when
+        # there is nothing newer to apply. Phrased as a condition, never as
+        # "no such version exists yet": that would be a claim with an expiry
+        # date, shipped into an operator's project, and it would read as false
+        # the moment one is released.
         raise CapabilityCompatibilityError(
             "this project's copy of the file that runs capabilities does not "
             f"say, exactly once, what it expects of a capability (found "
             f"{len(values)} statements of it). Fix step: update this project "
-            "with the wizard so it carries the current version of that file.")
+            "with the wizard so it carries the current version of that file. "
+            "Running this check again will not clear it on its own. If the "
+            "wizard tells you there is no newer version to apply, then the "
+            "version that carries this has not been released yet, and there is "
+            "nothing further you can do about it for now.")
     try:
         declaration = ast.literal_eval(values[0])
     except (ValueError, SyntaxError, TypeError) as exc:

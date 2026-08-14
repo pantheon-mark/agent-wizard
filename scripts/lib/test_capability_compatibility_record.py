@@ -52,6 +52,10 @@ sys.path.insert(0, str(_AGENTS_LIB))
 import capability_structural_compatibility as csc  # noqa: E402
 import capability_compatibility_record as ccr  # noqa: E402
 from external_write import capability_invariants  # noqa: E402
+from external_write.command_manifest import (  # noqa: E402
+    RECONCILE_COMMAND_NAME,
+    find_command,
+)
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _KERNEL_RUNNER_SOURCE = (
@@ -97,17 +101,47 @@ def build_facade(read_only_client: Any) -> Any:
 '''
 
 
-def _make_project(tmp, capabilities, *, with_kernel=True):
+def _kernel_source_without_the_declaration():
+    """The real kernel module with its declaration statement removed -- i.e. a
+    project's copy of that file from before the declaration existed, which is the
+    state every already-deployed operator project is in until a version carrying
+    it is released.
+
+    Built by deleting the module-level assignment from the REAL source rather than
+    by writing a small stand-in, so the fixture is a kernel this project actually
+    shipped in shape, and so it keeps parsing as Python -- the point of this case is
+    a file that reads fine and simply does not state the contract."""
+    source = _KERNEL_RUNNER_SOURCE.read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    lines = source.splitlines(keepends=True)
+    for node in tree.body:
+        targets = (node.targets if isinstance(node, ast.Assign)
+                   else [node.target] if isinstance(node, ast.AnnAssign) else [])
+        if any(isinstance(t, ast.Name) and t.id == csc.ABI_DECLARATION_NAME
+               for t in targets):
+            del lines[node.lineno - 1:node.end_lineno]
+            return "".join(lines)
+    raise AssertionError(
+        f"the real kernel no longer declares {csc.ABI_DECLARATION_NAME} at module "
+        "scope, so this fixture cannot build the pre-declaration shape")
+
+
+def _make_project(tmp, capabilities, *, with_kernel=True, kernel_source=None):
     """A fixture operator project: real kernel module, real capability sources,
-    and a declared inventory naming exactly the capabilities passed in."""
+    and a declared inventory naming exactly the capabilities passed in.
+
+    `kernel_source`, when given, replaces the real kernel's text -- used only to
+    build the pre-declaration shape above."""
     root = Path(tmp)
     (root / "agents" / "capabilities").mkdir(parents=True, exist_ok=True)
     (root / "agents" / "lib" / "external_write").mkdir(parents=True, exist_ok=True)
     (root / "security").mkdir(parents=True, exist_ok=True)
     if with_kernel:
-        shutil.copyfile(
-            _KERNEL_RUNNER_SOURCE,
-            root / "agents" / "lib" / "external_write" / csc.KERNEL_RUNNER_BASENAME)
+        dest = root / "agents" / "lib" / "external_write" / csc.KERNEL_RUNNER_BASENAME
+        if kernel_source is None:
+            shutil.copyfile(_KERNEL_RUNNER_SOURCE, dest)
+        else:
+            dest.write_text(kernel_source, encoding="utf-8")
     for capability_id, source in capabilities.items():
         if source is None:
             continue
@@ -431,6 +465,115 @@ class TestAStaleRecordRefuses(unittest.TestCase):
             failures = _compatibility_failures(root, "acme_row_sync")
         self.assertEqual(len(failures), 1, f"expected one line, got {failures!r}")
         self.assertIn("does not match", failures[0])
+
+
+class TestARefusalNamesARepairThatExists(unittest.TestCase):
+    """A blocking condition has to name a repair that can actually be performed,
+    and the two conditions this check produces need DIFFERENT repairs.
+
+    STALE VERDICT -- the operator edited their capability, which is the ordinary
+    case because editing it is the point. Cleared by re-running the check, so the
+    refusal names the command that re-runs it, and that command is one the manifest
+    enrolls. Bound to the manifest by the SAME STRING rather than by a second
+    spelling: a re-spelled command is how a named repair comes to name something
+    that no longer exists.
+
+    NO CONTRACT STATED -- the project's copy of the file that runs capabilities
+    predates the declaration, which is where every already-deployed project sits
+    until a version carrying it is released. Re-running the check CANNOT clear
+    this, so the refusal must not send the operator to the re-run: a repair that
+    runs cleanly and changes nothing is worse than one that refuses, because it
+    teaches the operator the instruction was followed.
+    """
+
+    def _manifest_prefix(self):
+        entry = find_command(RECONCILE_COMMAND_NAME)
+        self.assertIsNotNone(
+            entry, "the re-run command must be enrolled in the manifest of "
+                   "commands this project ships")
+        self.assertTrue(entry.command_prefix.strip(),
+                        "an empty prefix would make every assertion below vacuous")
+        return entry.command_prefix
+
+    def test_a_stale_verdict_names_the_command_the_manifest_enrolls(self):
+        prefix = self._manifest_prefix()
+        with TemporaryDirectory() as tmp:
+            root = _make_project(tmp, {"acme_row_sync": _IMPLEMENTED_MODULE})
+            ccr.record_capability_compatibility(root)
+            self.assertEqual(_compatibility_failures(root, "acme_row_sync"), [],
+                             "the fixture must start from a clean, bound verdict")
+
+            path = _capability_path(root, "acme_row_sync")
+            path.write_text(path.read_text(encoding="utf-8") + "\n# edited\n",
+                            encoding="utf-8")
+            failures = _compatibility_failures(root, "acme_row_sync")
+
+        self.assertEqual(len(failures), 1, f"expected one line, got {failures!r}")
+        self.assertIn("does not match", failures[0],
+                      "this must be the stale-verdict line, not another refusal")
+        self.assertIn(prefix, failures[0])
+
+    def test_the_re_run_command_clears_a_stale_verdict(self):
+        """The property the naming rests on: performed exactly as named, it works.
+
+        Driven through the real recorder -- the same function the re-run command
+        reaches -- so this asserts the loop closes rather than that a string is
+        present."""
+        with TemporaryDirectory() as tmp:
+            root = _make_project(tmp, {"acme_row_sync": _IMPLEMENTED_MODULE})
+            ccr.record_capability_compatibility(root)
+            path = _capability_path(root, "acme_row_sync")
+            path.write_text(path.read_text(encoding="utf-8") + "\n# edited\n",
+                            encoding="utf-8")
+            self.assertNotEqual(_compatibility_failures(root, "acme_row_sync"), [],
+                                "the block must be real before it can be cleared")
+
+            ccr.record_capability_compatibility(root)
+            self.assertEqual(_compatibility_failures(root, "acme_row_sync"), [])
+
+    def test_a_kernel_that_states_no_contract_is_not_sent_to_the_re_run(self):
+        """Recorded and read through both real entrypoints, so the sentence under
+        test is the one an operator in this state actually sees."""
+        prefix = self._manifest_prefix()
+        with TemporaryDirectory() as tmp:
+            root = _make_project(
+                tmp, {"acme_row_sync": _IMPLEMENTED_MODULE},
+                kernel_source=_kernel_source_without_the_declaration())
+            outcome = ccr.record_capability_compatibility(root)
+            self.assertTrue(outcome.recorded,
+                            "this state records a refusing verdict; it does not "
+                            "stop the pass recording anything")
+            failures = _compatibility_failures(root, "acme_row_sync")
+
+        self.assertEqual(len(failures), 1, f"expected one line, got {failures!r}")
+        self.assertIn("cannot be checked yet", failures[0])
+        self.assertNotIn(
+            prefix, failures[0],
+            "re-running the check cannot clear this, so naming the re-run would "
+            "name a repair that leaves the operator exactly where they were")
+
+    def test_a_kernel_that_states_no_contract_discloses_that_it_may_not_be_clearable(self):
+        """The honest half. The operator is owed the condition that clears this AND
+        the fact that they may be unable to reach it right now -- an update carrying
+        the contract has to exist before it can be applied. Silence here reads as
+        'do the update', which the engine then refuses."""
+        with TemporaryDirectory() as tmp:
+            root = _make_project(
+                tmp, {"acme_row_sync": _IMPLEMENTED_MODULE},
+                kernel_source=_kernel_source_without_the_declaration())
+            ccr.record_capability_compatibility(root)
+            failures = _compatibility_failures(root, "acme_row_sync")
+
+        self.assertEqual(len(failures), 1, f"expected one line, got {failures!r}")
+        line = failures[0]
+        self.assertIn("update this project with the wizard", line,
+                      "the repair for this cause is a newer version, not a re-run")
+        self.assertIn("no newer version", line,
+                      "the operator must be told what it means when the wizard "
+                      "says there is nothing to apply")
+        self.assertIn("nothing further you can do", line,
+                      "and told plainly that this state can be one they cannot "
+                      "currently leave, rather than being left to infer it")
 
 
 class TestWhatCannotBeCheckedRefuses(unittest.TestCase):

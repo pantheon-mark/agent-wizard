@@ -193,6 +193,14 @@ from external_write.acceptance_ceremony import (  # noqa: E402
 # repair comes to name a path that no longer exists. No cycle: that module reaches
 # lifecycle_state and capability_identity, neither of which reaches this one.
 from external_write.acceptance_repudiation import repudiation_command  # noqa: E402
+# The ONE spelling of the operator's own re-run of the upgrade safety check. Check 8
+# names that command as the way out of a check that has gone stale, and it names it
+# FROM the manifest that enrolls it -- so the refusal and the manifest cannot come to
+# disagree about what the command is, and a refusal can never name a command this
+# project does not record having. Same reason the repudiation command is imported
+# above rather than re-typed. No cycle: that module imports nothing from this
+# package.
+from external_write.command_manifest import RECONCILE_COMMAND  # noqa: E402
 # (Task B1, F-74) The adapter registry's dispatch lookup + the ONE canonical
 # source of the required evidence-predicate NAMES -- see evidence.py's
 # REQUIRED_EVIDENCE_PREDICATES docstring for why this module must reference
@@ -274,17 +282,35 @@ _COMPATIBILITY_LABEL = "Structural compatibility:"
 #: package, because nothing in an operator project computes this verdict -- the
 #: wizard's own checker does.
 #:
+#: ★ IT NAMES A COMMAND, AND THAT IS THE POINT. This sentence used to say only
+#: "update this project with the wizard". That names an action, not something an
+#: operator can type, and worse, the action it describes is one the wizard
+#: REFUSES when the project is already on the newest version -- measured against
+#: a copy of a real operator project, which is on the newest version and got
+#: `nothing to apply` back. So the ordinary case (the operator edited their
+#: capability, which retires its check) named a repair that left them exactly
+#: where they were. The re-run needs no newer version, which is why it is named
+#: first.
+#:
 #: ★ WHAT THIS SENTENCE DEPENDS ON, so that whoever changes either side can see
-#: it: it is true exactly as long as the wizard's update pass runs that checker
-#: and writes this record. A refusal that names a repair which does not clear it
-#: is the failure this whole area exists to stamp out, so if the recorder is
-#: ever taken off the update path, this sentence has to move with it. The same
-#: warning is written beside the recorder itself, on the build side, because
-#: that is the function someone wiring this up actually opens.
+#: it: it is true exactly as long as the re-run named here runs that checker and
+#: writes this record. A refusal that names a repair which does not clear it is
+#: the failure this whole area exists to stamp out, so if the recorder is ever
+#: taken off that path, this sentence has to move with it. The same warning is
+#: written beside the recorder itself, on the build side, because that is the
+#: function someone wiring this up actually opens.
+#:
+#: ★ WHAT IT MUST NOT BE USED FOR. Only conditions that RECORDING AGAIN clears --
+#: nothing recorded, a damaged record, a record that no longer matches. A
+#: capability whose refusal comes from the project's own copy of the file that
+#: runs capabilities not stating the contract is NOT one of them: recording again
+#: reads the same file and writes the same refusal. That case names a version
+#: update, in the checker's own words, and must keep doing so.
 _COMPATIBILITY_REPAIR = (
-    "Fix step: ask your assistant to update this project with the wizard, which "
-    "records this check for every capability this project declares, then re-run "
-    "this check.")
+    f"Fix step: ask your assistant to run `{RECONCILE_COMMAND}`, which records this "
+    "check again for every capability this project declares. (Updating this project "
+    "with the wizard records it too, but the re-run does not need a newer version to "
+    "exist.)")
 
 #: The repair for a capability THE RECORD DOES NOT NAME, which is a different
 #: repair and not a wordier version of the one above. Recording again cannot
@@ -296,10 +322,11 @@ _COMPATIBILITY_REPAIR = (
 #:
 #: ★ THE SAME DEPENDENCY AS THE CONSTANT ABOVE, and it is written out here
 #: rather than cross-referenced because someone editing this string may never
-#: read that one: its second step promises that updating the project RECORDS
-#: this check, which is true only while the wizard's update pass runs the
-#: recorder. If that changes, this sentence changes with it. The recorder's own
-#: docstring, on the build side, carries the full list of what else must move.
+#: read that one: its second step promises that the re-run RECORDS this check,
+#: which is true only while that command runs the recorder. If that changes, this
+#: sentence changes with it. The recorder's own docstring, on the build side,
+#: carries the full list of what else must move. The command is taken from the
+#: same one constant the sentence above uses, never spelled again here.
 #:
 #: ★ BOUND, measured rather than assumed: the descriptor-set path below is
 #: interpolated HERE, at import, while check 2 further down reads
@@ -316,8 +343,7 @@ _COMPATIBILITY_DECLARE_REPAIR = (
     "Fix step: check this capability is listed in "
     f"{write_gate.DESCRIPTOR_SET_PATH or 'the list of capabilities it declares'} -- the "
     "check is recorded only for the capabilities listed there -- then ask your "
-    "assistant to update this project with the wizard, which records it, then "
-    "re-run this check.")
+    f"assistant to run `{RECONCILE_COMMAND}`, which records it.")
 
 
 @dataclass(frozen=True)

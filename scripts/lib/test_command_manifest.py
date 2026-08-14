@@ -31,8 +31,11 @@ from external_write.command_manifest import (  # noqa: E402
     CommandEntry,
     CommandManifestError,
     LIVE_WRITE,
+    PROJECT_LOCAL_WRITE,
     READ_ONLY,
     READ_ONLY_PII,
+    RECONCILE_COMMAND,
+    RECONCILE_COMMAND_NAME,
     allowlist_eligible_prefixes,
     find_command,
     is_allowlist_eligible,
@@ -61,6 +64,13 @@ class TestCommandEntryConstruction(unittest.TestCase):
             writes_external=True,
         )
         self.assertEqual(entry.command_class, LIVE_WRITE)
+
+    def test_valid_project_local_write_entry_constructs(self):
+        entry = CommandEntry(
+            name="x", command_prefix="python3 x.py", command_class=PROJECT_LOCAL_WRITE,
+            writes_external=False,
+        )
+        self.assertEqual(entry.command_class, PROJECT_LOCAL_WRITE)
 
     def test_unrecognized_class_raises(self):
         with self.assertRaises(CommandManifestError):
@@ -134,6 +144,24 @@ class TestIsAllowlistEligibleByConstruction(unittest.TestCase):
     def test_duck_typed_unknown_class_is_ineligible(self):
         fake_entry = SimpleNamespace(command_class="something_else", writes_external=False)
         self.assertFalse(is_allowlist_eligible(fake_entry))
+
+    def test_project_local_write_is_ineligible_by_omission_not_by_a_second_rule(self):
+        """The fourth class is denied because the predicate allows only the classes
+        it was told to allow -- the same reason an unrecognized class is denied
+        above. Nothing was added to `is_allowlist_eligible` for it, which is the
+        point: a new class is ineligible until someone deliberately says otherwise,
+        so forgetting is the safe direction.
+
+        Asserted with writes_external=False, deliberately: with True the entry would
+        be ineligible on the other conjunct too, and this test would pass without
+        establishing anything about the class."""
+        entry = CommandEntry(
+            name="x", command_prefix="p", command_class=PROJECT_LOCAL_WRITE,
+            writes_external=False,
+        )
+        self.assertFalse(is_allowlist_eligible(entry))
+        self.assertNotIn(PROJECT_LOCAL_WRITE, cm._ELIGIBLE_CLASSES)
+        self.assertIn(PROJECT_LOCAL_WRITE, cm._VALID_CLASSES)
 
 
 class TestBaselineManifestClassification(unittest.TestCase):
@@ -415,6 +443,45 @@ class TestEveryOperatorInvocableEntrypointIsAccountedFor(unittest.TestCase):
                 self.assertIn(name, enrolled,
                               "this module ships an operator-invocable "
                               "entrypoint the manifest does not classify")
+
+    def test_the_reconcile_entrypoint_is_enrolled(self):
+        """The operator's own re-run of the upgrade safety check. It is the named
+        repair for a structural-compatibility verdict that has gone stale, so it has
+        to be a command that exists -- and the manifest is where this project records
+        which commands exist and what each one may do."""
+        entry = find_command(RECONCILE_COMMAND_NAME)
+        self.assertIsNotNone(
+            entry, "the re-check command is operator-invocable and is named as a "
+                   "repair in an operator-facing refusal; it must be classified")
+        self.assertEqual(entry.command_prefix, RECONCILE_COMMAND)
+
+    def test_the_reconcile_entrypoint_is_neither_read_only_nor_a_live_write(self):
+        """Measured, not argued, and it is why the fourth class exists.
+
+        It is NOT read-only: run against a copy of a real operator project it added
+        or changed four files (this project's record of that check, the impact
+        notice, the withdrawn-claim correction, and the pending-migration queue),
+        while every entry this manifest calls read-only writes nothing into the
+        project at all.
+
+        It is NOT a live write either: it cannot reach an external system, it
+        records no operator decision, and it authorizes nothing -- so declaring
+        writes_external=True to force it into that class would be a false statement
+        in the one field `is_allowlist_eligible` is built to keep honest."""
+        entry = find_command(RECONCILE_COMMAND_NAME)
+        self.assertEqual(entry.command_class, PROJECT_LOCAL_WRITE)
+        self.assertFalse(entry.writes_external)
+        self.assertNotEqual(entry.command_class, READ_ONLY)
+        self.assertNotEqual(entry.command_class, LIVE_WRITE)
+
+    def test_the_reconcile_entrypoint_is_never_auto_approved(self):
+        """Ineligible BY OMISSION from the eligible set, not by a second rule: the
+        predicate already denies every class it was not told to allow, so a command
+        that writes inside the operator's project never becomes auto-approvable by
+        anyone forgetting to add a guard for it."""
+        entry = find_command(RECONCILE_COMMAND_NAME)
+        self.assertFalse(is_allowlist_eligible(entry))
+        self.assertNotIn(RECONCILE_COMMAND, allowlist_eligible_prefixes())
 
     def test_the_enrolled_prefix_agrees_with_the_modules_own_constant(self):
         """The manifest hand-spells its prefixes (five entries already do, and

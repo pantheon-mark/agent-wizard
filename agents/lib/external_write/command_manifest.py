@@ -45,14 +45,81 @@ from dataclasses import dataclass
 from typing import Optional, Tuple
 
 # ---------------------------------------------------------------------------
-# The three command classes (locked design, Cut 1.1 Cluster C plan, Task C1).
+# The command classes, and what each one MEANS AS PRACTISED -- written down here
+# because the practised meaning is narrower than the label, and the next person
+# should not have to re-derive it from a sweep of the entries the way it was
+# derived when the fourth class was added.
+#
+#   READ_ONLY       Changes NOTHING in the operator's project. Measured over
+#                   every entry carrying this class at the time the fourth class
+#                   was added: none of them writes into the project at all (two
+#                   contain no write call whatsoever, one opens files read-only,
+#                   and one writes exclusively inside an isolated temporary copy
+#                   of the project that it then discards). That is the standard
+#                   a new READ_ONLY entry has to meet -- "it only writes things
+#                   that do not matter much" is a different claim and belongs in
+#                   PROJECT_LOCAL_WRITE below.
+#   READ_ONLY_PII   As READ_ONLY, but its output can surface personal data, so a
+#                   consumer may want to treat where that output goes with more
+#                   care. Same eligibility as READ_ONLY.
+#   LIVE_WRITE      MUST ALWAYS ASK. Either it can write to an external system,
+#                   or it acts on the AUTHORIZATION path -- it records the
+#                   operator's own decision, or it removes what was holding a
+#                   live write back. An entry in this class must also declare
+#                   writes_external=True (see `CommandEntry.__post_init__`), and
+#                   several entries do so for the authorization reason rather
+#                   than because they touch a vendor; each says so at its own
+#                   comment. Over-stating risk here costs a prompt, and
+#                   under-stating it costs the operator's authority.
+#   PROJECT_LOCAL_WRITE
+#                   Writes ONLY inside the operator's own project, never to an
+#                   external system, and authorizes nothing. It is not READ_ONLY,
+#                   because it changes files; it is not LIVE_WRITE, because
+#                   nothing it does reaches a vendor or records a decision, and
+#                   forcing it into that class would mean declaring
+#                   writes_external=True about a command that provably writes
+#                   nothing external -- a false statement in the one field the
+#                   eligibility predicate is built to keep honest.
+#
+#                   It is NOT allowlist-eligible, and note HOW: by being absent
+#                   from `_ELIGIBLE_CLASSES` below, not by a rule written for it.
+#                   `is_allowlist_eligible` allows only the classes it was told
+#                   to allow, so a class nobody has thought about is refused --
+#                   forgetting is the safe direction. A future class gets the
+#                   same treatment for free.
+#
+# The first three were the locked design (Cut 1.1 Cluster C plan, Task C1).
+# PROJECT_LOCAL_WRITE amends that design deliberately, on the build lead's
+# ruling, because a command this manifest had to classify fitted none of them.
 # ---------------------------------------------------------------------------
 READ_ONLY = "read_only"
 READ_ONLY_PII = "read_only_pii"
 LIVE_WRITE = "live_write"
+PROJECT_LOCAL_WRITE = "project_local_write"
 
-_VALID_CLASSES = frozenset({READ_ONLY, READ_ONLY_PII, LIVE_WRITE})
+_VALID_CLASSES = frozenset({READ_ONLY, READ_ONLY_PII, LIVE_WRITE, PROJECT_LOCAL_WRITE})
+#: Deliberately NOT every valid class. A class that is not named here is
+#: ineligible without anything being written to make it so.
 _ELIGIBLE_CLASSES = frozenset({READ_ONLY, READ_ONLY_PII})
+
+#: The operator's own re-run of the upgrade safety check, spelled ONCE.
+#:
+#: It is imported by the check that names it as a repair, rather than being
+#: spelled a second time there. A named repair that is spelled twice is how a
+#: refusal comes to name a command that no longer exists -- the same reason the
+#: routing check takes its repair from the one renderer that owns it, and the
+#: reason the take-an-approval-back command is imported rather than re-typed.
+#:
+#: This is the shim on the operator's PATH, not a project-relative script, which
+#: is why it does not share the `python3 agents/lib/...` shape of the entries
+#: around it: the tool that runs it is installed alongside the project, not
+#: inside it.
+RECONCILE_COMMAND = "wizard reconcile"
+
+#: The manifest name for the entry carrying that command. A consumer that wants
+#: the entry asks `find_command(RECONCILE_COMMAND_NAME)` rather than matching on
+#: the prefix text, so the lookup does not break when the invocation changes.
+RECONCILE_COMMAND_NAME = "reconcile"
 
 
 class CommandManifestError(ValueError):
@@ -269,6 +336,46 @@ def is_allowlist_eligible(entry) -> bool:
 # trust file and was previously unclassified. Over-stating risk costs a prompt; understating
 # it costs the operator's authority.
 #
+# `reconcile` is the operator's own re-run of the upgrade safety check against the
+# version they already have (no apply, and no newer version needed). It is enrolled
+# because a refusal now NAMES it: a capability's recorded structural check is tied to
+# that capability's exact bytes, so editing the capability -- the ordinary case,
+# since editing it is the point -- retires the check, and the way back is to run it
+# again. A refusal that names a command belongs in the manifest of commands this
+# project has, or nothing records what that command is allowed to do.
+#
+# PROJECT_LOCAL_WRITE / writes_external=False, and the classification was measured
+# rather than reasoned. Run against a copy of a real operator project it added or
+# changed FOUR files -- this project's record of that check, an impact notice, a
+# withdrawn-claim correction, and the pending-migration queue -- so READ_ONLY would
+# be false of it, and would also hand it a standing auto-approval. It reaches no
+# external system, records no operator decision, and authorizes nothing, so
+# LIVE_WRITE would be false of it in the other direction, and the class demands
+# writes_external=True, which this command cannot honestly declare. What it writes
+# is this project's own machine-kept state.
+#
+# On the direction of what it changes, stated as what was measured rather than as a
+# guarantee: across the 91 functions its entry point reaches inside its own module,
+# nothing sets a capability's `accepted` flag to true (one sets it to FALSE), and
+# the single marker-deleting site is a legacy-identity migration whose own comment
+# records that it deliberately leaves a marker in place rather than silently
+# un-pausing a writer. That instrument does not follow calls into other modules, so
+# read it as a measured direction of travel, not as proof that nothing anywhere can
+# lift a block -- this command does clear blocking entries of its own once the
+# condition behind them is repaired, which is the whole point of naming it as a
+# repair.
+#
+# Not allowlist-eligible, by omission from `_ELIGIBLE_CLASSES` rather than by a rule
+# aimed at it -- see that constant and `is_allowlist_eligible`. So this command
+# always asks, which is the right side to err on for a command that edits the
+# project, and it costs one prompt on a step the operator has just been told to
+# take.
+#
+# The prefix is the `wizard` shim as an operator types it, not a project-relative
+# script: unlike every entry above, the tool that runs it is installed alongside the
+# project rather than inside it. It is spelled once, in `RECONCILE_COMMAND`, and the
+# check that names it as a repair imports that constant.
+#
 # The prefix is hand-spelled here, like the five above, rather than imported from
 # `trial_recovery.RECOVERY_ENTRYPOINT_REL`: this module is loaded by the
 # settings-allowlist build and the PreToolUse hook, and importing it from here
@@ -364,6 +471,21 @@ BASELINE_COMMANDS: Tuple[CommandEntry, ...] = (
         command_class=LIVE_WRITE,
         writes_external=True,
         allowed_outputs=(),
+    ),
+    CommandEntry(
+        name=RECONCILE_COMMAND_NAME,
+        command_prefix=RECONCILE_COMMAND,
+        command_class=PROJECT_LOCAL_WRITE,
+        writes_external=False,
+        allowed_outputs=(
+            "a plain-language report of what the safety re-check found, to stdout",
+            "this project's own record of which capabilities have had their "
+            "structural check done, and what it said",
+            "this project's own list of things queued for repair, and its notes "
+            "about what the re-check found",
+            "switch-offs: it can stop a mechanism from writing externally, and it "
+            "can clear a hold it put there itself once the cause is fixed",
+        ),
     ),
 )
 
