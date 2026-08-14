@@ -2637,9 +2637,10 @@ def record_undo_declaration_conformance(
 # NOT WRITTEN TO THE PENDING-WORK QUEUE, deliberately -- and the reason is the
 # finding itself, not a load-bearing claim about blocking. An entry there is
 # CLASSIFIED, by `writer_state_core.structural_classification`, which never sees
-# this check's question. For a test module its verdict is `non_live`, whose
-# declared disposition sentence is "...it is not holding anything back and no
-# action is needed for it" -- so routing this finding through that channel would
+# this check's question. Where its three signals grant `non_live` (see
+# `structural_classification`), the declared disposition sentence is "...it is not
+# holding anything back and no action is needed for it" -- so routing this finding
+# through that channel would
 # render it, on the operator's own status surface, as needing nothing: a fresh
 # instance of the contradiction this task exists to close. And for a file that
 # verdict does NOT cover (an unreadable writer, a non-test one) the same entry
@@ -2720,9 +2721,7 @@ def _kernel_declared_symbols(
     ``reconcile_adapter_migrations``, the latter commented "never guess at an
     unparseable adapter module") both ``continue`` in silence, and
     ``scan_operator_mechanisms`` deliberately never scans the kernel directory at
-    all. An earlier version of this docstring said the condition was one "other
-    passes report", which was true only of that single module and false of the
-    one this check actually reads.
+    all.
 
     THE STEM HERE IS NOT AN INFERRED IDENTITY, which is worth saying because
     inferring one from a filename is a defect this tree has shipped repeatedly.
@@ -2766,24 +2765,29 @@ def _kernel_module_aliases(tree: ast.Module,
     """``local name -> kernel module stem``, from THIS file's own import
     statements.
 
-    Four ``import``-statement forms are read: ``import <pkg>.<mod> as X`` /
-    ``import <pkg>.<mod>`` (bound as the package, reached as a dotted attribute) /
-    ``from <pkg> import <mod> [as X]``, plus the bare ``import <mod>`` a file that
-    puts the kernel directory on ``sys.path`` ends up using. A handle obtained any
-    other way -- ``importlib.import_module``, ``sys.modules[...]`` -- yields no
-    alias and the file is skipped (skip 4 in this section's header).
+    THE ADMISSION RULE, stated rather than enumerated as a list of forms, because a
+    list drifts from the code beneath it and an earlier one already had: an
+    ``import`` binds an alias when its dotted name is ``<pkg>.<mod>`` or a single
+    segment; a ``from ... import`` binds one when its module is the kernel package
+    or EMPTY -- and empty covers the package-relative ``from . import <mod>`` /
+    ``from .. import <mod>``, because ``node.level`` is deliberately not read. In
+    every case the final name must match a module the delivered kernel declares. A
+    handle obtained any other way -- ``importlib.import_module``,
+    ``sys.modules[...]`` -- yields no alias and the file is skipped (skip 4 in this
+    section's header).
 
-    THE BARE FORM IS A DISCLOSED COLLISION, not a defended one. Admitting it when
-    the name matches a kernel module is the collision CONDITION, not a guard
-    against it: a project with its own ``adapters.py`` reached as ``import
-    adapters``, in a file that also mentions the kernel package anywhere (which is
-    what the token-anywhere discovery selects on), resolves here to the KERNEL's
-    ``adapters``. The conjunction needed for a false report is narrow -- that file
-    must also rebind a name the kernel declares WITH keyword-only parameters, to a
-    locally-defined callable missing one -- and the alternative was considered and
-    declined: gating the bare form on a recognised ``sys.path`` mutation would
-    narrow DETECTION, and under-inclusion is the direction that loses a real
-    instance, which is the failure this whole section exists to close."""
+    TWO OF THOSE ADMISSIONS ARE UNQUALIFIED -- the bare ``import <mod>`` and the
+    package-relative ``from . import <mod>`` -- AND THAT IS A DISCLOSED COLLISION,
+    not a defended one. Matching the name IS the condition, never a guard against
+    it: a project's own ``adapters.py`` reached either way, in a file that also
+    mentions the kernel package anywhere (which is what the token-anywhere
+    discovery selects on), resolves here to the KERNEL's ``adapters``. The
+    conjunction needed for a false report is narrow -- that file must also rebind a
+    name the kernel declares WITH keyword-only parameters, to a locally-defined
+    callable missing one -- and narrowing the admission was considered and
+    declined: it would narrow DETECTION, and under-inclusion is the direction that
+    loses a real instance, which is the failure this whole section exists to
+    close."""
     aliases: Dict[str, str] = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -2853,8 +2857,9 @@ def check_kernel_call_shape_conformance(
     the kernel, and naming the kernel is what puts a file in that set.
 
     Returns one entry per binding, sorted by file then line. **AN EMPTY LIST MEANS
-    NO DRIFT WAS DETECTED -- never that none exists.** Eight paths in this section
-    return without deciding, and they are enumerated in the section header above
+    NO DRIFT WAS DETECTED -- never that none exists.** Eight paths return without
+    deciding -- seven of them here, the eighth inherited from the discovery this
+    check quantifies over -- and they are enumerated in the section header above
     under "WHERE IT SKIPS RATHER THAN DECIDES". Read that list before letting any
     surface turn this result into an all-clear."""
     root = Path(operator_project_dir).resolve()
@@ -2881,12 +2886,10 @@ def check_kernel_call_shape_conformance(
         for node in ast.walk(tree):
             if not isinstance(node, ast.Assign):
                 continue
-            # Named `assign_target`, not `target`: the kernel function this check
-            # was built for happens to declare a keyword-only parameter called
-            # `target`, and the claim above -- that no kernel parameter name is
-            # spelled anywhere in this code -- should be checkable with a plain
-            # text search and not only with an AST walk that can tell a loop
-            # variable from a literal.
+            # Named `assign_target`: a kernel function this check reads declares a
+            # keyword-only parameter of the name this loop variable would
+            # otherwise carry, and the collision reads as a false hit to anyone
+            # auditing whether this code spells one.
             for assign_target in node.targets:
                 if not isinstance(assign_target, ast.Attribute):
                     continue
