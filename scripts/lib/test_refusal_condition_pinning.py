@@ -355,6 +355,23 @@ def says_why_it_refused(func):
     return False
 
 
+def offending_line(func):
+    """The first line at which `func` falls short, or None if it is clean.
+
+    THE ONLY IMPLEMENTATION OF THIS RULE. The corpus sweep and the tests that
+    pin the rule's shape both call it, deliberately: a second copy of a
+    classification decision is not a convenience, it is the defect -- the copy
+    stops tracking the original and nothing goes red when they disagree. A
+    control that re-stated these two clauses inline could not see a change to
+    them, which is the one place the two bars could quietly collapse into one.
+    """
+    if gate_decision_refusal_lines(func) and not pins_the_condition(func):
+        return gate_decision_refusal_lines(func)[0]
+    if _result_status_lines(func) and not says_why_it_refused(func):
+        return _result_status_lines(func)[0]
+    return None
+
+
 def unpinned_refusal_assertions(paths):
     """[(path, function name, first offending line)] for every function that
     asserts a refusal without saying which one.
@@ -370,10 +387,9 @@ def unpinned_refusal_assertions(paths):
         for func in ast.walk(tree):
             if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
-            if gate_decision_refusal_lines(func) and not pins_the_condition(func):
-                offenders.append((path, func.name, gate_decision_refusal_lines(func)[0]))
-            elif _result_status_lines(func) and not says_why_it_refused(func):
-                offenders.append((path, func.name, _result_status_lines(func)[0]))
+            line = offending_line(func)
+            if line is not None:
+                offenders.append((path, func.name, line))
     return offenders
 
 
@@ -581,16 +597,53 @@ class DetectorTests(unittest.TestCase):
 
     def test_a_GATE_refusal_is_NOT_let_off_with_prose(self):
         """The two bars must not collapse into the weaker one: a `permitted`
-        refusal still needs the token even when the reason is asserted."""
+        refusal still needs the token even when the reason IS asserted.
+
+        Asserted through `offending_line` -- the rule's single implementation,
+        the same one the corpus sweep runs -- and NOT by re-stating the rule
+        here. A control that re-implements what it is checking cannot see the
+        change it exists to catch: it would keep passing while the real rule
+        collapsed, and the corpus gives no cover either, because the gate arm
+        sits at zero offenders so weakening it produces no red there.
+        """
         func = self._func(
             'def t(self):\n'
             '    self.assertFalse(d.permitted)\n'
             '    self.assertIn("paused", d.refusal.detail["reason"])\n')
+        # Prose satisfies the weaker bar and is not a token -- so if the gate arm
+        # were ever routed through the weaker bar, this function would go clean.
         self.assertTrue(says_why_it_refused(func))
         self.assertFalse(pins_the_condition(func))
-        offenders = [f for f in [func] if gate_decision_refusal_lines(f)
-                     and not pins_the_condition(f)]
-        self.assertEqual(len(offenders), 1)
+        self.assertEqual(offending_line(func), 2,
+                         "a GateDecision refusal with prose but no token must "
+                         "still be an offender")
+
+    def test_the_status_arm_is_NOT_raised_to_the_stronger_bar(self):
+        """The other direction of the same collapse, through the same single
+        implementation: a `status` refusal that says why is clean even without a
+        token, because refusals no gate condition produced carry none."""
+        func = self._func(
+            'def t(self):\n'
+            '    self.assertEqual(r.status, "refused")\n'
+            '    self.assertIn("receipt has expired", r.detail["reason"])\n')
+        self.assertFalse(pins_the_condition(func))
+        self.assertIsNone(offending_line(func))
+
+    def test_the_rule_has_exactly_one_implementation(self):
+        """The sweep must not carry its own copy of the two clauses."""
+        source = Path(__file__).read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        sweep = next(f for f in ast.walk(tree)
+                     if isinstance(f, ast.FunctionDef)
+                     and f.name == "unpinned_refusal_assertions")
+        called = {n.func.id for n in ast.walk(sweep)
+                  if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+        self.assertIn("offending_line", called)
+        for clause in ("gate_decision_refusal_lines", "_result_status_lines",
+                       "pins_the_condition", "says_why_it_refused"):
+            self.assertNotIn(clause, called,
+                             "%s is the rule's own clause; the sweep must reach "
+                             "it through offending_line, not restate it" % clause)
 
     def test_the_declared_token_set_is_read_from_the_gate_and_is_not_empty(self):
         """A token set that came back empty would make every pin unrecognisable
