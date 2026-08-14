@@ -25,6 +25,7 @@ Run:  python3 -m unittest discover -s wizard/scripts/lib \\
 """
 
 import ast
+import os
 import shlex
 import shutil
 import subprocess
@@ -174,6 +175,29 @@ class FreshEmitReadCapabilityGate(unittest.TestCase):
             f"(found {len(lines)}): {lines}")
         return shlex.split(lines[0])
 
+    def _operator_env(self):
+        """The environment an operator's own shell gives the command, with the
+        one variable that could mask a path defect REMOVED.
+
+        This is not belt-and-braces. The whole claim of a fresh-process gate is
+        that the command works from the project root on its own, and the module
+        under test resolves its imports from a path it inserts itself. A parent
+        process that happened to export `PYTHONPATH=.../agents/lib` -- which the
+        real operator estate's own scripts do -- would supply that path for free
+        and turn this guard green while the shipped file was still broken.
+        Inheriting the ambient environment makes the property accidental; the
+        test has to control it."""
+        env = dict(os.environ)
+        env.pop("PYTHONPATH", None)
+        return env
+
+    def _run_documented_command(self):
+        command = self._documented_run_command()
+        self.assertIn("capability_runner.py", command[1])
+        return subprocess.run([sys.executable] + command[1:], cwd=self.root,
+                              capture_output=True, text=True,
+                              env=self._operator_env())
+
     def test_the_run_command_the_emitted_docstring_names_actually_runs(self):
         """A FRESH PROCESS, the operator's own working directory, and the exact
         command string the operator is handed. No PYTHONPATH, no pre-import, no
@@ -182,10 +206,7 @@ class FreshEmitReadCapabilityGate(unittest.TestCase):
         self._fill_in_the_vendor_auth_todo()
         self._finish_the_proposal_step()
 
-        command = self._documented_run_command()
-        self.assertIn("capability_runner.py", command[1])
-        result = subprocess.run([sys.executable] + command[1:],
-                                cwd=self.root, capture_output=True, text=True)
+        result = self._run_documented_command()
         self.assertNotIn(
             "Traceback", result.stderr,
             "the documented command must never put a raw traceback in front of "
@@ -210,15 +231,81 @@ class FreshEmitReadCapabilityGate(unittest.TestCase):
                     / "operator_adapters.json")
         manifest.write_text("[]\n", encoding="utf-8")
 
-        command = self._documented_run_command()
-        result = subprocess.run([sys.executable] + command[1:],
-                                cwd=self.root, capture_output=True, text=True)
+        result = self._run_documented_command()
         self.assertNotEqual(result.returncode, 0,
                             "an un-connected capability must still refuse")
         self.assertNotIn("Traceback", result.stderr)
         self.assertIn("archive_vendor_record", result.stderr,
                       "the refusal must name the kind of change nothing here "
                       f"handles, not just the capability:\n{result.stderr}")
+
+    # ------------------------------------- the loader's OWN two failure states
+    #
+    # Loading the connectors is a step that can itself fail, and a refusal that
+    # tells the operator a file "is missing or could not be loaded" has to be
+    # raised where that is what happened. Two distinct states, and neither had
+    # ever been run:
+    #
+    #   * the loader will not IMPORT -- it is missing, or a file it hard-imports
+    #     at module scope is. Its own per-module isolation covers only the
+    #     operator-added adapters it reads from the enrolment manifest; the
+    #     shipped baseline import above that is unguarded, by design.
+    #   * the loader imports CLEANLY and registers nothing.
+    #
+    # Both are exercised here through the operator's own command, in a fresh
+    # process, by putting the project's files into the state each sentence
+    # names -- not by reaching into a process-global registry from a test.
+
+    def _loader_path(self):
+        return (self.root / "agents" / "lib" / "external_write"
+                / "registered_adapters.py")
+
+    def test_a_loader_that_will_not_import_refuses_instead_of_crashing(self):
+        """The state the 'missing or could not be loaded' sentence names. Before
+        this test existed, this path raised an uncaught ModuleNotFoundError --
+        a raw traceback, at the operator, from the one command they are told to
+        run. The base defect produced a plain-language (wrong) sentence here, so
+        this would have been a REGRESSION in operator-facing honesty."""
+        self._fill_in_the_vendor_auth_todo()
+        self._finish_the_proposal_step()
+        self._loader_path().unlink()
+
+        result = self._run_documented_command()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn(
+            "Traceback", result.stderr,
+            "a loader that will not import must still reach the operator as a "
+            f"sentence, never as a traceback:\n{result.stdout}{result.stderr}")
+        self.assertIn("registered_adapters.py", result.stderr,
+                      f"the refusal must name the file:\n{result.stderr}")
+        self.assertNotIn("needs to be rebuilt", result.stderr,
+                         "this is not a fault in the capability, so it must not "
+                         f"send the operator to rebuild it:\n{result.stderr}")
+
+    def test_a_loader_that_registers_nothing_is_a_different_sentence(self):
+        """The other loader state, and the one the empty-registry branch is
+        genuinely for: the file imports perfectly well and registers nothing.
+
+        Reachable in production exactly as written here -- an upgrade re-copies
+        this file wholesale from a bundle template, so a template that had lost
+        its baseline import would land in precisely this shape. Proven through
+        the operator's command against real project files, not by clearing a
+        process-global registry from inside a test."""
+        self._fill_in_the_vendor_auth_todo()
+        self._finish_the_proposal_step()
+        self._loader_path().write_text(
+            '"""A loader that imports cleanly and enrols nothing."""\n',
+            encoding="utf-8")
+
+        result = self._run_documented_command()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertIn("no connector is loaded at all", result.stderr,
+                      f"{result.stderr}")
+        # It must NOT claim the file could not be loaded -- it loaded fine.
+        self.assertNotIn("could not be loaded", result.stderr,
+                         "the loader imported cleanly, so the refusal may not "
+                         f"say it could not be loaded:\n{result.stderr}")
 
     # --------------------------------------------------- property 2: RUNNABLE
 

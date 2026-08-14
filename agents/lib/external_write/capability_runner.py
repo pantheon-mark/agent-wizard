@@ -431,7 +431,10 @@ def build_capability_read_facade(project_root: Any, capability_id: str) -> Any:
     for an op_kind whose adapter is enrolled and perfectly good. This is the one
     function every capability run passes through -- the CLI's, the trial's, and
     any later one -- so loading here is inherited rather than remembered, and an
-    entrypoint added tomorrow cannot get it wrong by omission.
+    entrypoint added tomorrow THAT RUNS A CAPABILITY cannot get it wrong by
+    omission. Scoped exactly that far and no further: an entrypoint that reaches
+    the registry by some other route is not covered by this, and four sibling
+    entrypoints load it for themselves for their own reasons.
 
     AND IT DOES NOT SAY "THIS CAPABILITY IS UNBUILT" WHEN WHAT IT MEANS IS
     "NOTHING IS LOADED". Those are different facts with different repairs, and
@@ -443,7 +446,30 @@ def build_capability_read_facade(project_root: Any, capability_id: str) -> Any:
     root = Path(project_root)
     op_kind = declared_capability_op_kind(root, capability_id)
 
-    ensure_adapters_registered()
+    try:
+        ensure_adapters_registered()
+    except Exception as exc:  # noqa: BLE001 -- turned into a plain-language refusal.
+        # LOADING IS ITSELF A STEP THAT CAN FAIL, AND ITS FAILURE IS AN OPERATOR
+        # -FACING ONE. The loader hard-imports the shipped connectors at its own
+        # module scope, outside the per-module isolation it applies to the
+        # operator-enrolled ones -- deliberately, since a project whose shipped
+        # connectors will not load is broken rather than partly configured. So a
+        # missing or unimportable loader raises here, and without this branch it
+        # left the process as a raw traceback, from the one command an operator
+        # is told to run. This sentence is raised HERE because here is where
+        # "could not be loaded" is what actually happened; below, where the
+        # loader succeeded, it would not be true.
+        raise CapabilityRunnerError(
+            f"`{capability_id}` cannot reach the outside system, and right now "
+            "neither can anything else in this project: the file that loads this "
+            "project's connectors (`agents/lib/external_write/"
+            f"registered_adapters.py`) could not be loaded "
+            f"({exc.__class__.__name__}). That is a problem with this project's "
+            f"own files, not with `{capability_id}`, so rebuilding "
+            f"`{capability_id}` will not change this answer. Fix step: ask for "
+            "that file -- and the connector files it loads -- to be repaired. "
+            "Nothing was changed and nothing was written.") from exc
+
     try:
         dispatch = get_dispatch(op_kind)
     except Exception as exc:  # noqa: BLE001
@@ -457,16 +483,25 @@ def build_capability_read_facade(project_root: Any, capability_id: str) -> Any:
         # merely for whether it holds THIS -- because "nothing here at all" and
         # "nothing here for this one" send the operator to different places, and
         # only one of them is about their capability.
+        #
+        # Reaching HERE with nothing registered is a narrower state than the
+        # branch above, and its sentence has to be narrower too: the loader
+        # imported perfectly well and enrolled nothing, so this may NOT say the
+        # file could not be loaded. The state is real -- an upgrade re-copies
+        # that file wholesale from a bundle template, so a template that had
+        # lost its shipped-connector import would land in exactly this shape.
         if not registered_op_kinds():
             raise CapabilityRunnerError(
                 f"`{capability_id}` cannot reach the outside system, and right now "
                 "neither can anything else in this project: no connector is loaded "
-                "at all, not even the ones this project ships with. That is a "
-                f"problem with this project's own files, not with `{capability_id}`, "
-                f"so rebuilding `{capability_id}` will not change this answer. Fix "
-                "step: ask for `agents/lib/external_write/` to be repaired -- the "
-                "file that loads connectors (`registered_adapters.py`) is missing or "
-                "could not be loaded. Nothing was changed and nothing was written.")
+                "at all, not even the ones this project ships with. The file that "
+                "loads them (`agents/lib/external_write/registered_adapters.py`) "
+                "was read without any trouble and enrolled nothing, so what is "
+                "missing is its contents. That is a problem with this project's "
+                f"own files, not with `{capability_id}`, so rebuilding "
+                f"`{capability_id}` will not change this answer. Fix step: ask for "
+                "that file to be restored from this project's toolkit. Nothing was "
+                "changed and nothing was written.")
         raise CapabilityRunnerError(
             f"`{capability_id}` works on `{op_kind}`, and nothing in this project "
             f"handles `{op_kind}`. Other connectors ARE loaded, so this is specific "
