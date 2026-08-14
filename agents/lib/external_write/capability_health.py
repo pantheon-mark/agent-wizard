@@ -1412,6 +1412,16 @@ def overall_status(project_root: Any = ".") -> Dict[str, Any]:
     file no rebuild of ours can rewrite -- while ``actions`` printed the route
     that does. One object carried a right answer and a wrong one.
 
+    That correction was written before this one and did not reach a real project,
+    which is worth saying plainly because the paragraph above reads as though it
+    had. "A real bespoke-writer bypass" is decided by ``is_bypass_writer_entry``,
+    and that predicate was matching an entry ``kind`` no producer ever wrote, so
+    on a real operator project every genuine bypass took the OTHER branch and this
+    field carried the queue's kind-blind sentence anyway -- including on the one
+    entry that was blocking. The rendering was right and the join it depended on
+    was dead, which is why the wrong answer was still being exported after the
+    field was made state-aware. The join is now on the value a producer writes.
+
     ``interrupted_trial`` is a separate discovery: see its own key below.
 
     ``suppressed_invocations`` is another, and it is the one thing in this object

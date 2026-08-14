@@ -527,14 +527,37 @@ ACKNOWLEDGEABLE_WRITER_STATES = frozenset({
 
 #: Entry ``kind`` values that describe a real unrepaired external-write bypass in
 #: an operator-authored writer file -- the ONLY case the bypass DIAGNOSIS below
-#: actually fits. The bespoke-writer bypass entries this machinery was originally
-#: built for carry NO ``kind`` field at all (see
-#: ``upgrade_reconcile._append_migration_request``, build-side); a missing kind is
-#: treated the same as membership here (see ``is_bypass_writer_entry``), so today's
-#: only real bypass entries keep the wording they have always had. This set exists
-#: for a future writer that wants to opt an explicitly-kinded entry INTO bypass
-#: wording on purpose.
-_BYPASS_WRITER_KINDS = frozenset({"external_write_bypass"})
+#: actually fits.
+#:
+#: THIS SET USED TO HOLD A VALUE NOTHING WROTE, and that is the whole reason this
+#: comment is long. It read ``{"external_write_bypass"}``, on the stated belief
+#: that a real bypass entry carries no ``kind`` at all -- so the ``kind is None``
+#: clause below was doing all the work and the set was reserved for "a future
+#: writer that wants to opt in on purpose." The upgrade's own recorder had been
+#: stamping ``external_write_gate_violation`` on every one of these entries the
+#: whole time. Measured on a real operator project: the predicate returned False
+#: for 4 of 4 real entries, every one of them fell through to the queue's
+#: kind-blind sentence, and the operator was told the one BLOCKING file could be
+#: fixed by a flow this mechanism had already classified as unable to fix it.
+#: Exported, relayed, believed.
+#:
+#: So the members here are the values a producer ACTUALLY writes, joined on the
+#: declared field rather than on a shape someone expected. The ``kind is None``
+#: clause stays for entries of this same family written before the field existed
+#: -- the producer's own de-duplication treats a missing kind as this recorder's
+#: pre-field shape for exactly that reason.
+#:
+#: The other kinds this queue carries are absent on purpose rather than by
+#: oversight. A missing evidence predicate, an unresolvable adapter
+#: registration, a refused adapter migration, an unreadable enrolment manifest,
+#: an unfinished reconcile, an unrecorded compatibility check, a capability with
+#: no registered adapter and one with no read provisioner each record something
+#: that is not a hand-rolled write path, and each already carries its own next
+#: step. Describing one of those as a bypass writer names a repair that cannot
+#: apply to it -- see ``describe_blocking_entry``. A kind not listed in either
+#: group is one nobody has classified: it takes the non-bypass branch and speaks
+#: in its own recorded words, which is the safe direction.
+_BYPASS_WRITER_KINDS = frozenset({"external_write_gate_violation"})
 
 
 def is_bypass_writer_entry(entry: Dict[str, Any]) -> bool:

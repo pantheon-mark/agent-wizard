@@ -1206,6 +1206,145 @@ class TheHealthSurfaceCarriesNoWrongAnswerTests(unittest.TestCase):
 
 
 # ===========================================================================
+# 13b. THE ENTRY SHAPE THE UPGRADE ACTUALLY WRITES
+# ===========================================================================
+#
+# Every fixture in section 13 above hand-builds its queue entry with NO `kind`
+# field, which is exactly the shape the classifier assumes a real bypass entry
+# has. The upgrade's own recorder stamps one. So the fixtures and the code held
+# the same assumption and were consistent with each other and wrong together,
+# and the class above went green while the surface it is about contradicted
+# itself on a real project -- measured end to end: exported, relayed, believed.
+#
+# These tests therefore build no queue entry of their own. They call the
+# upgrade's real recorder and then read the two surfaces an operator's assistant
+# actually reads: the health object, and the command that prints it.
+
+
+class _ReconcileViolation:
+    """The shape the reconcile hands its OWN recorder: `.lineno` / `.kind`."""
+
+    def __init__(self, kind):
+        self.lineno = 2
+        self.kind = kind
+
+
+def _queue_written_by_the_real_upgrade(root, relpath, violation_kinds):
+    """Land a bypass entry using the upgrade's own queue writer, and return it.
+
+    Nothing here spells the entry's `kind`, its wording, or its shape: the point
+    of these tests is that a fixture written by the same hand as the code cannot
+    falsify an assumption that hand holds."""
+    import upgrade_reconcile
+
+    upgrade_reconcile._append_migration_request(
+        Path(root), relpath.replace("/", "_").replace(".py", ""), relpath,
+        None, [_ReconcileViolation(k) for k in violation_kinds],
+        "v0.24.0", "v0.25.0")
+    entries = json.loads(
+        (Path(root) / QUEUE_REL).read_text(encoding="utf-8"))
+    return [e for e in entries if e.get("writer_relpath") == relpath][0]
+
+
+class TheSurfaceAgreesWithItselfOnARealUpgradeEntryTests(unittest.TestCase):
+    """The blocking writer was described to a real operator as fixable by the
+    rebuild flow, which the mechanism had already classified as unable to fix it.
+    The words came from the product, not from the assistant that relayed them."""
+
+    def setUp(self):
+        from external_write import capability_health as ch
+        self.ch = ch
+        self.p = _Project(self)
+
+    def test_the_recorder_stamps_a_kind_at_all(self):
+        """The premise of the two tests below, asserted rather than assumed: if
+        the upgrade stopped stamping a `kind`, they would still pass and would no
+        longer be about anything."""
+        self.p.write(WRITER, _UNREPAIRABLE_SRC)
+        entry = _queue_written_by_the_real_upgrade(
+            self.p.root, WRITER, ["forbidden_import"])
+        self.assertIsNotNone(
+            entry.get("kind"),
+            "these tests exist because the real entry carries a kind the "
+            "hand-built fixtures never had")
+
+    def test_the_health_object_gives_ONE_answer_per_writer(self):
+        for src, kinds, state in (
+                (_UNREPAIRABLE_SRC, ["forbidden_import"],
+                 core.WriterState.NEEDS_PERSON),
+                (_REBUILDABLE_SRC, ["adapter_module_import"],
+                 core.WriterState.BLOCKING_LIVE_ENABLE)):
+            with self.subTest(kinds=kinds):
+                p = _Project(self)
+                p.write(WRITER, src)
+                entry = _queue_written_by_the_real_upgrade(p.root, WRITER, kinds)
+                block = self.ch.overall_status(
+                    str(p.root))["open_external_write_bypass"]
+                self.assertEqual(block["writer_states"][WRITER], state)
+                self.assertEqual(
+                    block["descriptions"][WRITER], block["actions"][WRITER],
+                    "one object, two operator-facing fields, two different "
+                    "answers -- and nothing in the JSON says which is the "
+                    "authoritative one")
+                self.assertNotEqual(
+                    block["descriptions"][WRITER], entry["suggested_next_step"],
+                    "the surface is relaying the queue's own kind-blind "
+                    "sentence instead of the answer keyed on the state this "
+                    "writer is actually in")
+
+    def test_the_needs_person_writer_is_shown_its_own_exit(self):
+        """The half that makes the state leavable. `needs_person` has exactly one
+        sanctioned exit and it is a command; a description that omits it leaves
+        the operator holding a blocking condition and no way out of it."""
+        self.p.write(WRITER, _UNREPAIRABLE_SRC)
+        _queue_written_by_the_real_upgrade(
+            self.p.root, WRITER, ["forbidden_import"])
+        block = self.ch.overall_status(
+            str(self.p.root))["open_external_write_bypass"]
+        self.assertEqual(block["writer_states"][WRITER],
+                         core.WriterState.NEEDS_PERSON)
+        self.assertIn(ack.acknowledgement_command(WRITER),
+                      block["descriptions"][WRITER])
+
+
+class TheOperatorCommandPrintsOneAnswerTests(unittest.TestCase):
+    """The same assertion through the surface the operator's assistant actually
+    runs, because a claim about what reached a person has to be made about the
+    thing that reached them."""
+
+    def setUp(self):
+        import shutil
+        self.p = _Project(self)
+        lib = self.p.root / "agents" / "lib" / "external_write"
+        lib.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(_EXTERNAL_WRITE_DIR, lib,
+                        ignore=shutil.ignore_patterns("test_*.py",
+                                                      "__pycache__"))
+        (lib / "__init__.py").touch(exist_ok=True)
+        (self.p.root / "agents" / "lib" / "__init__.py").touch(exist_ok=True)
+
+    def test_the_printed_report_does_not_contradict_itself(self):
+        self.p.write(WRITER, _UNREPAIRABLE_SRC)
+        _queue_written_by_the_real_upgrade(
+            self.p.root, WRITER, ["forbidden_import"])
+        env = dict(os.environ)
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        result = subprocess.run(
+            [sys.executable, "agents/lib/external_write/capability_health.py",
+             ".", "--overall"], capture_output=True, text=True,
+            cwd=str(self.p.root), env=env, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        block = json.loads(result.stdout)["open_external_write_bypass"]
+        self.assertTrue(block["blocking"], "the fixture must actually block")
+        self.assertEqual(block["writer_states"][WRITER],
+                         core.WriterState.NEEDS_PERSON)
+        self.assertEqual(
+            block["descriptions"][WRITER], block["actions"][WRITER],
+            "the printed report tells the operator two different things about "
+            "the one entry that is holding their project back")
+
+
+# ===========================================================================
 # 14. THE HEALTH CLI PARSES DENY-BY-DEFAULT
 # ===========================================================================
 
