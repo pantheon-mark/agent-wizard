@@ -5796,17 +5796,22 @@ class KernelCallShapeNoticeHonestyTests(unittest.TestCase):
     """A file this pass just told the operator to change must not also be told
     it needs nothing. Both all-clear sentences the notice can reach are covered."""
 
-    def _test_file_mechanism(self):
+    def _test_file_mechanism(self, *, paused=False, entrypoint_relpath=None):
         return MechanismReport(
             mechanism_id="test_upkeep_probe",
             writer_relpath="agents/upkeep/test_upkeep_probe.py",
             violation_summaries=["sealed_kernel_import:3"],
-            entrypoint_relpath=None,
-            paused=False,
+            entrypoint_relpath=entrypoint_relpath,
+            paused=paused,
             pause_note="",
             state="broken_requires_migration",
             writer_state="non_live",
         )
+
+    def _paused_test_file_mechanism(self):
+        return self._test_file_mechanism(
+            paused=True,
+            entrypoint_relpath="agents/upkeep/run_test_upkeep_probe.sh")
 
     def _drift(self, relpath="agents/upkeep/test_upkeep_probe.py"):
         return upgrade_reconcile.KernelCallShapeDrift(
@@ -5845,6 +5850,51 @@ class KernelCallShapeNoticeHonestyTests(unittest.TestCase):
             [self._test_file_mechanism()], "v0.23.0", "v0.24.0",
             kernel_call_shape_drift=[self._drift("agents/inbox/other_probe.py")])
         self.assertIn("No action is needed for this one", text)
+
+    # -- the drift x paused COMPOSITION. Two independent facts about one file, and
+    # this module's own comments say a contradictory pair here is the defect being
+    # avoided -- so the pair has to be exercised, not just each half.
+
+    def test_a_paused_file_with_drift_keeps_BOTH_the_change_and_the_pause(self):
+        """Whether a file needs a change and whether the script that runs it was
+        gated are independent. The notice must carry both, or the operator is
+        asked to touch a file without being told its runner is off."""
+        text = render_impact_notice(
+            [self._paused_test_file_mechanism()], "v0.23.0", "v0.24.0",
+            kernel_call_shape_drift=[self._drift()])
+        self.assertNotIn("No action is needed for this one", text)
+        self.assertIn("it does need one change", text)
+        self.assertIn("agents/upkeep/run_test_upkeep_probe.sh", text)
+        self.assertIn("was switched off as a precaution", text)
+
+    def test_a_paused_file_without_drift_keeps_its_existing_paused_wording(self):
+        """Never weakened: the paused suffix rides the unchanged no-action
+        sentence exactly as it did before this check existed."""
+        text = render_impact_notice(
+            [self._paused_test_file_mechanism()], "v0.23.0", "v0.24.0")
+        self.assertIn("No action is needed for this one", text)
+        self.assertIn("was switched off as a precaution", text)
+
+    def _result(self, mechanisms, drifts):
+        return ReconcileResult(
+            operator_project_path="/tmp/proj", from_version="v0.23.0",
+            to_version="v0.24.0", mechanisms=mechanisms,
+            kernel_call_shape_drift=drifts)
+
+    def test_the_terminal_keeps_BOTH_facts_for_a_paused_file_with_drift(self):
+        """The nested branch on the surface read FIRST. Its own comment says the
+        pause signal must not be dropped for the file being asked about."""
+        summary = render_reconcile_result(
+            self._result([self._paused_test_file_mechanism()], [self._drift()]))
+        self.assertNotIn("no action needed", summary)
+        self.assertIn("it needs a change", summary)
+        self.assertIn("switched off as a precaution", summary)
+
+    def test_the_terminal_paused_all_clear_still_stands_without_drift(self):
+        summary = render_reconcile_result(
+            self._result([self._paused_test_file_mechanism()], []))
+        self.assertIn("no action needed", summary)
+        self.assertIn("switched off as a precaution", summary)
 
 
 

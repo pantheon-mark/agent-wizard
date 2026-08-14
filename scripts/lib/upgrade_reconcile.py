@@ -2596,13 +2596,69 @@ def record_undo_declaration_conformance(
 #     correct patch/teardown pair. Reporting those would fire on every project
 #     that patches correctly.
 #
-# NOT WRITTEN TO THE PENDING-WORK QUEUE, deliberately. An entry there is open,
-# blocking, and clears only when the file is repaired; the finding this closes was
-# scoped -- and verified -- as breaking nothing that runs. Escalating it into a
-# live-enable block would hold a whole project on a stale check file. It is
-# reported instead on the two surfaces an operator actually reads, and it is
-# re-derived from source on every pass, so repairing one file removes exactly that
-# file and leaves the rest named.
+# ★ WHERE IT SKIPS RATHER THAN DECIDES -- READ THIS BEFORE TREATING AN EMPTY
+# RESULT AS AN ALL-CLEAR, because turning "not determined" into "nothing needed"
+# is the exact defect this check exists to close, and a detector whose own
+# docstring does it is the worst place for it. An empty list means NO DRIFT WAS
+# DETECTED. It does not mean none exists. Eight paths return without deciding:
+#
+#   1. The kernel directory is absent -> nothing is declared, nothing is checked.
+#   2. A kernel module does not parse or cannot be read -> its symbols are absent
+#      from the declaration, so every stand-in for them goes unchecked. See
+#      `_kernel_declared_symbols` for what does and does not report that.
+#   3. An operator file does not parse or cannot be read -> not checked.
+#   4. The file names the kernel but binds no module handle in a form
+#      `_kernel_module_aliases` reads -- e.g. a handle obtained through
+#      `importlib.import_module(...)` or `sys.modules[...]` rather than an
+#      `import` statement.
+#   5. THE BINDING IS NOT A PLAIN ATTRIBUTE ASSIGNMENT. `setattr(mod, "sym", fn)`
+#      and `unittest.mock.patch.object(mod, "sym", fn)` are mainstream idioms for
+#      exactly this kind of scaffolding and NEITHER IS SEEN -- this pass reads an
+#      `ast.Assign` whose target is an `ast.Attribute`, and nothing else.
+#      Measured over the discovery population of the one real operator project
+#      available (9 files, live tree and the post-release snapshot both):
+#      `setattr` calls 0, mock-patch-shaped calls 0, attribute assignments 22/16
+#      -- so on that project the blind spot covers nothing. That is a measurement
+#      of ONE project, not a statement about projects in general.
+#   6. The right-hand side is not a callable defined in this file (bullet 2
+#      above) -> no shape to read.
+#   7. Two definitions in one file share a name and DISAGREE about their keyword
+#      surface -> which one the binding takes is undetermined, and guessing
+#      either way would answer a question this pass did not resolve.
+#   8. The file never reaches the population at all, because
+#      `discover_external_write_importers` looks for the literal token and a file
+#      that assembles it from pieces carries no literal. That residual is
+#      disclosed at that function; this check inherits it whole.
+#
+# Instrument for that list: reading the control flow of this section's two
+# functions, statement by statement. It is the population this section checked,
+# NOT a proof that there is no ninth.
+#
+# NOT WRITTEN TO THE PENDING-WORK QUEUE, deliberately -- and the reason is the
+# finding itself, not a load-bearing claim about blocking. An entry there is
+# CLASSIFIED, by `writer_state_core.structural_classification`, which never sees
+# this check's question. For a test module its verdict is `non_live`, whose
+# declared disposition sentence is "...it is not holding anything back and no
+# action is needed for it" -- so routing this finding through that channel would
+# render it, on the operator's own status surface, as needing nothing: a fresh
+# instance of the contradiction this task exists to close. And for a file that
+# verdict does NOT cover (an unreadable writer, a non-test one) the same entry
+# lands in `blocking_bespoke_writer_migrations`, which `operator_acceptance` and
+# `lifecycle_state` consume to hold live-enable -- so one kind would be inert on
+# one file and block a whole project on another, decided by a classifier that
+# was never asked about call shapes.
+#
+# It is reported instead on the two surfaces this pass writes -- the impact
+# notice and the terminal summary -- and RE-DERIVED FROM SOURCE on every pass.
+# What that re-derivation guarantees, at the width it holds: the returned result
+# and the terminal summary name exactly the files still drifted at the moment of
+# the run, so repairing one removes that one and leaves the rest named. It does
+# NOT extend to the notice ARTIFACT: on the standalone `reconcile` route the
+# notice is one fixed path, and when a run finds nothing at all the write guard
+# does not fire, so a notice written by an earlier run stays on disk still naming
+# files that have since been repaired. That is a property of the notice channel
+# rather than of this check -- it predates it and is not introduced here -- but
+# it is why the sentence above is scoped to two surfaces and not to three.
 #
 # DISCLOSED, so nobody reads more into this than it does: the per-file status
 # the emitted health surface renders for such a file is decided elsewhere, by the
@@ -2649,10 +2705,24 @@ def _kernel_declared_symbols(
     kernel -- the code their files will really be substituted into. Read with
     ``ast``; nothing is imported and nothing is executed.
 
-    A module that cannot be read or parsed contributes nothing. That is a skip,
-    not a pass: a symbol whose declaration could not be read is one this check
-    then has no opinion about, and the kernel being unreadable is a condition
-    other passes report.
+    A module that cannot be read or parsed contributes nothing, and this is a
+    SILENT skip -- every symbol it declares then goes unchecked in every operator
+    file, with nothing said about it here.
+
+    WHAT ACTUALLY REPORTS AN UNPARSEABLE KERNEL MODULE, named rather than implied,
+    and at the width it really holds: exactly ONE module,
+    ``capability_structural_compatibility.KERNEL_RUNNER_BASENAME`` (the file that
+    runs capabilities), whose unparseability raises ``CapabilityCompatibilityError``
+    and surfaces through ``record_capability_compatibility`` as this pass's
+    ``capability_compatibility_not_recorded``. **NOTHING reports it for any other
+    kernel module** -- measured over this module's own handlers and the emitted
+    package's: the two nearest analogues (``_adapter_registration_candidates`` and
+    ``reconcile_adapter_migrations``, the latter commented "never guess at an
+    unparseable adapter module") both ``continue`` in silence, and
+    ``scan_operator_mechanisms`` deliberately never scans the kernel directory at
+    all. An earlier version of this docstring said the condition was one "other
+    passes report", which was true only of that single module and false of the
+    one this check actually reads.
 
     THE STEM HERE IS NOT AN INFERRED IDENTITY, which is worth saying because
     inferring one from a filename is a defect this tree has shipped repeatedly.
@@ -2696,13 +2766,24 @@ def _kernel_module_aliases(tree: ast.Module,
     """``local name -> kernel module stem``, from THIS file's own import
     statements.
 
-    Every form an operator project has to use to get a handle on a kernel module:
-    ``import <pkg>.<mod> as X`` / ``import <pkg>.<mod>`` (bound as the package,
-    reached as a dotted attribute) / ``from <pkg> import <mod> [as X]``, plus the
-    bare ``import <mod>`` a file that puts the kernel directory on ``sys.path``
-    ends up using. The bare form is admitted only when the name matches a module
-    the delivered kernel really declares, so a project's own unrelated module of
-    the same name cannot be mistaken for one."""
+    Four ``import``-statement forms are read: ``import <pkg>.<mod> as X`` /
+    ``import <pkg>.<mod>`` (bound as the package, reached as a dotted attribute) /
+    ``from <pkg> import <mod> [as X]``, plus the bare ``import <mod>`` a file that
+    puts the kernel directory on ``sys.path`` ends up using. A handle obtained any
+    other way -- ``importlib.import_module``, ``sys.modules[...]`` -- yields no
+    alias and the file is skipped (skip 4 in this section's header).
+
+    THE BARE FORM IS A DISCLOSED COLLISION, not a defended one. Admitting it when
+    the name matches a kernel module is the collision CONDITION, not a guard
+    against it: a project with its own ``adapters.py`` reached as ``import
+    adapters``, in a file that also mentions the kernel package anywhere (which is
+    what the token-anywhere discovery selects on), resolves here to the KERNEL's
+    ``adapters``. The conjunction needed for a false report is narrow -- that file
+    must also rebind a name the kernel declares WITH keyword-only parameters, to a
+    locally-defined callable missing one -- and the alternative was considered and
+    declined: gating the bare form on a recognised ``sys.path`` mutation would
+    narrow DETECTION, and under-inclusion is the direction that loses a real
+    instance, which is the failure this whole section exists to close."""
     aliases: Dict[str, str] = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -2739,7 +2820,9 @@ def _keyword_surface(node: ast.AST) -> Optional[Tuple["frozenset[str]", bool]]:
 
 def _local_callable_surfaces(tree: ast.Module) -> Dict[str, Optional[Tuple["frozenset[str]", bool]]]:
     """``name -> keyword surface`` for every function DEFINED in this file, at any
-    nesting depth (a stand-in is nearly always defined inside a setup method).
+    nesting depth -- on the real project both stand-ins were defined inside a
+    ``setUp`` method, which is why this walks the whole tree rather than
+    ``tree.body``.
 
     A name defined more than once maps to ``None`` unless every definition of it
     has the identical keyword surface. Two candidates that disagree mean this pass
@@ -2769,8 +2852,11 @@ def check_kernel_call_shape_conformance(
     the right one on its own merits: substituting a kernel symbol requires naming
     the kernel, and naming the kernel is what puts a file in that set.
 
-    Returns one entry per binding, sorted by file then line. An empty list means
-    no stand-in in this project is missing anything the kernel declares."""
+    Returns one entry per binding, sorted by file then line. **AN EMPTY LIST MEANS
+    NO DRIFT WAS DETECTED -- never that none exists.** Eight paths in this section
+    return without deciding, and they are enumerated in the section header above
+    under "WHERE IT SKIPS RATHER THAN DECIDES". Read that list before letting any
+    surface turn this result into an all-clear."""
     root = Path(operator_project_dir).resolve()
     declared = _kernel_declared_symbols(root)
     if not declared:
@@ -2795,13 +2881,19 @@ def check_kernel_call_shape_conformance(
         for node in ast.walk(tree):
             if not isinstance(node, ast.Assign):
                 continue
-            for target in node.targets:
-                if not isinstance(target, ast.Attribute):
+            # Named `assign_target`, not `target`: the kernel function this check
+            # was built for happens to declare a keyword-only parameter called
+            # `target`, and the claim above -- that no kernel parameter name is
+            # spelled anywhere in this code -- should be checkable with a plain
+            # text search and not only with an AST walk that can tell a loop
+            # variable from a literal.
+            for assign_target in node.targets:
+                if not isinstance(assign_target, ast.Attribute):
                     continue
-                module = aliases.get(_dotted_name(target.value))
+                module = aliases.get(_dotted_name(assign_target.value))
                 if module is None:
                     continue
-                required = declared[module].get(target.attr)
+                required = declared[module].get(assign_target.attr)
                 if not required:
                     # Either not a symbol the kernel declares, or one whose
                     # declaration has no keyword-only parameters to be missing.
@@ -2827,7 +2919,7 @@ def check_kernel_call_shape_conformance(
                     continue
                 drifts.append(KernelCallShapeDrift(
                     relpath=relpath, lineno=node.lineno, kernel_module=module,
-                    symbol=target.attr, stand_in_name=stand_in_name,
+                    symbol=assign_target.attr, stand_in_name=stand_in_name,
                     missing_keyword_parameters=missing))
     drifts.sort(key=lambda d: (d.relpath, d.lineno))
     return drifts
@@ -5350,11 +5442,15 @@ def _test_file_notice_lines(
     ``call_shape_drift_relpaths`` WITHHOLDS the no-action sentence, and only for a
     file that is really in that set. The classification answers "is this holding
     anything back"; the sentence it produced asserted the general "no action is
-    needed for it" -- and it said that about a file the same release had just
-    broken, in the same notice, which is how a real project got one of two such
-    files repaired. Two questions, one sentence. Keyed on the FILE rather than on
-    there being any finding anywhere, or one file's problem would mute a true
-    sentence about every other."""
+    needed for it" -- and on a real project it said that, in the same notice, about
+    a file that did need a change. Two questions, one sentence. Keyed on the FILE
+    rather than on there being any finding anywhere, or one file's problem would
+    mute a true sentence about every other.
+
+    The paused suffix is appended in BOTH branches, deliberately: whether a file
+    needs a change and whether the script that runs it was gated are independent
+    facts, and dropping the second under the first would lose the pause signal on
+    exactly the file the operator is being asked to touch."""
     lines = [
         f"- **{m.writer_relpath}**: this is a test file. Nothing in your running "
         "system uses it, so nothing it does reaches anything outside this project. "
@@ -5363,9 +5459,9 @@ def _test_file_notice_lines(
     if m.writer_relpath in call_shape_drift_relpaths:
         action = (
             "  - It is not holding anything back, but it does need one change: it "
-            "carries its own copy of how a part of the safety system is called, and "
-            "this update changed that. It is listed again further down, with what to "
-            "do about it."
+            "keeps its own stand-in copy of a step in the safety system, and that "
+            "copy no longer matches the real one. It is listed again further down, "
+            "with what to do about it."
         )
     else:
         action = "  - No action is needed for this one, and it does not need to be rebuilt."
@@ -5390,8 +5486,17 @@ def _call_shape_drift_lines(
     repaired it correctly, and left an identical second one untouched -- not its
     failure, because nothing told it there were two. A list is what tells it.
 
-    Empty for the overwhelmingly common case, so this adds no section to an
-    ordinary upgrade's notice."""
+    ★ WHAT THIS TEXT MAY NOT SAY, and two earlier drafts of it did. It may not say
+    an UPDATE caused this: nothing this check reads establishes that. The same
+    verdict is produced by the standalone re-check, where no version changed at
+    all, and a stand-in can have been wrong since the day it was written. And it
+    may not say the listed files are only tests, or that nothing runs them: the
+    population is every file naming the kernel, which can include one that runs.
+    What is established is what the text now states -- the copy does not match,
+    and a call that uses what the real one now takes will stop at the copy.
+
+    Empty when nothing was detected, so it adds no section to a notice that has
+    nothing of this kind to report."""
     if not drifts:
         return []
     out = [
@@ -5399,12 +5504,12 @@ def _call_shape_drift_lines(
         # heading must terminate whatever list precedes it rather than rendering
         # inside its last bullet.
         "",
-        "**One more thing, about the checks that prove your system works.**",
+        "**One more thing, about files that keep their own copy of a safety step.**",
         "",
-        "This update changed how one part of the safety system is called. The "
-        "file(s) below keep their own copy of the old way of calling it, so they "
-        "will fail until that copy is brought up to date -- and a check that fails "
-        "cannot tell you anything about whether your system is safe:",
+        "Part of the safety system is called in a particular way, and the file(s) "
+        "below keep their own stand-in copy of that step. Those copies no longer "
+        "match the real one, so anything that calls a copy the way the real one is "
+        "now called will stop with an error at that point:",
         "",
     ]
     for drift in drifts:
@@ -6525,12 +6630,13 @@ def reconcile_upgrade(
         from_version=from_version, to_version=to_version,
     )
     # THE CONTRACT POST-CONDITION, and it is UNCONDITIONAL and outside every loop
-    # in this function ON PURPOSE. The nearest pass with a population of its own
-    # returns before its per-adapter iteration on several ordinary project shapes,
-    # and a project that takes one of those early returns still has files carrying
-    # a stand-in for a kernel function this release just widened. A detection hung
-    # off an iteration a project can skip is a detection that silently does not
-    # run.
+    # in this function ON PURPOSE. The nearest pass with a population of its own,
+    # `reconcile_adapter_migrations`, carries THREE `return`s before its first loop
+    # (measured with `ast`: three Return nodes precede the first For), so a project
+    # taking any of them never reaches per-adapter iteration -- while still holding
+    # files that carry a stand-in for a kernel function a release just widened. A
+    # detection hung off an iteration a project can skip is a detection that
+    # silently does not run.
     #
     # AFTER the migration pass, like the two post-conditions above it, so it reads
     # the END STATE: the kernel modules it derives the contract from are the ones
@@ -6953,10 +7059,10 @@ def render_reconcile_result(result: ReconcileResult) -> str:
         # "some files" repairs the one they can see; this surface is read first
         # and has to carry the population, not a summary of it.
         lines.append(
-            f"  - {_drift.relpath}: this check file keeps its own copy of how a "
-            "part of the safety system is called, and this update changed that. "
-            "It needs bringing into line, and fixing one file like this does not "
-            "fix the others")
+            f"  - {_drift.relpath}: this file keeps its own stand-in copy of a "
+            "step in the safety system, and that copy no longer matches the real "
+            "one. It needs bringing into line, and fixing one file like this does "
+            "not fix the others")
     if result.withdrawn_continuity_claims_newly_named:
         # ONE line, not one per file: the notice lists the files. It says what was
         # established -- the sentence is in their files and nothing had checked it --
