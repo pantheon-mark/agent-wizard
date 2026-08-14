@@ -2737,8 +2737,11 @@ def record_capability_compatibility_state(
             # to do about that one -- and only then the re-run. Re-running clears
             # none of the three by itself; naming it alone would be an
             # instruction that, performed exactly as written, leaves the operator
-            # exactly where they were. Both sibling recorders on this queue are
-            # self-contained for the same reason.
+            # exactly where they were. EIGHT other writers in this module put a
+            # next step on this same queue; the two read alongside this one --
+            # the adapter-enrolment entry and the did-not-finish entry -- are
+            # self-contained for this reason. That is the population checked, not
+            # a claim about all eight.
             "suggested_next_step": (
                 f"{not_recorded_message} The way to run this check again is to "
                 "ask your assistant to run `wizard reconcile`, which runs it "

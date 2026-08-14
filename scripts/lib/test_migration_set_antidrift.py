@@ -516,6 +516,15 @@ class StructuralCompatibilityIsRecordedByTheRealEntryPoint(unittest.TestCase):
         self.assertNotIn(
             "note above", rendered,
             "the durable surface points at a note that is not on it")
+        # THE OTHER HALF. The assertion above is satisfied by the reason ALONE,
+        # so on its own it would still pass for a composition that dropped the
+        # re-run clause -- or if the renderer fell back to the reason. Both
+        # halves have to arrive: the fix for the cause, and the command that runs
+        # the check again once the fix is done.
+        self.assertIn(
+            "wizard reconcile", rendered,
+            "the durable surface names what went wrong but not how to have the "
+            "check run again once it is fixed")
 
     def test_the_not_recorded_entry_clears_once_the_list_is_repaired(self):
         """Set-reconciled, never append-only. An entry that outlives its cause is
