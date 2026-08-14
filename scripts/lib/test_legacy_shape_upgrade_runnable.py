@@ -3,16 +3,23 @@ runnable AFTER a real upgrade.
 
 Why this exists, and why it is not the fresh-emit gate
 -----------------------------------------------------
-The fresh-emit gate asserts a newly scaffolded read-dependent capability is
-scan-clean AND runnable. Fresh emit is correct, so that gate is green -- and
-blind. Nothing asserted that a project carrying the OLDER adapter shape is
-runnable after an upgrade, which is the one surface every already-built system
-lives on. A migration was written for exactly that shape, was correct, was tested
-against copies of real operator adapters, and nothing in any real flow called it:
-every existing install stayed broken while every gate stayed green.
+The fresh-emit gate's DOCSTRING claims a newly scaffolded read-dependent
+capability is scan-clean AND runnable. Measured, its oracle builds a read facade
+and stops there, so `runnable` is claimed wider there than it is checked. That is
+recorded, not fixed here -- its scaffolded step raises NotImplementedError by
+design, so what to do about it is a design call rather than a repair -- and it is
+recorded so a reader does not take the sentence above as a description of what
+that gate enforces. Either way it is blind to THIS surface, because it emits
+fresh and so never sees a project that already exists.
+
+Nothing asserted that a project carrying the OLDER adapter shape is runnable
+after an upgrade, which is the one surface every already-built system lives on.
+A migration was written for exactly that shape, was correct, was tested against
+copies of real operator adapters, and nothing in any real flow called it: every
+existing install stayed broken while every gate stayed green.
 
 Do not split this into separate scan and run tests, and do not simplify the
-fixture. Each of the divergences below independently hid the defect:
+fixture. Each of these FOUR divergences independently hid the defect above:
 
   * the read-client builder at MODULE level, not on the registered class;
   * an adapter filename that does NOT match adapters_<capability_id>.py, so
@@ -20,44 +27,63 @@ fixture. Each of the divergences below independently hid the defect:
   * that adapter enrolled in the explicit adapter list, so manifest resolution
     is the only thing that can;
   * one module needing BOTH migrations, so a composition that clobbers one of
-    them fails here rather than in production;
-  * a proposal step that takes a parameter the kernel no longer passes, which
-    is what a project built against an older kernel carries.
+    them fails here rather than in production.
 
-What RUNNABLE means here, and why it is the whole path
-------------------------------------------------------
+A FIFTH fixture property is listed APART from those, because it carries none of
+that history: the capability's proposal step takes a parameter the kernel no
+longer passes. It hid nothing and cost nothing to learn. It sat inert here until
+the runnable test below began CALLING that step, and it is written down
+separately because a maintainer reading the four above would otherwise
+reasonably conclude that every property of this fixture was bought with a
+production failure. This one was not.
+
+What RUNNABLE means here, and where the width stops
+---------------------------------------------------
 The capability is RUN, through the kernel entrypoint an operator project
-actually invokes: the read facade is built, the proposal step is resolved,
-that step is checked against the call the kernel makes, it is called, and the
-proposal comes back. This module claimed `runnable` for a while and checked
-only the first of those -- which is a proper subset, and a gate that is green
+actually invokes. Four steps, and this gate reaches all four: the read facade is
+built, the proposal step is resolved through the kernel's declaration, that step
+is called, and the proposal comes back. This module claimed `runnable` for a
+while and checked only the FIRST -- a proper subset, and a gate that is green
 about a project that cannot run is the exact shape this module exists to
 prevent, one layer further in.
+
+Where the width stops, said plainly so nobody reads more into a green than is
+there. The kernel also CHECKS that the resolved step can accept the call before
+making it, and THIS GATE DOES NOT FALSIFY THAT CHECK: deleting the whole
+bind-and-name-join block leaves every test in this file green, because the
+fixture's step binds anyway and the control below is already refused one step
+earlier. What this gate does catch is that check CONFIGURED WRONG -- changing
+the declared symbol, changing the declared parameter order, or narrowing the
+accept-test to an exact parameter list each turn it red. An ABSENT check is the
+unit suite's to catch, not this one's.
 
 THIS FIXTURE IS THE SECONDARY CONTROL -- do not read its divergence list as the
 defence
 -----------------------------------------------------------------------------
-Every entry in that list was added after something had already got through. The
-list is hand-written from the last finding, so it is always one finding behind,
-and adding a sixth entry after the next one buys exactly one more finding of
-protection. That is the move that produced the green-and-blind gates this module
-was written to replace, so a later reader tempted to close a class by appending
-to it should read this paragraph as saying: that does not close it.
+The four divergences were each added after something had already got through.
+That list is hand-written from the last finding, so it is always one finding
+behind, and appending another entry after the next one buys exactly one more
+finding of protection. That is the move that produced the green-and-blind gates
+this module was written to replace, so a later reader tempted to close a class by
+appending to it should read this paragraph as saying: that does not close it.
 
 The load-bearing defence is structural, and it is in the kernel, not here. The
 kernel declares in ONE place, as a plain literal, the name and the call shape of
 the step it runs, and binds through that declaration instead of spelling the
 name again where it uses it. Because the declaration is a literal, a check can
-read it straight out of the source without importing operator code, and a second
-undeclared lookup written anywhere else is findable whether or not any fixture
-happens to exercise it.
+read it straight out of the source without importing operator code -- and one
+does, over every non-test module of the kernel package, so a second undeclared
+lookup added anywhere in THAT PACKAGE is found whether or not a fixture
+exercises it. That is the bound, and it is worth knowing rather than assuming:
+the kernel package, not the whole tree.
 
 Neither half replaces the other, and that is the point of keeping both. A
 declaration, the code that binds through it, and a check that reads it can all
 agree with each other and all be wrong about the same thing, because agreement
 among three readings of one statement is not evidence that the statement is
-correct. What this module contributes is the only thing none of them can: it
-runs a real project against the declared contract and finds out.
+correct. Only running it can tell. Other tests do run the kernel entrypoint,
+against capability fixtures they write directly; what is here and not there is a
+LEGACY-shape project taken through a real upgrade and only then run.
 
 Run:  python3 -m unittest discover -s wizard/scripts/lib \\
           -p test_legacy_shape_upgrade_runnable.py
@@ -138,8 +164,11 @@ class LegacyVendorAdapter:
 register_adapter(OP_KIND, LegacyVendorAdapter())
 '''
 
-#: Divergence 5, on the CALL SHAPE -- the axis the kernel's own declaration
-#: names, rather than another name that happens to be derived from an id.
+#: THE FIFTH PROPERTY -- on the CALL SHAPE, which is the axis the kernel's own
+#: declaration names, rather than another name that happens to be derived from
+#: an id. It is NOT one of the four divergences in the module docstring: it hid
+#: nothing and was not bought with a production failure. See that docstring for
+#: why the two are listed apart.
 #:
 #: This capability takes a THIRD parameter the kernel does not pass. That is not
 #: an invented awkward case: it is what a project built against an older kernel
@@ -148,11 +177,20 @@ register_adapter(OP_KIND, LegacyVendorAdapter())
 #: was written. The parameter was retired from the kernel's call; the capability
 #: on disk still has it, and still has to run.
 #:
-#: It is load-bearing only because the runnable test below now CALLS this step.
-#: While that test stopped at building a read facade, this shape sat in the
-#: fixture proving nothing -- the facade builder never looks at the proposal
-#: step at all. A gate that reads the declared call shape as an exact parameter
-#: list would refuse this project; the one below proves it runs.
+#: It became load-bearing only when the runnable test below started CALLING this
+#: step. While that test stopped at building a read facade, this shape sat here
+#: proving nothing -- the facade builder never looks at the proposal step at
+#: all. A gate that read the declared call shape as an exact parameter list
+#: would refuse this project; the one below proves it runs.
+#:
+#: A BOUND, disclosed here rather than left for someone to discover: this module
+#: declares no SURFACE, and the kernel's declaration names one. Nothing on the
+#: proposal path reads it -- so this fixture is runnable in the proposal sense
+#: and this gate is honest about what it proves. Elsewhere the absence is not
+#: free: where a run envelope resolves a capability's surface, a missing one is
+#: carried forward as a stated reason and refuses at the one gate that consults
+#: it. That is a different path, with its own coverage, and this fixture says
+#: NOTHING about it either way.
 _CAPABILITY = '''\
 """A read-dependent capability, run by the kernel."""
 
@@ -163,21 +201,31 @@ def propose_operations(facade, batch_id, context=None):
     return list(facade.list_records())
 '''
 
-#: THE NEGATIVE CONTROL for the runnable test -- not a divergence, and not part
-#: of the set above. Its job is to make the runnable assertion falsifiable by
-#: something permanent, instead of by a probe someone has to remember to run.
+#: THE NEGATIVE CONTROL for the runnable test -- neither one of the four
+#: divergences nor the fifth property above. Its job is to make the runnable
+#: assertion falsifiable by something permanent, instead of by a probe someone
+#: has to remember to run.
 #:
 #: It declares the SAME op_kind as the capability above, so the same adapter and
 #: the same read-only facade resolve for it and the facade still builds. It
-#: differs in exactly one thing: no proposal step. So a refusal can only be
-#: about that.
+#: differs in exactly one thing: no proposal step.
+#:
+#: THAT ATTRIBUTION IS PINNED BY AN ASSERTION, not by this comment. The kernel
+#: raises the declaration error for more than one missing declaration -- a
+#: capability with no OP_KIND gets the same class, from a site the runner
+#: reaches EARLIER than the proposal step. So the control's test asserts that
+#: this module's facade builds first, which is only possible once that earlier
+#: declaration has been read successfully. Without that assertion an edit to
+#: this fixture could make the control pass for the wrong reason, which is the
+#: exact failure its own docstring says it was built to exclude.
 #:
 #: Deliberately ONE difference and not a faithful copy of a real unmigrated
 #: module. Real ones also build their own facade at module level -- the shape
 #: that predates the kernel injecting one -- and putting that here too would
 #: make this differ in two ways at once, leaving the refusal no longer
-#: attributable to either. That other shape has its own coverage; this is a
-#: control, and a control varies one thing.
+#: attributable to either. That shape is what the structural-compatibility
+#: classifier is about and is covered there; this is a control, and a control
+#: varies one thing.
 _CAPABILITY_NO_PROPOSAL_STEP = '''\
 """A capability an older build left without the kernel's proposal step."""
 
@@ -239,11 +287,11 @@ class LegacyShapeUpgradeGate(unittest.TestCase):
         (caps / f"{_CAPABILITY_ID}_capability.py").write_text(
             _CAPABILITY, encoding="utf-8")
         # The negative control for the runnable test -- see its own comment for
-        # why it is not a fifth divergence.
+        # why it is not one of the divergences.
         (caps / f"{_NO_PROPOSAL_STEP_ID}_capability.py").write_text(
             _CAPABILITY_NO_PROPOSAL_STEP, encoding="utf-8")
         # The sibling read-facade module -- see _LEGACY_READ_FACADE's own
-        # comment for why this is baseline scaffolding, not a fifth divergence.
+        # comment for why this is baseline scaffolding, not one of them either.
         (lib / f"read_facades_{_CAPABILITY_ID}.py").write_text(
             _LEGACY_READ_FACADE, encoding="utf-8")
 
@@ -337,16 +385,22 @@ class LegacyShapeUpgradeGate(unittest.TestCase):
         This test previously called only the read-facade builder and was named
         for reading. That established that a facade CAN BE BUILT -- a necessary
         step, and a proper subset of running. Everything after it was unproven:
-        resolving the capability's proposal step, checking that step can accept
-        what the kernel hands it, calling it, and getting the proposal back. The
-        defect class this gate exists for is a gate that stays green while every
-        existing install is broken, so a gate for RUNNABLE that stops at the
-        first of four steps is that same class, one layer in.
+        resolving the capability's proposal step, calling it, and getting the
+        proposal back. The defect class this gate exists for is a gate that
+        stays green while every existing install is broken, so a gate for
+        RUNNABLE that stopped at the first of four steps was that same class,
+        one layer in.
 
-        It is deliberately the whole path and not four assertions: the kernel
-        entrypoint is what an operator project actually invokes, and a step
-        proven in isolation is how a migration got written, tested, and called
-        by nothing.
+        What it does NOT establish, because the module docstring's width note
+        applies here specifically: the kernel's check that the resolved step can
+        ACCEPT the call is not falsified by this test. The fixture's step binds
+        whether or not that check runs. This test does catch that check
+        configured wrongly; it does not catch it missing.
+
+        It is deliberately the whole path and not one assertion per step: the
+        kernel entrypoint is what an operator project actually invokes, and a
+        step proven in isolation is how a migration got written, tested, and
+        called by nothing.
 
         `r1` still has to appear, so the read is still proven -- but now proven
         by the value arriving THROUGH the capability, which is strictly more
@@ -371,22 +425,34 @@ class LegacyShapeUpgradeGate(unittest.TestCase):
         entrypoint, in the SAME upgraded project, against a capability that
         differs from the working one in exactly one thing: it has no proposal
         step. Same op_kind, so the same adapter and the same read-only facade
-        resolve for it -- the facade still builds. The only thing that can
-        account for the refusal is the missing step.
+        resolve for it.
 
         Asserted on the exception CLASS, not on its wording. The distinction is
         a product contract, not a string: the kernel raises the DECLARATION
-        error only when the capability module was found and loaded and is silent
-        about what is being asked of it, and a plainer error when there is no
+        error when the capability module was found and loaded and is silent
+        about something being asked of it, and a plainer error when there is no
         such capability at all. Keying on the class is what separates `the input
-        is present and does not conform` from `the input never arrived` -- which
-        is the exact way this control could otherwise pass for the wrong reason.
+        is present and does not conform` from `the input never arrived`.
+
+        THE CLASS ALONE DOES NOT SAY *WHICH* DECLARATION IS MISSING, which is
+        why the facade is built here first and that is asserted. The same class
+        is raised for a capability that declares no op_kind, from a site the
+        runner reaches BEFORE the proposal step -- so on the class alone, a
+        later edit to the control fixture could satisfy this test for a reason
+        that has nothing to do with a missing proposal step. Building the facade
+        requires that earlier declaration to have been read successfully, so the
+        facade assertion is what makes the refusal attributable. Without it the
+        one-variable design would live only in a comment, and a comment is not
+        a control.
 
         And the refusal must be the kernel's, in plain language, caught as a
         typed exception -- not a traceback out of Python's own argument
         handling, which is what a non-technical operator would otherwise be
         looking at."""
         result = self._run_in_upgraded_tree(
+            f"facade = CR.build_capability_read_facade('.', "
+            f"{_NO_PROPOSAL_STEP_ID!r})\n"
+            "print('CONTROL_FACADE_OK', list(facade.list_records()))\n"
             "try:\n"
             f"    CR.run_capability_proposal('.', {_NO_PROPOSAL_STEP_ID!r}, "
             "batch_id='gate-batch')\n"
@@ -398,6 +464,11 @@ class LegacyShapeUpgradeGate(unittest.TestCase):
                          "the refusal must be a typed, catchable kernel refusal, "
                          "not a crash:\n"
                          f"{result.stdout}{result.stderr}")
+        self.assertIn("CONTROL_FACADE_OK", result.stdout,
+                      "the control must get all the way through the facade "
+                      "build, so that the refusal below cannot be about any "
+                      "declaration the kernel reads before the proposal step:\n"
+                      f"{result.stdout}{result.stderr}")
         self.assertNotIn("RAN", result.stdout,
                          "a capability with no proposal step must not run:\n"
                          f"{result.stdout}{result.stderr}")
