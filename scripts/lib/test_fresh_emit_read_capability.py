@@ -25,6 +25,7 @@ Run:  python3 -m unittest discover -s wizard/scripts/lib \\
 """
 
 import ast
+import shlex
 import shutil
 import subprocess
 import sys
@@ -88,6 +89,136 @@ class FreshEmitReadCapabilityGate(unittest.TestCase):
             cwd=self.root, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0,
                          f"fresh emit must be scan-clean:\n{result.stdout}{result.stderr}")
+
+    # ------------------------------------------- property 3: THE COMMAND RUNS
+    #
+    # Property 2 below proves the emitted WIRING can produce a working facade.
+    # It proves it through a harness this file wrote, and that harness imports
+    # the adapter module by hand ("# registers") before it asks the kernel for
+    # anything. A real operator never types that line. The thing an operator is
+    # actually told to type is the command the emitted capability module's own
+    # docstring names -- and until this test existed, NOTHING ran it.
+    #
+    # A capability that was correctly built, and whose structural battery
+    # passed, answered that command with a refusal saying it "is not wired up to
+    # anything that can talk to the outside system yet -- it needs to be
+    # rebuilt". Rebuilding produced the identical sentence, because the fault
+    # was never in the capability: the command's own process had loaded no
+    # connector, so the kernel's lookup found nothing and reported that absence
+    # as a fact about the capability.
+    #
+    # The command string is not re-typed here. It is READ OUT OF the emitted
+    # docstring and executed verbatim, so this test cannot pass against a
+    # command the operator is not given, and cannot drift from the one they are.
+
+    def _fill_in_the_vendor_auth_todo(self):
+        """Fill ONLY the single documented TODO the scaffold emits for
+        vendor-specific auth -- the one thing the emitter genuinely cannot
+        write. If a fresh capability needs MORE than that to read, the scaffold
+        is incomplete, which is exactly the condition this gate exists for.
+
+        (The provisioner cannot be monkey-patched after import: the registry
+        CAPTURES the class-bound method at register_adapter time precisely so
+        instance/class patching is inert. So the TODO is filled in the source,
+        before import, which is also what a real operator build does.)"""
+        adapter_path = (self.root / "agents" / "lib" / "external_write"
+                        / "adapters_vendor_cleanup.py")
+        src = adapter_path.read_text(encoding="utf-8")
+        todo_start = src.index("    def build_read_only_client(self, op: Any) -> Any:")
+        todo_end = src.index("\n\n", src.index("here and return it.", todo_start))
+        adapter_path.write_text(
+            src[:todo_start]
+            + "    def build_read_only_client(self, op: Any) -> Any:\n"
+              "        class _C:\n"
+              "            def list_records(self):\n"
+              "                return ['r1', 'r2']\n"
+              "        return _C()"
+            + src[todo_end:], encoding="utf-8")
+
+    def _finish_the_proposal_step(self):
+        """Stand in for the operator having actually BUILT the capability.
+
+        The emitted `propose_operations` is a declared structural stub; running
+        it is a different refusal ("has not been finished yet"), which is honest
+        and is not what this test is about. This replaces the stub with the
+        smallest real body -- read through the injected facade, propose nothing
+        -- so what the command meets is a capability that genuinely works."""
+        path = (self.root / "agents" / "capabilities"
+                / "vendor_cleanup_capability.py")
+        src = path.read_text(encoding="utf-8")
+        start = src.index("def propose_operations(")
+        path.write_text(
+            src[:start]
+            + "def propose_operations(facade, batch_id):\n"
+              "    facade.list_records()\n"
+              "    return []\n", encoding="utf-8")
+
+    def _documented_run_command(self):
+        """The command the EMITTED module tells the operator to run, taken from
+        the emitted module's own docstring by parsing it -- never re-typed here.
+
+        `ast`, not a text scan: the string this returns has to be the one the
+        operator reads, and a docstring is the one place in that file where the
+        text is the artifact. Reading it structurally also means a second,
+        differently-worded mention elsewhere in the file cannot be picked up by
+        accident."""
+        src = self._capability_src()
+        doc = ast.get_docstring(ast.parse(src))
+        self.assertIsNotNone(doc, "the emitted capability module must have a docstring")
+        lines = [ln.strip() for ln in doc.splitlines()
+                 if ln.strip().startswith("python3 ")
+                 and "capability_runner.py" in ln]
+        self.assertEqual(
+            len(lines), 1,
+            "the emitted docstring must name the run command exactly once "
+            f"(found {len(lines)}): {lines}")
+        return shlex.split(lines[0])
+
+    def test_the_run_command_the_emitted_docstring_names_actually_runs(self):
+        """A FRESH PROCESS, the operator's own working directory, and the exact
+        command string the operator is handed. No PYTHONPATH, no pre-import, no
+        harness -- because none of those are things the operator does, and every
+        one of them is a way for this to pass while the real thing fails."""
+        self._fill_in_the_vendor_auth_todo()
+        self._finish_the_proposal_step()
+
+        command = self._documented_run_command()
+        self.assertIn("capability_runner.py", command[1])
+        result = subprocess.run([sys.executable] + command[1:],
+                                cwd=self.root, capture_output=True, text=True)
+        self.assertNotIn(
+            "Traceback", result.stderr,
+            "the documented command must never put a raw traceback in front of "
+            f"a non-technical operator:\n{result.stdout}{result.stderr}")
+        self.assertEqual(
+            result.returncode, 0,
+            "the command the emitted docstring names must WORK on a correctly "
+            "built capability, run exactly as an operator would run it:\n"
+            f"{result.stdout}{result.stderr}")
+
+    def test_a_capability_with_no_connector_refuses_with_a_different_sentence(self):
+        """The other half: a genuinely un-connected capability must still
+        refuse -- and must NOT be told the same thing as one whose only problem
+        was that nothing had loaded a connector yet. Same command, same fresh
+        process; the only difference is that this capability's adapter is not
+        enrolled."""
+        self._fill_in_the_vendor_auth_todo()
+        self._finish_the_proposal_step()
+        # Un-enroll the capability's own adapter: the on-disk state of a
+        # capability whose connector was never built or was lost.
+        manifest = (self.root / "agents" / "lib" / "external_write"
+                    / "operator_adapters.json")
+        manifest.write_text("[]\n", encoding="utf-8")
+
+        command = self._documented_run_command()
+        result = subprocess.run([sys.executable] + command[1:],
+                                cwd=self.root, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0,
+                            "an un-connected capability must still refuse")
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertIn("archive_vendor_record", result.stderr,
+                      "the refusal must name the kind of change nothing here "
+                      f"handles, not just the capability:\n{result.stderr}")
 
     # --------------------------------------------------- property 2: RUNNABLE
 

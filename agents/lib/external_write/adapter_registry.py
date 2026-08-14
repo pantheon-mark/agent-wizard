@@ -42,7 +42,10 @@ Stdlib only — no third-party dependencies.
 """
 
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Mapping, Optional, Protocol, runtime_checkable
+from typing import (
+    Any, Callable, Dict, List, Mapping, Optional, Protocol, Tuple,
+    runtime_checkable,
+)
 
 from external_write.operations import EffectUnit
 
@@ -601,6 +604,61 @@ def get_dispatch(op_kind: str) -> Optional[AdapterDispatch]:
     instance) cannot hijack execution. See AdapterDispatch's docstring for
     the full threat model."""
     return _DISPATCH_REGISTRY.get(op_kind)
+
+
+def registered_op_kinds() -> Tuple[str, ...]:
+    """Every op_kind that currently has a captured dispatch record, sorted.
+
+    Exists so a refusal can tell two facts apart that a bare ``get_dispatch(...)
+    is None`` cannot: *nothing at all is loaded here* and *this particular kind
+    of change has nothing behind it*. Those want different sentences and
+    different repairs, and a caller that could not distinguish them had to pick
+    one wording for both -- which is how an operator was told a correctly built
+    capability needed rebuilding, when what was actually empty was the registry.
+
+    A plain read. It registers nothing and loads nothing, so a caller that wants
+    the fully-loaded picture calls ``ensure_adapters_registered`` first, by its
+    own choice; this function never decides that for them."""
+    return tuple(sorted(_DISPATCH_REGISTRY))
+
+
+def ensure_adapters_registered() -> None:
+    """Make this process's adapter registry answer for every adapter this
+    project enrolls -- the ONE place in this package that turns "a process
+    started" into "the registry is loaded".
+
+    WHY THIS IS A FUNCTION AND NOT A LINE EACH CALLER WRITES. `register_adapter`
+    fires at IMPORT of an adapter module, so `get_dispatch` answers `None` in a
+    freshly-invoked process for an op_kind whose adapter is perfectly well
+    enrolled -- not because nothing handles it, but because nothing has loaded
+    yet. Every operator-invocable entrypoint in this package therefore has to
+    load them before it resolves anything, and each one that did so spelled the
+    import itself. A kernel path that forgot simply reported the absence as a
+    fact about the operator's capability, and the repair it named produced the
+    same answer every time.
+
+    So the loading now has a name, and the kernel calls it from the path every
+    capability run goes through rather than from a particular ``__main__``: a
+    new entrypoint that runs a capability inherits it instead of having to
+    remember it.
+
+    HOW FAR THAT GOES, and no further. It does not stop a future entrypoint
+    resolving an op_kind by some other route and getting `None` -- nothing at
+    this package's ceiling could. What it removes is the need for each
+    capability-running caller to know that loading is a thing that must happen.
+
+    Idempotent, and deliberately relying on Python's own import machinery for
+    that rather than a flag of this module's own: the second call re-enters an
+    already-imported module and registers nothing again, so a caller may call it
+    freely and one that calls it twice cannot get two different registries.
+    Isolation and reporting of a module that will not import belong to
+    ``registered_adapters`` itself, which names each one on stderr; this
+    function adds no second opinion about that."""
+    # Imported HERE, inside the function, not at this module's top: adapter
+    # modules import THIS module at their own module scope to call
+    # `register_adapter`, so a top-level import of the loader would be a cycle.
+    # By the time anything calls this, this module is fully initialised.
+    import external_write.registered_adapters  # noqa: F401
 
 
 def unregister_adapter(op_kind: str) -> None:

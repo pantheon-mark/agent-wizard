@@ -66,8 +66,28 @@ import sys
 from pathlib import Path
 from typing import Any, List, Optional
 
-from external_write.adapter_registry import get_dispatch
-from external_write.read_facade import build_read_facade
+# sys.path bootstrap: mirrors every sibling module's own convention (scan.py,
+# capability_health.py, capability_invariants.py, trial_executor.py, ...) so the
+# ``external_write.*`` imports below resolve when this file is RUN as a script.
+#
+# It is not optional here and it is not cosmetic. The command this module's own
+# CLI block documents -- and that the emitted capability scaffold prints into
+# every operator project -- is run from the project root, which puts only
+# ``agents/lib/external_write`` on the path, not ``agents/lib``. Without this
+# block the first import below raises ``ModuleNotFoundError`` and the operator
+# gets a raw traceback: the exact outcome every refusal in this module exists to
+# prevent, on the one route an operator is actually told to take. This module was
+# the only operator-invocable file in the package missing the block.
+if __package__ in (None, ""):  # pragma: no cover - only true when run as a script
+    import sys as _bootstrap_sys
+    _pkg_parent = str(Path(__file__).resolve().parent.parent)
+    if _pkg_parent not in _bootstrap_sys.path:
+        _bootstrap_sys.path.insert(0, _pkg_parent)
+
+from external_write.adapter_registry import (  # noqa: E402
+    ensure_adapters_registered, get_dispatch, registered_op_kinds,
+)
+from external_write.read_facade import build_read_facade  # noqa: E402
 
 CAPABILITIES_DIR_REL = "agents/capabilities"
 CAPABILITY_MODULE_SUFFIX = "_capability"
@@ -403,20 +423,57 @@ def build_capability_read_facade(project_root: Any, capability_id: str) -> Any:
     The capability never names, imports, holds, or constructs the raw client --
     it receives only the facade. ``op_kind`` is read from the capability
     module's own ``OP_KIND`` constant, never from a caller argument (see the
-    module docstring)."""
+    module docstring).
+
+    IT LOADS THE CONNECTORS BEFORE IT ASKS FOR ONE, and it does that HERE rather
+    than in any entrypoint's ``__main__``. An adapter registers at import of its
+    own module, so in a freshly-invoked process the registry answers ``None``
+    for an op_kind whose adapter is enrolled and perfectly good. This is the one
+    function every capability run passes through -- the CLI's, the trial's, and
+    any later one -- so loading here is inherited rather than remembered, and an
+    entrypoint added tomorrow cannot get it wrong by omission.
+
+    AND IT DOES NOT SAY "THIS CAPABILITY IS UNBUILT" WHEN WHAT IT MEANS IS
+    "NOTHING IS LOADED". Those are different facts with different repairs, and
+    they shared a sentence: an operator whose capability had just been built
+    correctly, and had just passed its structural checks, was told it needed
+    rebuilding -- and rebuilding produced the same sentence again, every time,
+    because nothing about the capability was wrong. A refusal that names a
+    repair which cannot clear it is a state the operator cannot leave."""
     root = Path(project_root)
     op_kind = declared_capability_op_kind(root, capability_id)
 
+    ensure_adapters_registered()
     try:
         dispatch = get_dispatch(op_kind)
     except Exception as exc:  # noqa: BLE001
         raise CapabilityRunnerError(
-            f"`{capability_id}` is not wired up to anything that can talk to the "
-            "outside system yet -- it needs to be rebuilt") from exc
+            f"`{capability_id}` cannot reach the outside system: looking up what "
+            f"handles `{op_kind}` failed ({exc.__class__.__name__}). Fix step: ask "
+            "for this project's outside-system connectors to be checked. Nothing "
+            "was changed and nothing was written.") from exc
     if dispatch is None:
+        # TWO FACTS, TWO SENTENCES. The registry is read for what it holds, not
+        # merely for whether it holds THIS -- because "nothing here at all" and
+        # "nothing here for this one" send the operator to different places, and
+        # only one of them is about their capability.
+        if not registered_op_kinds():
+            raise CapabilityRunnerError(
+                f"`{capability_id}` cannot reach the outside system, and right now "
+                "neither can anything else in this project: no connector is loaded "
+                "at all, not even the ones this project ships with. That is a "
+                f"problem with this project's own files, not with `{capability_id}`, "
+                f"so rebuilding `{capability_id}` will not change this answer. Fix "
+                "step: ask for `agents/lib/external_write/` to be repaired -- the "
+                "file that loads connectors (`registered_adapters.py`) is missing or "
+                "could not be loaded. Nothing was changed and nothing was written.")
         raise CapabilityRunnerError(
-            f"`{capability_id}` is not wired up to anything that can talk to the "
-            "outside system yet -- it needs to be rebuilt")
+            f"`{capability_id}` works on `{op_kind}`, and nothing in this project "
+            f"handles `{op_kind}`. Other connectors ARE loaded, so this is specific "
+            f"to `{capability_id}`: the piece that talks to the outside system for "
+            "it is either missing or is not switched on. Fix step: this capability "
+            "needs to be rebuilt -- that re-creates that piece and switches it on. "
+            "Nothing was changed and nothing was written.")
 
     provision = getattr(dispatch, "provision_read_only_client", None)
     if provision is None:

@@ -347,6 +347,98 @@ class CapabilityRunnerTests(unittest.TestCase):
             cr.build_capability_read_facade(self.root, "cap_unregistered")
         self.assertIn("rebuilt", str(ctx.exception))
 
+    def test_nothing_loaded_and_nothing_handles_this_are_different_sentences(self):
+        """The refusal an operator actually met, and why it was a trap.
+
+        A capability that had just been built correctly, and had just passed its
+        structural checks, was told it "is not wired up to anything that can talk
+        to the outside system yet -- it needs to be rebuilt". Nothing was wrong
+        with it: the process had loaded no connector, so the lookup found
+        nothing and the kernel reported that absence as a fact about the
+        capability. The named repair produced the identical sentence forever.
+
+        Two different facts, so: two different sentences, and only one of them
+        names a rebuild -- because only one of them is about the capability."""
+        from external_write import adapter_registry as _ar
+        op_kind = "test_runner_op_split_refusal"
+        _register_contract(op_kind)
+        self._write_capability("cap_split", op_kind)
+
+        # Fact 1 -- connectors ARE loaded; none of them handles this op_kind.
+        with self.assertRaises(cr.CapabilityRunnerError) as ctx:
+            cr.build_capability_read_facade(self.root, "cap_split")
+        unhandled = str(ctx.exception)
+
+        # Fact 2 -- nothing is loaded at all. Emptied AFTER the call above has
+        # already made the kernel run its loader once, so the kernel's own
+        # loader call cannot refill it: loading is idempotent through Python's
+        # import machinery, and a module already imported registers nothing a
+        # second time. (Restored unconditionally -- these registries are
+        # process-global and shared with every other test module.)
+        saved = dict(_ar._DISPATCH_REGISTRY)
+
+        def _restore():
+            _ar._DISPATCH_REGISTRY.clear()
+            _ar._DISPATCH_REGISTRY.update(saved)
+
+        self.addCleanup(_restore)
+        _ar._DISPATCH_REGISTRY.clear()
+        with self.assertRaises(cr.CapabilityRunnerError) as ctx:
+            cr.build_capability_read_facade(self.root, "cap_split")
+        nothing_loaded = str(ctx.exception)
+
+        self.assertNotEqual(
+            unhandled, nothing_loaded,
+            "an empty registry and an unhandled op_kind must not share a sentence")
+        # The one that IS about the capability names the op_kind nothing handles
+        # and names the rebuild.
+        self.assertIn(op_kind, unhandled)
+        self.assertIn("rebuilt", unhandled)
+        # The one that is NOT about the capability must not send the operator to
+        # a repair that cannot clear it.
+        self.assertNotIn("needs to be rebuilt", nothing_loaded)
+        self.assertIn("will not change this answer", nothing_loaded)
+        # And the sentence that conflated them is gone from both.
+        for message in (unhandled, nothing_loaded):
+            self.assertNotIn("is not wired up to anything", message)
+
+    def test_the_kernel_loads_the_connectors_itself_before_it_looks_one_up(self):
+        """The ordering, not merely the presence, and asserted against a channel
+        this test controls rather than through an import.
+
+        "Did the connectors get loaded" cannot be answered by importing the
+        loader and looking at the registry: once anything earlier in this
+        process has imported it, that answer is the same whether or not the
+        kernel asked. So the kernel's own two references are replaced with
+        recorders, and what is checked is that it asks for the loading BEFORE it
+        asks what handles the op_kind -- the order being the whole point, since
+        loading afterwards would answer the question against the empty
+        registry."""
+        order = []
+        real_load = cr.ensure_adapters_registered
+        real_get = cr.get_dispatch
+
+        def _recording_load():
+            order.append("load")
+            return real_load()
+
+        def _recording_get(op_kind):
+            order.append("get")
+            return real_get(op_kind)
+
+        cr.ensure_adapters_registered = _recording_load
+        cr.get_dispatch = _recording_get
+        self.addCleanup(setattr, cr, "ensure_adapters_registered", real_load)
+        self.addCleanup(setattr, cr, "get_dispatch", real_get)
+
+        self._write_capability("cap_order", OP_A)
+        cr.build_capability_read_facade(self.root, "cap_order")
+
+        self.assertEqual(
+            order[:2], ["load", "get"],
+            "the kernel must load this project's connectors before it asks "
+            f"which one handles the capability's op_kind; saw {order}")
+
     def test_an_unfinished_capability_refuses_in_plain_language(self):
         p = self.root / "agents" / "capabilities" / "cap_todo_capability.py"
         p.write_text(
