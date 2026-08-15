@@ -539,6 +539,13 @@ def _clear_paused_marker(root: Path, canonical_id: str) -> bool:
     return changed
 
 
+#: Sentinel for "this marker does not carry the key at all", so an ABSENT key can be told apart
+#: from a recorded ``null``. A plain ``dict.get`` collapses them, and for a key whose whole job
+#: is to say whether a wrapper was gated, "nobody said" must refuse where "there is none" passes.
+#: An object() can never equal a value decoded from JSON, which a string sentinel could.
+_MARKER_KEY_ABSENT = object()
+
+
 def _pause_release_is_proven(root: Path, canonical_id: str) -> bool:
     """May this capability's pause marker be released -- WITHOUT an acceptance -- on the
     strength of the causes the marker itself records?
@@ -554,6 +561,8 @@ def _pause_release_is_proven(root: Path, canonical_id: str) -> bool:
     THE MARKER IS THE AUTHORITY for what must be re-evaluated, and the answer must be POSITIVE
     for every cause it records. Silence refuses:
 
+    * **the pending-migrations queue FILE is not present -> refuse.** See "AN ABSENT QUEUE"
+      below; this is a precondition on the evidence, not on the marker.
     * no marker state file (or it cannot be read, or it is not an object) -> refuse.
     * ``violations`` absent, not a list, or EMPTY -> refuse. An empty authoritative cause set
       is not "there was nothing wrong"; it is "this marker records no build-time cause", which
@@ -561,18 +570,52 @@ def _pause_release_is_proven(root: Path, canonical_id: str) -> bool:
       what a delete-then-rebuild of ANY marker produces. Reading "no cause recorded" as "no
       cause exists" would release both.
     * any recorded cause that is not an object, or carries no usable ``path`` -> refuse.
-    * ``entrypoint_relpath`` set -> refuse. A marker naming a wrapper belongs to the
-      entrypoint-gating pause, whose guard this release never examined and must not lift.
+    * ``entrypoint_relpath`` recorded as anything other than an explicit ``null`` -- INCLUDING
+      not recorded at all -> refuse. A marker naming a wrapper belongs to the entrypoint-gating
+      pause, whose guard this release never examined and must not lift; and an ABSENT key is
+      not the claim "there is no wrapper", it is nobody having said. ``dict.get`` collapses
+      those two into ``None``, which made this the one shape check in the function written
+      fail-OPEN, so it reads through a sentinel instead. No producer in this package writes
+      such a marker -- all four write the key explicitly -- so this is about a hand-authored or
+      foreign one, and it matters because ``_ensure_paused_marker`` leaves an already-correct
+      marker alone, so the shape persists once it exists.
     * any recorded cause path whose repair is not PROVEN -> refuse.
 
     "Proven" is not this function's own judgement: it is ``_ext_write_state.file_repair_is_
     proven``, the same rule -- and the same single implementation of it -- that decides whether
-    the self-heal may settle a repair ticket. The pause-time baseline the rule needs is bound
-    to the ONE file the marker recorded it for (``writer_relpath``), so a recorded cause naming
-    any other path has no baseline of its own and refuses on that: nothing proves it CHANGED,
-    and "it scans clean now" alone is the generic check this must never degenerate into. It is
-    a presence-of-unresolved-violation test throughout, never an attribution one -- a repair
-    that fixes the recorded violation and introduces a different one does not pass.
+    the self-heal may settle a repair ticket. **Read that function for the ORDER of its
+    conjuncts, because the order is load-bearing here:** a cause path whose file no longer
+    EXISTS is proven on that alone, before any baseline is consulted -- the flagged code is
+    gone, which is proof enough and is the same answer the self-heal gives. Only a cause path
+    whose file is still present needs the pause-time baseline, and the marker binds its one
+    recorded baseline to one file (``writer_relpath``), so a still-present cause path naming
+    any other file has none and refuses: nothing proves it CHANGED, and "it scans clean now"
+    alone is the generic check this must never degenerate into. It is a presence-of-unresolved-
+    violation test throughout, never an attribution one -- a repair that fixes the recorded
+    violation and introduces a different one does not pass.
+
+    AN ABSENT QUEUE IS NOT AN EMPTY QUEUE, and this is the only decision in the module that has
+    to care. The release's whole premise is that this capability's repair ticket was SETTLED --
+    read off the queue by the caller. ``_load_migration_queue`` resolves an absent file to
+    ``[]``, and so does every other reader in this package; for a block-PRESERVING decision
+    that is harmless, and it must stay that way (a fresh project has no queue file at all, and
+    refusing to reconcile one would strand every project that never queued anything). But for
+    this, the one block-REMOVING decision here, "the file is gone" is an absence of EVIDENCE,
+    not evidence of absence -- and the file is the only durable record of a withdrawn approval.
+    Deleting it must not un-block what that withdrawal was holding. So the release requires a
+    queue file it actually read. Settling the last ticket rewrites that file to ``[]`` and
+    never removes it, so the ordinary repaired capability is unaffected; a missing file means
+    something outside this package took it. Absent and unreadable are deliberately NOT
+    distinguished here (unlike ``write_gate._load_paused_op_kinds``, which must, because its
+    two cases have opposite outcomes) -- here both refuse, so conflating them is safe.
+
+    THE BOUND that buys, stated rather than left to be discovered: a capability whose marker
+    records repaired causes, whose queue file has been removed, now stays paused until that
+    file is back. Nothing in this package removes it, so reaching that state takes a deletion
+    from outside; ``accepted`` is ``False`` throughout, so every gated operation is refused by
+    acceptance anyway; and it clears the moment the queue file exists again -- restored by
+    hand, or re-created by any later upgrade or revocation, both of which write it if it is
+    missing.
 
     WHAT A TRUE ANSWER DOES NOT DO. It does not accept anything. The descriptor's ``accepted``
     flag is untouched by this whole path, so the capability lands unpaused and UNACCEPTED, and
@@ -594,12 +637,20 @@ def _pause_release_is_proven(root: Path, canonical_id: str) -> bool:
     produces is written from nothing and records no cause. Where they differ: a marker that
     recorded gate-violation causes and was LATER held open by a withdrawn approval is covered
     by the branch condition alone. Both are asserted, separately, in the tests."""
+    if not (root / MIGRATION_QUEUE_REL).exists():
+        # No queue to have read -> nothing establishes this capability's ticket was SETTLED
+        # rather than deleted. `.exists()` swallows a permission error into False, which here
+        # is the same refusal, so the two need not be told apart.
+        return False
+
     marker = _read_existing_marker_state(root, canonical_id)
     if marker is None:
         return False  # absent, unreadable, malformed, or not an object -> nothing proven.
 
-    if marker.get("entrypoint_relpath") is not None:
-        return False  # a gated wrapper's marker; not this release's to lift.
+    if marker.get("entrypoint_relpath", _MARKER_KEY_ABSENT) is not None:
+        # Set -> a gated wrapper's marker, not this release's to lift. ABSENT -> the sentinel,
+        # which is also not None -> refuse. Only an explicitly recorded null passes.
+        return False
 
     recorded_causes = marker.get("violations")
     if not isinstance(recorded_causes, list) or not recorded_causes:

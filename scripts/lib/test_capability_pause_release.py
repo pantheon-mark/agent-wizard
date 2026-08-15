@@ -225,12 +225,15 @@ class _Project:
         self.root = Path(root)
 
     def seed(self, capability_src=RED_SRC, marker=None, queue=(), accepted=False):
+        """``queue=None`` means the queue FILE is not created at all -- which is a different
+        input from an empty queue, and the difference is the whole of one test class below."""
         _write(self.root / CAP_RELPATH, capability_src)
         _write(self.root / OTHER_CAP_RELPATH, OTHER_SRC)
         _write(self.root / "security" / "capability_descriptors.json",
                json.dumps([{"id": CAP_ID, "accepted": accepted},
                            {"id": OTHER_CAP_ID, "accepted": False}], indent=2))
-        _write(self.root / QUEUE_REL, json.dumps(list(queue), indent=2))
+        if queue is not None:
+            _write(self.root / QUEUE_REL, json.dumps(list(queue), indent=2))
         if marker is not None:
             _write(self.root / PAUSED_DIR_REL / f"{CAP_ID}.json",
                    json.dumps(marker, indent=2))
@@ -438,6 +441,25 @@ class ThePauseIsPreservedTests(unittest.TestCase):
             p.reconcile()
             self.assertTrue(p.marker_json.exists())
 
+    def test_a_marker_carrying_no_entrypoint_key_at_all_is_not_released(self):
+        """Every other shape check here refuses on malformed input; this one used to be the
+        exception, because an absent key and a recorded ``null`` both read as ``None`` through
+        ``dict.get``. They are not the same claim: one is "there is no gated wrapper", the
+        other is "nobody said". Silence refuses.
+
+        No producer in this package writes such a marker -- all four write the key explicitly
+        -- so this is about a hand-authored or foreign one. It matters anyway because the
+        marker-ensuring path leaves an already-correct marker alone, so the shape persists once
+        it exists."""
+        marker = _gate_violation_marker()
+        del marker["entrypoint_relpath"]
+        self.assertNotIn("entrypoint_relpath", marker)
+        with tempfile.TemporaryDirectory() as tmp:
+            p = _Project(tmp).seed(capability_src=CLEAN_SRC, marker=marker, queue=[])
+            p.reconcile()
+            self.assertTrue(p.marker_json.exists())
+            self.assertIn(OP_KIND, p.paused_op_kinds())
+
     def test_an_unreadable_marker_is_not_released(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = _Project(tmp).seed(capability_src=CLEAN_SRC, marker=None, queue=[])
@@ -505,6 +527,85 @@ class ConsentClassPausesAreNeverTouchedTests(unittest.TestCase):
                 [_violation(CAP_RELPATH)],
                 "and the marker's recorded causes must survive intact -- a marker rewritten "
                 "cause-free is one no later repair can ever release")
+
+
+class AnAbsentQueueIsNotAnEmptyQueueTests(unittest.TestCase):
+    """The release asks "has this capability's repair ticket been settled?" and reads the queue
+    for the answer. A MISSING queue file answers nothing -- it is an absence of evidence, and
+    every other reader in this package quietly turns it into "nothing is queued".
+
+    For a block-PRESERVING decision that is harmless. For this one -- the only block-REMOVING
+    decision in the module -- it is the difference between "the operator's withdrawal is
+    settled" and "the file recording the operator's withdrawal was deleted". So the release,
+    and the release alone, requires a queue file it actually read.
+
+    The pair of tests below pins BOTH directions, because a refusal that also fires on the
+    ordinary settled state would strand every repaired capability instead of releasing it: an
+    empty-but-PRESENT queue is the normal settled state and must still release."""
+
+    def test_an_empty_but_present_queue_still_releases(self):
+        """The anti-brick control, and it must be read first. Settling the last ticket leaves
+        the file in place holding ``[]`` -- so the ordinary repaired capability comes through
+        the check below untouched."""
+        with tempfile.TemporaryDirectory() as tmp:
+            p = _Project(tmp).seed(capability_src=CLEAN_SRC,
+                                   marker=_gate_violation_marker(), queue=[])
+            self.assertTrue((p.root / QUEUE_REL).exists())
+            p.reconcile()
+            self.assertFalse(p.marker_json.exists(),
+                             "an empty but PRESENT queue is the settled state -- release it")
+
+    def test_an_absent_queue_file_is_not_evidence_that_nothing_is_queued(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = _Project(tmp).seed(capability_src=CLEAN_SRC,
+                                   marker=_gate_violation_marker(), queue=None)
+            self.assertFalse((p.root / QUEUE_REL).exists())
+
+            result = p.reconcile()
+
+            self.assertTrue(p.marker_json.exists(),
+                            "with no queue to read, nothing establishes that this capability's "
+                            "ticket was settled rather than deleted -- refuse")
+            self.assertTrue(result.marker_present)
+            self.assertFalse(result.changed)
+            self.assertIn(OP_KIND, p.paused_op_kinds())
+
+    def test_the_state_that_refusal_creates_is_one_the_operator_can_leave(self):
+        """The refusal above is fail-closed, so it owes an exit. Putting the queue file back --
+        by hand, or by any later upgrade or revocation, both of which write it if it is missing
+        -- clears it on the very next call. Asserted by doing it, because "there is a way out"
+        is the kind of claim that is cheap to write and expensive to be wrong about."""
+        with tempfile.TemporaryDirectory() as tmp:
+            p = _Project(tmp).seed(capability_src=CLEAN_SRC,
+                                   marker=_gate_violation_marker(), queue=None)
+            p.reconcile()
+            self.assertTrue(p.marker_json.exists(), "refused, as the test above pins")
+
+            _write(p.root / QUEUE_REL, "[]")
+            p.reconcile()
+
+            self.assertFalse(p.marker_json.exists(),
+                             "restoring the queue file must release it on the next call -- one "
+                             "action, no re-approval, nothing else to undo")
+
+    def test_a_withdrawn_approval_survives_the_deletion_of_the_queue_file(self):
+        """The scenario in full, because it is the one that matters: the capability was paused
+        for a gate violation, the violation was repaired, and the operator then withdrew their
+        approval -- so the only durable record of that withdrawal is its queue entry. Delete
+        the file (it sits in a directory that reads like a work queue) and the marker is all
+        that is left. It must hold."""
+        with tempfile.TemporaryDirectory() as tmp:
+            p = _Project(tmp).seed(capability_src=CLEAN_SRC,
+                                   marker=_gate_violation_marker(),
+                                   queue=[_repudiation_entry()])
+            (p.root / QUEUE_REL).unlink()
+
+            p.reconcile()
+
+            self.assertTrue(p.marker_json.exists(),
+                            "deleting the record of a withdrawal must not un-block what the "
+                            "withdrawal was holding")
+            self.assertIn(OP_KIND, p.paused_op_kinds())
 
 
 class OneImplementationOfTheRepairRuleTests(unittest.TestCase):
