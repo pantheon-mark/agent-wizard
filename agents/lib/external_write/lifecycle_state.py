@@ -22,9 +22,23 @@ migration entry, all three together or none of them -- an ``accepted: true`` des
 still-present pause marker (or a lingering queued migration) is exactly the limbo this function
 exists to close on every call.
 
+That sentence describes the state this function AIMS at, and one half of the "none of them"
+case went unenforced: a settled migration entry left the pause MARKER exactly where it was.
+That is not a cosmetic asymmetry. The marker is what ``write_gate`` reads, and it denies EVERY
+write path for the op_kinds it names -- including the copy-run trial that re-approval requires
+-- so a capability whose flagged file the operator had already repaired stayed off, with the
+repair done and no sanctioned route left that could finish it (a hand-``rm`` of a security
+marker is exactly what this package exists to rule out). ``reconcile_state``
+now closes that half too, but never on the mere ABSENCE of a queue entry: only on positive
+proof, re-derived from the causes the marker itself records, that every one of them is
+repaired. A marker recording no such cause -- which is what a pause resting on the operator's
+own withdrawn approval materialises as -- is left exactly where it is, because no build-time
+fact discharges a decision a person made. See ``_pause_release_is_proven``.
+
 ``reconcile_state`` NEVER flips ``accepted`` itself -- that is ``complete_migration``'s job (Task
 B3, below). This module only makes the two materialized views agree with whatever ``accepted``
-(and the migration queue) already say.
+(and the migration queue) already say. Releasing a marker is not an exception to that: it grants
+no acceptance, and a released capability is unpaused and UNACCEPTED.
 
 The sanctioned resume/complete-migration tool (Task B3, F-63 fix)
 ------------------------------------------------------------------------------
@@ -525,6 +539,92 @@ def _clear_paused_marker(root: Path, canonical_id: str) -> bool:
     return changed
 
 
+def _pause_release_is_proven(root: Path, canonical_id: str) -> bool:
+    """May this capability's pause marker be released -- WITHOUT an acceptance -- on the
+    strength of the causes the marker itself records?
+
+    THE STATE THIS EXISTS FOR. An upgrade that finds a capability's own module scanner-red
+    writes a marker recording the violations it found and the file's pause-time content hash,
+    and queues a repair ticket. The operator repairs the file; the stateless self-heal at the
+    top of ``reconcile_state`` settles the ticket. Nothing removed the MARKER -- and the marker
+    is what ``write_gate`` reads, so every write path for that op_kind stays refused, including
+    the trial that re-approval requires. The repair is done and the capability cannot leave the
+    pause. This is the exit.
+
+    THE MARKER IS THE AUTHORITY for what must be re-evaluated, and the answer must be POSITIVE
+    for every cause it records. Silence refuses:
+
+    * no marker state file (or it cannot be read, or it is not an object) -> refuse.
+    * ``violations`` absent, not a list, or EMPTY -> refuse. An empty authoritative cause set
+      is not "there was nothing wrong"; it is "this marker records no build-time cause", which
+      is exactly what a pause resting on the operator's own decision looks like, and exactly
+      what a delete-then-rebuild of ANY marker produces. Reading "no cause recorded" as "no
+      cause exists" would release both.
+    * any recorded cause that is not an object, or carries no usable ``path`` -> refuse.
+    * ``entrypoint_relpath`` set -> refuse. A marker naming a wrapper belongs to the
+      entrypoint-gating pause, whose guard this release never examined and must not lift.
+    * any recorded cause path whose repair is not PROVEN -> refuse.
+
+    "Proven" is not this function's own judgement: it is ``_ext_write_state.file_repair_is_
+    proven``, the same rule -- and the same single implementation of it -- that decides whether
+    the self-heal may settle a repair ticket. The pause-time baseline the rule needs is bound
+    to the ONE file the marker recorded it for (``writer_relpath``), so a recorded cause naming
+    any other path has no baseline of its own and refuses on that: nothing proves it CHANGED,
+    and "it scans clean now" alone is the generic check this must never degenerate into. It is
+    a presence-of-unresolved-violation test throughout, never an attribution one -- a repair
+    that fixes the recorded violation and introduces a different one does not pass.
+
+    WHAT A TRUE ANSWER DOES NOT DO. It does not accept anything. The descriptor's ``accepted``
+    flag is untouched by this whole path, so the capability lands unpaused and UNACCEPTED, and
+    ``accepted`` remains the sole release for an ordinary live write. Closing a build-time
+    repair record is a fact this side is entitled to verify; an operator's approval is not, and
+    a machine writing one would be forging it.
+
+    WHERE IT IS CALLED FROM, and why that is the only safe place: ``reconcile_state``'s third
+    branch, reached only when NOTHING is queued for this capability. It is what keeps the
+    release convergent -- clearing a marker while its entry is still open would simply have the
+    branch above re-create it, cause-free, and a cause-free marker is one no later repair can
+    ever release.
+
+    TWO INDEPENDENT THINGS keep a consent-class pause shut, and they cover different ground, so
+    neither is spare. The branch condition covers all of it while the entry is open, and no
+    path in this package removes a re-trial entry except an acceptance (which takes the FIRST
+    branch, not this one). The cause-set refusal above covers what is left if such an entry
+    ever leaves the queue some other way -- a hand-edit -- because the marker a re-trial
+    produces is written from nothing and records no cause. Where they differ: a marker that
+    recorded gate-violation causes and was LATER held open by a withdrawn approval is covered
+    by the branch condition alone. Both are asserted, separately, in the tests."""
+    marker = _read_existing_marker_state(root, canonical_id)
+    if marker is None:
+        return False  # absent, unreadable, malformed, or not an object -> nothing proven.
+
+    if marker.get("entrypoint_relpath") is not None:
+        return False  # a gated wrapper's marker; not this release's to lift.
+
+    recorded_causes = marker.get("violations")
+    if not isinstance(recorded_causes, list) or not recorded_causes:
+        return False  # no recorded cause -> refuse (never read as "no cause exists").
+
+    baseline_relpath = marker.get("writer_relpath")
+    baseline_hash = marker.get("paused_content_sha256")
+
+    cause_relpaths: List[str] = []
+    for cause in recorded_causes:
+        if not isinstance(cause, dict):
+            return False
+        cause_path = cause.get("path")
+        if not isinstance(cause_path, str) or not cause_path:
+            return False
+        if cause_path not in cause_relpaths:
+            cause_relpaths.append(cause_path)
+
+    for cause_path in cause_relpaths:
+        recorded_hash = baseline_hash if cause_path == baseline_relpath else None
+        if not _ext_write_state.file_repair_is_proven(str(root), cause_path, recorded_hash):
+            return False
+    return True
+
+
 def reconcile_state(project_root: str, canonical_id: str) -> ReconcileResult:
     """Read the SSOT (``descriptor.accepted`` for ``canonical_id``, resolved via
     ``capability_identity``) and make the materialized views (the pause marker, the
@@ -537,8 +637,14 @@ def reconcile_state(project_root: str, canonical_id: str) -> ReconcileResult:
       * **accepted** -> ensure the pause marker is cleared AND any matching pending-migration
         entry is closed (via ``operator_acceptance.close_pending_migration_if_matched``),
         regardless of whether a migration happened to still be queued.
-      * **not accepted** AND no migration is queued -> nothing to reconcile (a capability that
-        has simply never been accepted yet is not "paused"; no marker is written for it).
+      * **not accepted** AND no migration is queued -> no marker is written (a capability that
+        has simply never been accepted yet is not "paused"). If a pause marker IS still on
+        disk here, its repair ticket has already been settled and the marker is the only thing
+        left holding the capability off -- so it is RELEASED, but only on positive proof
+        re-derived from the causes the marker itself records, and only for the causes a
+        build-time repair can discharge. See ``_pause_release_is_proven``: it refuses anything
+        it cannot prove, including a marker that records no cause at all, and it accepts
+        nothing (the capability lands unpaused and UNACCEPTED).
 
     Never flips ``accepted`` itself -- see module docstring. Fully idempotent: a second call
     with unchanged inputs yields ``changed=False`` and touches nothing on disk.
@@ -610,13 +716,32 @@ def reconcile_state(project_root: str, canonical_id: str) -> ReconcileResult:
             marker_present=True, migration_open=True, changed=marker_changed,
         )
 
-    # Not accepted, nothing queued: never accepted yet -- nothing to reconcile.
+    # Not accepted, nothing queued. Two very different states share this branch, and until
+    # now they shared its outcome too: a capability that has simply never been accepted (no
+    # marker, nothing to reconcile -- unchanged), and a capability whose repair ticket has
+    # already been settled while its pause MARKER is still on disk. The second one is a
+    # capability the operator has already repaired and cannot get back: the marker denies
+    # every write path for its op_kind, including the trial that re-approval requires.
+    #
+    # So the marker is released HERE, and only on positive proof re-derived from the causes
+    # the marker itself records -- see _pause_release_is_proven, which refuses on anything it
+    # cannot prove, including (deliberately) a marker that records no cause at all. Nothing is
+    # accepted by this: the capability lands unpaused and UNACCEPTED.
+    #
+    # This is the one branch it can safely happen in. A marker whose entry is still open goes
+    # to the branch above, which ensures the marker instead -- so a consent-class pause, whose
+    # entry stays open until the operator acts, is never reached from here at all, and the
+    # release cannot oscillate against a re-creating branch.
+    released = False
+    if _pause_release_is_proven(root, identity.canonical_id):
+        released = _clear_paused_marker(root, identity.canonical_id)
+
     marker_present = _pause_marker_path(root, identity.canonical_id).exists() or (
         _pause_state_path(root, identity.canonical_id).exists()
     )
     return ReconcileResult(
         canonical_id=identity.canonical_id, accepted=False,
-        marker_present=marker_present, migration_open=False, changed=False,
+        marker_present=marker_present, migration_open=False, changed=released,
     )
 
 

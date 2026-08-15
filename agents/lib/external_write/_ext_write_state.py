@@ -55,6 +55,12 @@ its writer is demonstrably resolved: either the writer file is gone, or its cont
 changed since pause-time AND it now passes the real bypass scan. Called from
 ``lifecycle_state.reconcile_state`` (fail-safe self-heal on read).
 
+The rule the reap decides that on -- "is this ONE flagged file demonstrably
+repaired?" -- is declared once, as ``file_repair_is_proven``, and has a SECOND
+caller: ``lifecycle_state`` asks it before releasing a capability's runtime pause
+marker on the strength of the causes that marker itself records. Different record,
+same question; a second copy of the rule is the defect, not the convenience.
+
 The reap consults the SAME AST bypass scanner the build-time gate uses
 (``external_write.scan.scan_paths``), run with the hash-bound migration QUARANTINE
 DISABLED (``project_root`` deliberately omitted -- see that function's docstring:
@@ -148,32 +154,47 @@ def _atomic_write(path: Path, text: str) -> None:
         raise
 
 
-def _writer_migration_is_resolved(root: Path, entry: Dict[str, Any], writer_relpath: str) -> bool:
-    """The locked reap predicate for ONE open bespoke-writer ``entry``: True iff
-    the writer is demonstrably resolved --
+def file_repair_is_proven(project_root: str, relpath: str,
+                          paused_content_sha256: Any) -> bool:
+    """THE repair rule for ONE flagged file, and the ONLY implementation of it:
+    True iff the file is demonstrably repaired --
 
-      (the writer file no longer EXISTS) OR
+      (the file no longer EXISTS) OR
       (current file hash != recorded ``paused_content_sha256`` AND the file passes
        ``scan_paths`` run with the pending-migration quarantine DISABLED).
 
-    Fail-closed throughout -- any state that cannot be positively verified as
-    resolved leaves the entry in place (returns ``False``):
+    TWO CALLERS, ONE RULE. This function was the body of
+    ``_writer_migration_is_resolved`` (the reap's per-entry predicate, immediately
+    below), and it is now also what ``lifecycle_state`` asks before it releases a
+    capability's runtime pause marker on the strength of the causes that marker
+    itself records. The two ask about different RECORDS -- a queue entry and a
+    pause marker -- but the question is the same question, and "two paths that
+    must agree" is the shape this package's worst defects have taken. So the rule
+    is declared here once and both bind it, rather than each carrying a copy that
+    drifts the first time one of them is tightened.
 
-    * ABSENT writer file (``FileNotFoundError``) -> resolved (the bypass is gone).
+    Fail-closed throughout -- any state that cannot be positively verified as
+    repaired returns ``False``:
+
+    * ABSENT file (``FileNotFoundError``) -> repaired (the flagged code is gone).
       An INACCESSIBLE-but-present file (any other ``OSError``) is NOT "no longer
-      exists" -- it is unverifiable, so it is kept (distinguished via the read's
+      exists" -- it is unverifiable, so it refuses (distinguished via the read's
       own exception type, never ``os.path.exists``/``is_file`` which conflate the
       two).
     * No recorded ``paused_content_sha256`` (a pre-quarantine / hand-authored
-      entry) -> no pause-time baseline to prove the file CHANGED, so it is kept
-      (never guessed reaped).
+      record, or a recorded cause the record carries no baseline FOR) -> no
+      pause-time baseline to prove the file CHANGED, so it refuses (never
+      guessed). This conjunct is what stops the rule degenerating into a generic
+      "it scans clean now", which is not proof that anything was repaired.
     * current hash == recorded hash -> the file is UNCHANGED since pause-time: it
-      is still the same bespoke writer, so it is kept regardless of any scan
-      result (this is the case the quarantine would otherwise exempt as "clean" --
-      exactly why the reap must not trust the quarantine).
+      is still the same flagged file, so it refuses regardless of any scan result
+      (this is the case the quarantine would otherwise exempt as "clean" --
+      exactly why this rule must not trust the quarantine).
     * hash changed but the (non-quarantined) scan still reports ANY violation ->
-      not migrated, kept.
-    * the scan itself cannot be run/verified -> kept (fail-closed).
+      not repaired, refuses. Note what this is NOT: it is a presence-of-unresolved-
+      violation test, never an attribution one. A repair that fixes the recorded
+      violation and introduces a different one must not pass, and here it cannot.
+    * the scan itself cannot be run/verified -> refuses (fail-closed).
 
     The hash is ``hashlib.sha256`` of the file's raw bytes -- byte-identical to
     how ``upgrade_reconcile._content_sha256`` COMPUTED and recorded
@@ -181,31 +202,47 @@ def _writer_migration_is_resolved(root: Path, entry: Dict[str, Any], writer_relp
     violations`` verifies it, so the comparison is meaningful. (Duplicated-by-value
     across the build/runtime boundary, the same discipline every path constant in
     this package follows -- ``upgrade_reconcile`` is build-side and must never be
-    imported here.)"""
-    writer_path = root / writer_relpath
+    imported here.)
+
+    Enforcement ceiling, restated because this now sits under a block-REMOVING
+    decision: build-time + operator-as-approver. Proving a repair here removes a
+    build-time record of a violation; it authorizes nothing, and the descriptor's
+    ``accepted`` flag remains the sole release for an ordinary live write."""
+    file_path = Path(project_root) / relpath
     try:
-        current_bytes = writer_path.read_bytes()
+        current_bytes = file_path.read_bytes()
     except FileNotFoundError:
-        return True   # writer file no longer exists -> resolved.
+        return True   # file no longer exists -> repaired.
     except OSError:
-        return False  # present but inaccessible -> cannot verify -> keep (fail-closed).
+        return False  # present but inaccessible -> cannot verify -> refuse (fail-closed).
 
-    recorded_hash = entry.get("paused_content_sha256")
-    if not isinstance(recorded_hash, str) or not recorded_hash:
-        return False  # no pause-time baseline -> cannot prove change -> keep.
+    if not isinstance(paused_content_sha256, str) or not paused_content_sha256:
+        return False  # no pause-time baseline -> cannot prove change -> refuse.
 
-    if hashlib.sha256(current_bytes).hexdigest() == recorded_hash:
-        return False  # unchanged since pause-time -> still the bespoke writer -> keep.
+    if hashlib.sha256(current_bytes).hexdigest() == paused_content_sha256:
+        return False  # unchanged since pause-time -> still the flagged file -> refuse.
 
     # Content changed since pause-time: ask the REAL scanner for its verdict, with the
     # migration quarantine DISABLED (project_root deliberately omitted -- default None
     # means the quarantine plays no part; a quarantined file is inert, not migrated). A
-    # single-file scan returns only this file's violations; clean => resolved.
+    # single-file scan returns only this file's violations; clean => repaired.
     try:
-        violations = _scan.scan_paths([str(writer_path)])
+        violations = _scan.scan_paths([str(file_path)])
     except Exception:
-        return False  # scanner unavailable/failed -> cannot verify clean -> keep (fail-closed).
+        return False  # scanner unavailable/failed -> cannot verify clean -> refuse (fail-closed).
     return not violations
+
+
+def _writer_migration_is_resolved(root: Path, entry: Dict[str, Any], writer_relpath: str) -> bool:
+    """The locked reap predicate for ONE open bespoke-writer ``entry``: True iff
+    the writer is demonstrably resolved.
+
+    A thin ADAPTER over ``file_repair_is_proven`` above -- it names which file and
+    which recorded baseline this ENTRY is about, and the rule itself lives in the
+    one place. The decision it makes is unchanged in every branch; what changed is
+    that it is no longer the only thing that can make it."""
+    return file_repair_is_proven(
+        str(root), writer_relpath, entry.get("paused_content_sha256"))
 
 
 def reap_resolved_writer_migrations(project_root: str) -> List[str]:
