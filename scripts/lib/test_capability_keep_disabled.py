@@ -592,6 +592,31 @@ class TheOperatorsOwnSurface(unittest.TestCase):
             self.assertEqual([d["capability_id"] for d in decided], [CAP_ID])
             self.assertTrue(decided[0]["operator_confirmation"])
 
+    def test_the_contract_docstring_enumerates_the_value_the_code_produces(self):
+        """M-1. `check_capabilities`' own contract listed three health values two lines above
+        the code that returns a fourth. Discovered from the CODE, so a fifth value would fail
+        this too rather than needing the list updated here."""
+        tree = ast.parse(
+            (_AGENTS_LIB / "external_write" / "capability_health.py").read_text(
+                encoding="utf-8"))
+        fn = next(n for n in tree.body
+                  if isinstance(n, ast.FunctionDef) and n.name == "check_capabilities")
+        doc = ast.get_docstring(fn) or ""
+        produced = set()
+        for node in ast.walk(fn):
+            if isinstance(node, ast.Assign) and any(
+                    isinstance(t, ast.Name) and t.id == "health" for t in node.targets):
+                for sub in ast.walk(node.value):
+                    if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                        produced.add(sub.value)
+                    elif isinstance(sub, ast.Name) and sub.id == "HEALTH_OPERATOR_DISABLED":
+                        produced.add(capability_health.HEALTH_OPERATOR_DISABLED)
+        produced |= {"pending", "identity_conflict"}   # the twin branch's two, set literally
+        self.assertTrue(produced)
+        for value in sorted(produced):
+            self.assertIn(f'"{value}"', doc,
+                          f"the contract does not name the {value!r} it can return")
+
     def test_the_per_capability_record_says_switched_off_not_healthy(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = _project(tmp)
@@ -757,6 +782,99 @@ class TheCommandExists(unittest.TestCase):
 # 9. THE TWO SHIPPED SENTENCES
 # ---------------------------------------------------------------------------
 
+class TheAllClearIsNeverGivenOverASwitchedOffCapability(unittest.TestCase):
+    """★ The regression this task introduced, and the invariant it restores.
+
+    Before the keep-disabled exit, ``paused`` implied non-green implied a member of ``red``,
+    so ``normal_status_allowed`` was already False over any switched-off capability without
+    anything naming it. Dropping ``operator_disabled`` out of ``red`` broke that chain
+    SILENTLY: a project with a capability the operator had decided to leave off reported
+    ``overall: green`` and ``normal_status_allowed: True``.
+
+    Two questions had been conflated. "Is anything WAITING on the operator?" -- which a
+    settled decision really does answer no, and which is what this exit is for. And "may an
+    agent say everything is running NORMALLY?" -- which a settled decision does not touch,
+    because the capability is still off. The emitted orientation prose already said so in
+    those words; the code did not.
+
+    The real-data run could not have caught this: on that estate four open bespoke-writer
+    entries hold ``normal_status_allowed`` False for an unrelated reason, so the True case was
+    never exercised there. A fixture reaches it in one line."""
+
+    def test_a_settled_decision_does_not_buy_an_all_clear(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(tmp)
+            _settle(root)
+            status = capability_health.overall_status(str(root))
+            self.assertIn(CAP_ID, status["paused_capabilities"])
+            self.assertIn(CAP_ID, status["operator_disabled_capabilities"])
+            self.assertFalse(status["normal_status_allowed"],
+                             "a capability that is off is not running normally")
+            self.assertEqual(status["overall"], "red")
+
+    def test_and_nothing_is_reported_as_waiting_on_the_operator(self):
+        """The other half, and both must hold at once or the exit is pointless: the all-clear
+        is withheld AND there is nothing left for the operator to do about it."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(tmp)
+            _settle(root)
+            status = capability_health.overall_status(str(root))
+            self.assertEqual(status["red_capabilities"], [])
+            self.assertEqual(status["capability_decision"]["pending"], [])
+            self.assertEqual(status["orphaned_runs"], [])
+
+    def test_a_project_with_nothing_paused_still_reaches_the_all_clear(self):
+        """The conjunct must not brick the ordinary case: a healthy project with no pause and
+        no queue still gets its green."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(tmp, entries=[], marker=False)
+            status = capability_health.overall_status(str(root))
+            self.assertEqual(status["paused_capabilities"], [])
+            self.assertTrue(status["normal_status_allowed"], status)
+            self.assertEqual(status["overall"], "green")
+
+
+class TheEmittedProseMatchesWhatTheStatusMeans(unittest.TestCase):
+    """The typed status is only as useful as the standing instruction that relays it. These
+    pin the two precedence-bearing surfaces against the object they describe."""
+
+    _WIZARD = _REPO_ROOT / "wizard"
+
+    def _text(self, relpath):
+        return (self._WIZARD / relpath).read_text(encoding="utf-8")
+
+    def test_the_session_start_instruction_names_the_fields_carrying_the_nuance(self):
+        for relpath in ("templates/root/CLAUDE.md", "skills/orientation.md"):
+            text = self._text(relpath)
+            self.assertIn("operator_disabled_capabilities", text, relpath)
+            self.assertIn("capability_decision", text, relpath)
+
+    def test_neither_surface_still_claims_a_pause_lifts_on_rebuild_and_re_accept(self):
+        """I-2: the falsity corrected in `lifecycle_state` survived verbatim in the more
+        precedence-bearing copy. A capability the operator decided to leave off does not come
+        back on a rebuild, and one switched off by a withdrawal cannot re-trial at all."""
+        for relpath in ("templates/root/CLAUDE.md", "skills/orientation.md"):
+            self.assertNotIn("switched off until rebuilt + re-accepted", self._text(relpath),
+                             relpath)
+
+    def test_the_skills_do_not_read_a_queue_entry_as_proof_of_outstanding_work(self):
+        """I-3: the entry is retained on purpose (removing it would unpause), so an entry's
+        presence stops being evidence that anything is waiting. Both queue-reading skills must
+        say so and must name the field that decides it."""
+        for relpath in ("skills/rebuild-paused-capability.md", "skills/add-capability.md"):
+            text = self._text(relpath)
+            self.assertIn("operator_disabled_capabilities", text, relpath)
+            self.assertIn(capability_health.HEALTH_CLI_COMMAND, text, relpath)
+
+    def test_no_build_side_identifier_reached_the_public_subtree(self):
+        """These four files are all under the public `wizard/` subtree."""
+        import re
+        pattern = re.compile(r"ADR-\d{4}|F-[A-Z0-9]+-\d|IDQ-\d{3}|S2\.\d{2}|AR-\d{3}")
+        for relpath in ("templates/root/CLAUDE.md", "skills/orientation.md",
+                        "skills/rebuild-paused-capability.md", "skills/add-capability.md"):
+            self.assertIsNone(pattern.search(self._text(relpath)), relpath)
+
+
 class TheTwoShippedSentences(unittest.TestCase):
     """One of them already offered keep-disabled and the mechanism did not deliver it; the
     other offered no such option at all. Both also named the re-trial route as the way back,
@@ -772,6 +890,28 @@ class TheTwoShippedSentences(unittest.TestCase):
                      lifecycle_state.REPUDIATION_RETRIAL_NEXT_STEP):
             self.assertNotIn("trial_executor.py", text)
             self.assertNotIn("copy-run trial", text)
+
+    def test_neither_makes_a_UNIVERSAL_claim_about_what_cannot_lift_the_pause(self):
+        """M-2. The first version of this sentence ended "which nothing in this version can do
+        for you", asserted from one measured case. It is false for a capability whose module
+        carries no module-level ``OP_KIND`` literal: the marker then records an EMPTY
+        ``paused_op_kinds``, and the gate's paused branch is a membership test against that
+        set, so it refuses nothing. Measured directly below rather than argued -- the same
+        over-reach as the trial-route claim this sentence exists to correct."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root, CAP_RELPATH, '"""No OP_KIND literal."""\n\n\ndef describe():\n'
+                                      '    return "demo"\n')
+            self.assertEqual(lifecycle_state._resolve_op_kinds(root, CAP_ID), [],
+                             "a module with no OP_KIND literal must yield no op_kinds")
+            marker_dir = root / PAUSED_DIR_REL
+            _write(root, f"{PAUSED_DIR_REL}/{CAP_ID}.json",
+                   json.dumps({"mechanism_id": CAP_ID, "paused_op_kinds": []}) + "\n")
+            self.assertEqual(write_gate._load_paused_op_kinds(str(marker_dir)), frozenset(),
+                             "such a marker contributes nothing to the paused set")
+        for text in (lifecycle_state.STALENESS_RETRIAL_NEXT_STEP,
+                     lifecycle_state.REPUDIATION_RETRIAL_NEXT_STEP):
+            self.assertNotIn("nothing in this version can do", text)
 
     def test_the_keep_disabled_outcome_is_offered_by_both(self):
         for text in (lifecycle_state.STALENESS_RETRIAL_NEXT_STEP,

@@ -23,7 +23,12 @@ This system starts via `./start-session.sh`. Three modes:
 3. `pending_decisions.md` — decisions awaiting advisor input
 4. `/work/work_queue.md` — current work queue
 5. `/quality/human_review_queue.md` — items flagged for user judgment
-6. Run `python3 agents/lib/external_write/capability_health.py --overall` and read its JSON. If `normal_status_allowed` is `false`, you MUST raise it: a capability in `paused_capabilities`/`red_capabilities` is a pending operator action (it is switched off until rebuilt + re-accepted), and any entry in `orphaned_runs` is an interrupted bulk run to resume. You may NOT tell the operator "everything is running normally" (or any equivalent) unless `normal_status_allowed` is `true`.
+6. Run `python3 agents/lib/external_write/capability_health.py --overall` and read its JSON. You may NOT tell the operator "everything is running normally" (or any equivalent) unless `normal_status_allowed` is `true`. When it is `false` you MUST raise what the JSON names — and it names two different kinds of thing, so read which one you have rather than assuming:
+
+   - **Something is waiting on the operator.** Anything in `red_capabilities`; any capability in `capability_decision.pending`; any entry in `orphaned_runs` (an interrupted bulk run to resume). For a capability under `capability_decision.pending` the operator is being asked a question, and `capability_decision.actions` carries the exact command that settles it — relay that command as printed; never compose one yourself.
+   - **Something is simply off, with nothing waiting on anyone.** A capability in `operator_disabled_capabilities` is switched off because the operator decided to leave it off, and that decision is on file with their own words. State it plainly and move on. Do not present it as a pending action, do not ask them to fix it, and do not treat its presence in `paused_capabilities` as outstanding work.
+
+   **Never tell the operator a switched-off capability comes back once it is rebuilt and re-accepted.** That is not true of a capability they decided to leave off, and it is not true of one switched off because an approval was withdrawn — the trial a fresh approval needs is itself a write that the switch-off refuses. Say what the health check and the capability's own queue entry actually say, and if neither names a way back, say that plainly instead of inventing one.
 
 **Alert-response sessions (`--resume --alert`):** Read the notification log first. Identify what triggered the alert and confirm the correct response before acting on anything else. Critical alerts are adjudicated before all other work.
 

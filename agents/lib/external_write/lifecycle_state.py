@@ -1061,12 +1061,22 @@ STALENESS_RETRIAL_REASON = (
 #:
 #: The health command is IMPORTED from the manifest, never typed here: a named repair spelled
 #: twice is how a refusal comes to name a command that no longer exists.
+#: ★ THE SECOND CLAUSE IS NOT UNIVERSAL, AND SAYING IT WAS WAS ITSELF A FALSE CLAIM. The first
+#: version of this sentence ended "which nothing in this version can do for you". That is true
+#: for the ordinary case and false for at least one real shape: ``_resolve_op_kinds`` reads a
+#: capability's ``OP_KIND`` STATICALLY, and a module carrying no such module-level literal
+#: yields ``[]``, so the marker records an empty ``paused_op_kinds`` and the gate's paused
+#: branch -- a membership test against that set -- refuses nothing. Measured: the union
+#: ``write_gate._load_paused_op_kinds`` computes over such a marker is empty. So "nothing can
+#: lift it" was a universal asserted from a single measured case, which is the same mistake as
+#: the trial-route claim this sentence exists to correct. It now says what is true of the
+#: sentence's own knowledge and routes the rest to a person.
 RETRIAL_NEXT_STEP = (
     f"Run {HEALTH_OVERALL_COMMAND} from your project's top folder. It prints the exact "
     "command that records your decision to leave this capability switched off -- run that "
     "and this is settled, and the capability stays off. Having it work again is a separate "
-    "thing and needs the switch-off lifted first, which nothing in this version can do for "
-    "you; ask your assistant if that is what you want."
+    "thing: it has to be switched back on first, and that is not something this step can do "
+    "for you. Ask your assistant to look at it with you if that is what you want."
 )
 
 #: Kept as its own name because released bundles, tests and operator-facing surfaces refer to

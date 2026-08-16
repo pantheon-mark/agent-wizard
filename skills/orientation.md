@@ -32,7 +32,14 @@ After reading, tell the operator in one short paragraph -- plain language, no ja
 
 Never present a bare menu of options. If there genuinely is more than one reasonable next step, pick the one you recommend, say why in a few words, and mention the others are available if they prefer -- but lead with the single recommendation.
 
-If — and only if — the health check's `normal_status_allowed` is `true` and nothing else is blocked, say plainly that the system is ready and give the one next step. If `normal_status_allowed` is `false`, lead with the pending action it names (a paused/red capability to rebuild, or an interrupted run to resume) in plain language — never report all-clear over a switched-off capability.
+If — and only if — the health check's `normal_status_allowed` is `true` and nothing else is blocked, say plainly that the system is ready and give the one next step. If `normal_status_allowed` is `false`, lead in plain language with what it names — **never report all-clear over a switched-off capability.**
+
+Two different things make it `false`, and they call for different sentences:
+
+- **A pending action** — anything in `red_capabilities`, a capability in `capability_decision.pending`, or an interrupted run in `orphaned_runs`. Lead with it as the one next step. For a capability under `capability_decision.pending` the operator is being asked whether to leave it off for good; `capability_decision.actions` holds the exact command that records their answer, so relay that command rather than writing one.
+- **A capability that is simply off by the operator's own decision** — anything in `operator_disabled_capabilities`. Nothing is waiting on them for it. Say it is off because they decided that, in one sentence, and give the next step for whatever else is actually open. Do not ask them to rebuild it, do not raise it as a problem, and do not repeat it every session as though it were unresolved — it is resolved; it is just off.
+
+Do not tell the operator a switched-off capability will come back once it is rebuilt and re-accepted. That is untrue for one they chose to leave off, and untrue for one switched off because an approval was withdrawn — the trial a fresh approval needs is a write the switch-off refuses. If nothing names a way back, say so plainly.
 
 ## If a trial was interrupted
 

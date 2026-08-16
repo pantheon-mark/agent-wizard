@@ -1181,18 +1181,31 @@ def check_capabilities(project_root: Any) -> List[Dict[str, Any]]:
         "violations": List[str], "paused": bool, "pending_migration": bool,
         "state_read_error": bool, "acceptance_stale": bool,
         "identity_twin_of": Optional[str], "operator_message": Optional[str],
-        "health": "green" | "red" | "pending" | "identity_conflict"}``
+        "health": "green" | "red" | "pending" | "identity_conflict"
+                  | "operator_disabled"}``
 
     ``health == "red"`` iff (NOT importable) OR (NOT scanner_clean) OR paused
-    OR pending_migration OR state_read_error OR acceptance_stale; else ``"green"`` -- EXCEPT for a
+    OR pending_migration OR state_read_error OR acceptance_stale; else ``"green"`` -- with TWO
+    exceptions, and the second one is newer than this paragraph's original wording.
+
+    (Cut 1.11) ``"operator_disabled"`` -- a capability whose ONLY red cause is that it is
+    paused, and whose waiting keep-disabled decision the operator has terminally settled. Every
+    other red cause still wins: an unimportable or scanner-red module, an unreadable state file
+    or a stale acceptance reads ``"red"`` regardless of the decision, so a decision can never
+    mask a defect. It is NOT green (it does not run, and it stays in ``paused_capabilities``)
+    and it is NOT counted in ``overall_status``'s ``red_capabilities`` (nothing is waiting on
+    anyone) -- but it still withholds ``normal_status_allowed``, because a capability that is
+    off is not running. See ``HEALTH_OPERATOR_DISABLED``.
+
+    And EXCEPT for a
     descriptor-only capability_id (no source file) that is an identity TWIN of some OTHER,
     already-built canonical capability (Task A4 / F-72; see ``_find_identity_twin`` and the module
     docstring's "Identity-twin classification" section): that shape reports ``"pending"`` (no
     recorded state of its own -- tombstone-eligible) or ``"identity_conflict"`` (carries real
     state -- blocked, needs a person to merge) instead of ``"red"``. ``identity_twin_of`` names the
     OTHER canonical id it collides with (``None`` for every other record); ``operator_message`` is
-    a plain-language explanation of what to do, populated ONLY for those two states (``None``
-    otherwise).
+    a plain-language explanation of what to do, populated for those two states and for
+    ``"operator_disabled"`` (``None`` otherwise).
 
     ``acceptance_stale`` (Task B2b-fix, Critical 2) is True iff the capability is currently
     ``accepted`` and ``lifecycle_state.acceptance_hash_is_stale`` reports its code changed since
@@ -1466,12 +1479,19 @@ def check_capabilities_with_self_heal(project_root: Any) -> List[Dict[str, Any]]
 def overall_status(project_root: Any = ".") -> Dict[str, Any]:
     """A typed, below-the-LLM honest-status object for session-start.
 
-    ``normal_status_allowed`` is True ONLY when every capability is green AND
-    no run envelope is non-finalized AND (Cut 1.5 / v0.19.0, Task A) there is no
+    ``normal_status_allowed`` is True ONLY when every capability is green AND no capability
+    is PAUSED AND no run envelope is non-finalized AND (Cut 1.5 / v0.19.0, Task A) there is no
     OPEN bespoke-writer external-write bypass anywhere in this project AND no trial
     is interrupted AND nothing is outstanding under ``suppressed_invocations``. The
     agent may not report "everything is running normally" unless this is True
     (relay-verbatim convention).
+
+    The paused conjunct is named explicitly because it stopped being implied. It used to
+    follow from "every capability is green"; a capability the operator has terminally decided
+    to leave switched off is now neither green nor counted in ``red_capabilities``, and
+    without this conjunct that produced a green all-clear over a capability that is off. WHAT
+    IS OUTSTANDING and WHAT IS RUNNING are two different questions and this object answers
+    them separately: see ``capability_decision`` for the first and this flag for the second.
 
     The open-bespoke-writer block is PROJECT-WIDE and attribution-free: any open
     bespoke-writer migration entry (a hand-rolled write path that bypasses the
@@ -1898,7 +1918,30 @@ def overall_status(project_root: Any = ".") -> Dict[str, Any]:
         decision_read_error = True
         decision_pending, decision_actions, decided_off = [], {}, []
 
-    normal_ok = ((not red) and (not orphaned) and (not any_open_bypass)
+    # ★ `not paused` IS A RESTORATION, NOT A NEW GATE, AND IT IS HERE BECAUSE THIS TASK
+    # BROKE THE IMPLICATION IT RESTORES.
+    #
+    # Before the keep-disabled exit existed, `paused` implied non-green implied a member of
+    # `red`, so this expression already withheld the all-clear over every switched-off
+    # capability without naming it. Dropping `operator_disabled` out of `red` broke that chain
+    # silently, and the measured consequence was `normal_status_allowed: True` for a project
+    # with a capability switched off -- which the emitted orientation prose forbids in those
+    # words ("never report all-clear over a switched-off capability") and which is simply
+    # false: a capability that is off is not running, whoever decided it should be off.
+    #
+    # TWO QUESTIONS WERE CONFLATED AND ARE NOW SEPARATE, which is the whole correction:
+    #   * "is anything WAITING on the operator?" -- `red_capabilities` and
+    #     `capability_decision.pending`. A settled decision drops out of both, and that is what
+    #     the keep-disabled exit is for: the standing alarm nobody could clear is gone.
+    #   * "may an agent say everything is running NORMALLY?" -- this expression. A settled
+    #     decision does NOT make that sentence true, because the capability is still off.
+    # Answering the second question with the first one's answer is what produced a green
+    # all-clear over a switched-off capability.
+    #
+    # Keyed on `paused` rather than on `operator_disabled_capabilities` deliberately: it states
+    # the invariant the orientation prose states, and it cannot be broken again by some future
+    # health value also dropping out of `red`.
+    normal_ok = ((not red) and (not paused) and (not orphaned) and (not any_open_bypass)
                  and (not trial_outstanding) and (not suppression_outstanding))
     return {
         "overall": "green" if normal_ok else "red",
