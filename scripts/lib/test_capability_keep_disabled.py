@@ -849,13 +849,66 @@ class TheEmittedProseMatchesWhatTheStatusMeans(unittest.TestCase):
             self.assertIn("operator_disabled_capabilities", text, relpath)
             self.assertIn("capability_decision", text, relpath)
 
+    #: The two session-start surfaces whose instruction outranks everything else the agent
+    #: reads. Declared once; every assertion below sweeps both.
+    _PRECEDENCE_SURFACES = ("templates/root/CLAUDE.md", "skills/orientation.md")
+
     def test_neither_surface_still_claims_a_pause_lifts_on_rebuild_and_re_accept(self):
         """I-2: the falsity corrected in `lifecycle_state` survived verbatim in the more
-        precedence-bearing copy. A capability the operator decided to leave off does not come
-        back on a rebuild, and one switched off by a withdrawal cannot re-trial at all."""
-        for relpath in ("templates/root/CLAUDE.md", "skills/orientation.md"):
+        precedence-bearing copy — a capability the operator decided to leave off does not come
+        back on a rebuild."""
+        for relpath in self._PRECEDENCE_SURFACES:
             self.assertNotIn("switched off until rebuilt + re-accepted", self._text(relpath),
                              relpath)
+
+    def test_neither_surface_forbids_stating_the_route_that_really_exists(self):
+        """N-1. The I-2 correction replaced one over-broad universal with its mirror image: an
+        UNQUALIFIED "never tell the operator a switched-off capability comes back once it is
+        rebuilt and re-accepted", justified by two cases only. For a capability safe-paused by
+        a gate violation that route is real — it is the stated purpose of
+        `rebuild-paused-capability.md`, the first bullet of `add-capability.md`, and the
+        frozen refusal in `write_gate.py` — so the highest-precedence instruction was
+        forbidding the agent from stating a true way back.
+
+        Asserted as ABSENCE OF THE UNIVERSAL plus PRESENCE OF THE POSITIVE CASE, because
+        absence alone would also pass on a file that simply said nothing."""
+        for relpath in self._PRECEDENCE_SURFACES:
+            text = self._text(relpath)
+            for universal in ("Never tell the operator a switched-off capability comes back "
+                              "once it is rebuilt and re-accepted",
+                              "Do not tell the operator a switched-off capability will come "
+                              "back once it is rebuilt and re-accepted"):
+                self.assertNotIn(universal, text, relpath)
+            self.assertIn("depends on", text, relpath)
+            self.assertIn("rebuild-paused-capability", text, relpath)
+            self.assertIn("fresh trial and a fresh approval", text, relpath)
+
+    def test_neither_surface_asserts_the_refused_trial_as_a_universal(self):
+        """N-1b, and it is the sharper half: both new sentences also asserted "the trial a
+        fresh approval needs is a write the switch-off refuses" AS A UNIVERSAL — falsified by
+        exactly the empty-``paused_op_kinds`` shape whose universal M-2 forced out of
+        `lifecycle_state` IN THE SAME COMMIT. The mistake was retracted from one surface and
+        written into two higher-precedence ones at once. Re-measured here rather than argued,
+        and then asserted as the absence of the clause."""
+        self.assertEqual(
+            write_gate._load_paused_op_kinds(str(self._empty_op_kinds_marker_dir())),
+            frozenset(),
+            "a marker recording no paused_op_kinds blocks nothing, so 'the pause refuses the "
+            "trial' cannot be stated universally")
+        for relpath in self._PRECEDENCE_SURFACES:
+            text = self._text(relpath)
+            for universal in ("is itself a write that the switch-off refuses",
+                              "is a write the switch-off refuses"):
+                self.assertNotIn(universal, text, relpath)
+            self.assertIn("pause record blocks", text, relpath)
+
+    def _empty_op_kinds_marker_dir(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        root = Path(self._tmp.name)
+        _write(root, f"{PAUSED_DIR_REL}/{CAP_ID}.json",
+               json.dumps({"mechanism_id": CAP_ID, "paused_op_kinds": []}) + "\n")
+        return root / PAUSED_DIR_REL
 
     def test_the_skills_do_not_read_a_queue_entry_as_proof_of_outstanding_work(self):
         """I-3: the entry is retained on purpose (removing it would unpause), so an entry's

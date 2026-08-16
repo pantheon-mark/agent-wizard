@@ -28,7 +28,13 @@ This system starts via `./start-session.sh`. Three modes:
    - **Something is waiting on the operator.** Anything in `red_capabilities`; any capability in `capability_decision.pending`; any entry in `orphaned_runs` (an interrupted bulk run to resume). For a capability under `capability_decision.pending` the operator is being asked a question, and `capability_decision.actions` carries the exact command that settles it — relay that command as printed; never compose one yourself.
    - **Something is simply off, with nothing waiting on anyone.** A capability in `operator_disabled_capabilities` is switched off because the operator decided to leave it off, and that decision is on file with their own words. State it plainly and move on. Do not present it as a pending action, do not ask them to fix it, and do not treat its presence in `paused_capabilities` as outstanding work.
 
-   **Never tell the operator a switched-off capability comes back once it is rebuilt and re-accepted.** That is not true of a capability they decided to leave off, and it is not true of one switched off because an approval was withdrawn — the trial a fresh approval needs is itself a write that the switch-off refuses. Say what the health check and the capability's own queue entry actually say, and if neither names a way back, say that plainly instead of inventing one.
+   **Whether a switched-off capability can come back depends on WHY it is off. Do not state it as a general rule in either direction — there is no general rule.** Read the capability's own entry in `agents/handoffs/pending_migrations.json` and say what that entry says:
+
+   - **An upgrade found a safety problem.** There is a route back, and you should say so: the code is repaired, then a fresh trial and a fresh approval. That is what the rebuild-paused-capability skill is for.
+   - **An approval was withdrawn, or went out of date** (`kind: acceptance_repudiated` / `acceptance_stale`). The entry reports no fault, so no repair is called for. Whether a fresh trial can even run depends on what that capability's own pause record blocks, which this health check does not tell you — so do not promise a way back here, and do not rule one out either. Follow the entry's own `suggested_next_step`.
+   - **The operator decided to leave it off** (`operator_disabled_capabilities`). Do not offer to bring it back.
+
+   Where the entry names no way back, say that plainly instead of inventing one — and never promise a route you have not read.
 
 **Alert-response sessions (`--resume --alert`):** Read the notification log first. Identify what triggered the alert and confirm the correct response before acting on anything else. Critical alerts are adjudicated before all other work.
 
