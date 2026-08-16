@@ -461,10 +461,21 @@ _STALE_PAUSE_RECORD_ROUTE = (
 #: NOT the blockage, it is the SAFE STATE. Nothing here has to be cleared.
 #:
 #: SO WHAT IS ACTUALLY MISSING IS KNOWLEDGE, AND THAT IS WHAT IT ROUTES TO. It says which
-#: files hold the capability off, that nothing outstanding says why, that the two possible
-#: reasons mean different things and only one of them is about the code, and that the
-#: record which would say has gone. Then it hands that to a person. It does NOT go silent:
+#: files hold the capability off, that nothing outstanding says why, and that the record
+#: which would have said has gone. Then it hands that to a person. It does NOT go silent:
 #: going silent restores the exact no-exit state this route was added to close.
+#:
+#: ★ AND IT ENUMERATES NO CAUSES, WHICH IS THE SECOND CORRECTION THIS SENTENCE HAS TAKEN.
+#: The first repair of it said "there are two different reasons a capability ends up
+#: switched off -- a safety problem found in its code, or an approval you took back".
+#: That is a THIRD false claim authored by the fix for the second: the capability-scoped
+#: kinds on this queue are not two. `missing_evidence_predicates` -- a contract upgrade
+#: adding a required adapter evidence predicate -- is one more, and once its entry is
+#: closed THIS is the branch that fires, handing the operator an enumeration fitting
+#: neither named case. A sentence rendered where the cause is unknowable must not
+#: enumerate the causes; the two clauses either side of it (nothing outstanding says why;
+#: the record that would have said is gone) are true at this branch and survive, because
+#: any OPEN entry is caught by the disposition before this one.
 #:
 #: The class is deliberately NOT guessed from the marker's shape. A marker recording no
 #: build-time cause is what a consent pause looks like -- and also what a delete-then-
@@ -485,14 +496,12 @@ _STALE_PAUSE_RECORD_ROUTE = (
 _PAUSED_CAPABILITY_NO_OPEN_ITEM_ROUTE = (
     "`{subject}` is switched off: its ability to make changes outside your project has "
     "been switched off, and the records at {records} are what hold it that way. Nothing "
-    "left outstanding says why it was. That matters, because there are two different "
-    "reasons a capability ends up switched off -- a safety problem found in its code, or "
-    "an approval you took back or that went out of date -- they call for different "
-    "things, only one of them is about the code, and the record that would say which one "
-    "this was is no longer there. So this is not something to tidy away: ask your "
-    "assistant to work out which it was with you, from the project's own history, before "
-    "anything here is changed. Either way, switching this capability back on is a "
-    "separate approval from you, and it stays off until you give one")
+    "left outstanding says why it was -- the record that would have said is no longer "
+    "there. Why it was switched off is what decides whether anything should change here, "
+    "and that is not something this can work out for you, so it is not something to tidy "
+    "away either: ask your assistant to work it out with you from the project's own "
+    "history first. Either way, switching this capability back on is a separate approval "
+    "from you, and it stays off until you give one")
 
 #: What to say about an unreadable record of SUPPRESSED SCHEDULED RUNS -- a
 #: separate declared route, not a reuse of the one above.

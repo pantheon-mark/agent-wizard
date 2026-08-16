@@ -25,8 +25,10 @@ What is asserted here
 * every capability in ``paused_capabilities`` has EXACTLY ONE entry in
   ``paused_capability_exit["actions"]`` -- never a silent omission, because absence reads
   as "nothing to do";
-* each class's exit is the SAME STRING the surface that owns it already renders, relayed
-  rather than re-composed;
+* every exit comes from the one module entitled to produce it and none is composed at the
+  call site -- which is not the same as "every string already existed": three dispositions
+  re-key a string rendered earlier in the same call, two are first renders of a registry
+  route;
 * and the printed bytes, run through ``/bin/sh`` from the project root, move the state.
 
 Every fixture is written at the real emitted relative paths inside a fresh
@@ -55,6 +57,7 @@ from external_write import write_gate  # noqa: E402
 
 CAP_ID = "demo"
 CAP_RELPATH = f"agents/capabilities/{CAP_ID}_capability.py"
+ADAPTER_RELPATH = "agents/adapters/demo_adapter.py"
 OP_KIND = "demo.write"
 QUEUE_REL = "agents/handoffs/pending_migrations.json"
 DESCRIPTOR_REL = "security/capability_descriptors.json"
@@ -99,6 +102,25 @@ def _consent_entry():
             "kind": lifecycle_state.RETRIAL_KIND_REPUDIATED,
             "reason": lifecycle_state.REPUDIATION_RETRIAL_REASON,
             "suggested_next_step": lifecycle_state.RETRIAL_NEXT_STEP,
+            "status": "pending"}
+
+
+def _missing_predicates_entry():
+    """Field-for-field the shape ``upgrade_reconcile`` writes for this kind — a real
+    producer-written entry that is NOT a bypass, on the same shared queue."""
+    return {"mechanism_id": CAP_ID, "writer_relpath": ADAPTER_RELPATH,
+            "entrypoint_relpath": None, "requested_at": "2026-08-13T12:05:38Z",
+            "from_version": "v0.23.0", "to_version": "v0.24.0",
+            "kind": "missing_evidence_predicates",
+            "missing_predicates": ["prestate_snapshot_diff_v1"],
+            "reason": ("a contract upgrade added a required adapter evidence predicate "
+                       "(prestate_snapshot_diff_v1) this capability's adapter did not "
+                       "declare"),
+            "suggested_next_step": (
+                "Use the rebuild-paused-capability flow: implement the real "
+                "prestate_snapshot_diff_v1 predicate method(s) auto-scaffolded in "
+                f"{ADAPTER_RELPATH} (they currently raise NotImplementedError), then let "
+                "that flow carry this capability through proof and acceptance again."),
             "status": "pending"}
 
 
@@ -348,6 +370,29 @@ class EveryPausedCapabilityHasExactlyOneNamedExit(unittest.TestCase):
             self.assertNotIn("will not write anything", text)
             self.assertIn("ability to make changes outside your project", text)
 
+    def test_the_no_open_item_route_enumerates_no_causes(self):
+        """It must not tell the operator there are exactly two reasons, because at THIS
+        branch it cannot know that there are.
+
+        The branch is reached when nothing outstanding explains the pause, and the
+        capability-scoped queue kinds are not two. `missing_evidence_predicates` is a
+        third, written by the upgrade for a capability whose adapter is missing a newly
+        required evidence predicate -- and once that entry is closed, this is the branch
+        that fires. An enumeration that fits neither of the two named cases is a fresh
+        false claim, authored by the fix that removed the previous one.
+
+        What survives is what IS true at this branch: nothing outstanding says why, and
+        the record that would say is gone -- both hold because any OPEN entry is caught
+        by disposition 4 before reaching here."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(tmp, entries=[], queue_file=False)
+            text = self._assert_complete(self._status(root))[CAP_ID]
+            for enumeration in ("two different reasons", "two reasons",
+                                "only one of them is about the code"):
+                self.assertNotIn(enumeration, text, enumeration)
+            self.assertIn("Nothing left outstanding says why", text)
+            self.assertIn("no longer there", text)
+
     def test_the_records_the_route_names_are_the_ones_that_actually_hold_it(self):
         """RUN IT: the naming is a CLAIM, and this is the claim being true.
 
@@ -423,6 +468,49 @@ class EveryPausedCapabilityHasExactlyOneNamedExit(unittest.TestCase):
             self.assertEqual(status["paused_capabilities"], [])
             self.assertEqual(status["paused_capability_exit"]["actions"], {})
             self.assertFalse(status["paused_capability_exit"]["read_error"])
+
+    def test_a_non_bypass_queue_kind_is_not_described_as_an_unrepaired_bypass(self):
+        """Disposition 4 must be KIND-AWARE, and the map it used was not.
+
+        `missing_evidence_predicates` is a real producer-written kind: a contract upgrade
+        added a required adapter evidence predicate the capability's adapter did not
+        declare. Its producer says in terms that *"there is no bypass violation here --
+        this capability's write path is unchanged and still gate-conformant"*, and the
+        entry carries its own correct next step (implement the scaffolded predicate).
+
+        Two maps are built from the same loop over the same entries. `descriptions` is
+        kind-aware; the mechanism_id-keyed ACTION map is kind-blind, so reading it handed
+        this capability "rebuild it so it routes through the sanctioned bulk path" -- the
+        one instruction that is false for it. That is the same defect class, on the same
+        surface, that was already repaired once for the relpath-keyed description map
+        while its sibling was left blind."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(tmp, entries=[_missing_predicates_entry()])
+            _write(root, ADAPTER_RELPATH, '"""Adapter."""\n')
+            status = self._status(root)
+            actions = self._assert_complete(status)
+            text = actions[CAP_ID]
+            self.assertNotIn("external-write bypass is unrepaired", text)
+            self.assertNotIn("sanctioned bulk path", text)
+            # It gets the entry's OWN recorded next step -- the same string the
+            # kind-aware description map already carries for that writer.
+            self.assertEqual(
+                text,
+                status["open_external_write_bypass"]["descriptions"][ADAPTER_RELPATH])
+            self.assertIn("prestate_snapshot_diff_v1", text)
+
+    def test_a_real_bypass_still_gets_the_bypass_action(self):
+        """The other direction of the same predicate — this is what stops the fix above
+        from being "describe everything as its own next step", which would lose the
+        registry-rendered repair for the case it IS right for."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(tmp, entries=[_contract_entry()], src=DIRTY_SRC)
+            status = self._status(root)
+            actions = self._assert_complete(status)
+            self.assertIn("external-write bypass is unrepaired", actions[CAP_ID])
+            self.assertEqual(
+                actions[CAP_ID],
+                status["open_external_write_bypass"]["actions"][CAP_RELPATH])
 
     def test_no_exit_ever_routes_the_operator_to_add_capability(self):
         """The F-77 dead end, carried forward to the surface that now owns the route.

@@ -1550,11 +1550,13 @@ def overall_status(project_root: Any = ".") -> Dict[str, Any]:
     of ``paused_capabilities``, never a silent omission.
 
     EVERY STRING COMES FROM THE ONE PLACE ENTITLED TO PRODUCE IT, which is the property
-    that matters and is not the same as "every string already existed". Three of the five
-    dispositions RELAY a string another surface has already rendered this call; the other
-    two -- the unreadable-source route and the nothing-outstanding route -- are FIRST
-    renders, and both come from the state->action registry rather than being composed
-    here. Nothing in this function authors an instruction.
+    that matters and is not the same as "every string already existed". Two of the five
+    dispositions RE-KEY a string already rendered earlier in this same call (the waiting
+    keep-disabled command, and the kind-aware sentence for an open queue item). The other
+    three CALL a renderer -- the unreadable-source route, the nothing-outstanding route,
+    and this module's own settled-decision sentence, which is a function invoked here, not
+    a value looked up. What holds across all five is that the renderer is always the module
+    entitled to produce that sentence. Nothing in this function authors an instruction.
 
     ``actions`` is the field to relay; ``read_error`` means the class could not be
     established this read and every entry routes to a person instead.
@@ -1622,6 +1624,9 @@ def overall_status(project_root: Any = ".") -> Dict[str, Any]:
     # surface and the bypass surface cannot disagree about the way out of the same
     # writer's state.
     bypass_actions_by_mechanism_id: Dict[str, str] = {}
+    #: The KIND-AWARE sentence, keyed the same way. See where it is populated for why the
+    #: blind one is not enough for every consumer.
+    bypass_descriptions_by_mechanism_id: Dict[str, str] = {}
     bypass_read_error = False
     try:
         bypass_writer_relpaths = _ext_write_state.open_bespoke_writer_relpaths(str(project_root))
@@ -1668,6 +1673,22 @@ def overall_status(project_root: Any = ".") -> Dict[str, Any]:
                 _mech = _e.get("mechanism_id")
                 if isinstance(_mech, str) and _mech:
                     bypass_actions_by_mechanism_id[_mech] = bypass_actions[_relpath]
+                    # THE KIND-AWARE SENTENCE, reached by the same declared key. Two
+                    # maps, one render each, no third rendering: this is the `descriptions`
+                    # value above re-keyed, exactly as the line before it re-keys `actions`.
+                    #
+                    # WHY BOTH EXIST RATHER THAN ONE. They answer different questions and
+                    # a caller must pick deliberately. `actions` is the writer-STATE route
+                    # and is correct wherever the entry really is a bespoke-writer bypass.
+                    # `descriptions` is that same string for a real bypass and the ENTRY'S
+                    # OWN recorded next step for anything else sharing this queue --
+                    # `missing_evidence_predicates`, for one, whose producer says in terms
+                    # that "there is no bypass violation here". Handing that entry the
+                    # bypass route tells an operator to rebuild a bypass that does not
+                    # exist. The relpath-keyed pair already drew this distinction and the
+                    # mechanism_id-keyed side had only the blind half.
+                    bypass_descriptions_by_mechanism_id[_mech] = \
+                        bypass_descriptions[_relpath]
         bypass_blocking_relpaths = sorted({
             str(e.get("writer_relpath"))
             for e in _ext_write_state.blocking_bespoke_writer_migrations(str(project_root))})
@@ -1957,11 +1978,14 @@ def overall_status(project_root: Any = ".") -> Dict[str, Any]:
     # NEW -- all three inputs are already computed above -- and it AUTHORS NO SENTENCE.
     # Be precise about the second half, because the loose version of it ("each exit is
     # the same string its owning surface already rendered") is false for two of the five:
-    # dispositions 2, 3 and 4 RELAY a string produced earlier in this same call, while
-    # dispositions 1 and 5 are FIRST renders of registry routes. The invariant that
-    # actually holds, and the one this key's trustworthiness rests on, is that every
-    # string comes from the single module entitled to produce it and none is composed at
-    # this call site. A second render of any of them would be the defect.
+    # dispositions 2 and 4 RE-KEY a string produced earlier in this same call, while 1, 3
+    # and 5 CALL a renderer here. Disposition 3 is the one to be careful about: it invokes
+    # `_operator_disabled_message` again rather than reading a value, so calling it a relay
+    # is loose -- one sentence before saying a second render would be the defect. It is
+    # not a second render: that function is this module's single source for that sentence
+    # and the per-capability record above calls the same one. The invariant that actually
+    # holds, and the one this key's trustworthiness rests on, is that every string comes
+    # from the single module entitled to produce it and none is composed at this call site.
     #
     # QUANTIFIED OVER `paused` ITSELF, and that is the property that makes this
     # trustworthy: EVERY paused capability gets an entry. A capability missing from the
@@ -1980,9 +2004,14 @@ def overall_status(project_root: Any = ".") -> Dict[str, Any]:
     #   3. a SETTLED consent decision — this module's own single-source sentence. Not a
     #      repair: nothing is outstanding, and offering one would ask again for a
     #      decision already on file in the operator's own words.
-    #   4. an open contract-class item — the bypass action, reached by the DECLARED
-    #      mechanism_id, which is the same rendering `open_external_write_bypass.actions`
-    #      hands over under its relpath key. One render, two keys onto it.
+    #   4. an open queue item for this capability — the KIND-AWARE sentence, reached by
+    #      the DECLARED mechanism_id: the registry's bypass route where the entry really
+    #      is a bespoke-writer bypass, and the entry's OWN recorded next step for any
+    #      other kind sharing this queue. Same rendering `open_external_write_bypass.
+    #      descriptions` hands over under its relpath key; one render, two keys onto it.
+    #      NOT the `actions` map, which is kind-blind and would tell a capability whose
+    #      adapter is merely missing a newly required evidence predicate to rebuild a
+    #      bypass its own producer says does not exist.
     #   5. otherwise nothing outstanding explains the pause — the declared registry
     #      route, naming every pause record and the actor. This is a REACHABLE state,
     #      not a defensive branch: the release reads the causes the marker records and
@@ -2005,8 +2034,8 @@ def overall_status(project_root: Any = ".") -> Dict[str, Any]:
             paused_exit_actions[_cap_id] = decision_actions[_cap_id]
         elif _cap_id in _settled_ids:
             paused_exit_actions[_cap_id] = _operator_disabled_message(_cap_id)
-        elif _cap_id in bypass_actions_by_mechanism_id:
-            paused_exit_actions[_cap_id] = bypass_actions_by_mechanism_id[_cap_id]
+        elif _cap_id in bypass_descriptions_by_mechanism_id:
+            paused_exit_actions[_cap_id] = bypass_descriptions_by_mechanism_id[_cap_id]
         else:
             paused_exit_actions[_cap_id] = (
                 state_actions.route_for_paused_capability_with_no_open_item(
@@ -2055,9 +2084,9 @@ def overall_status(project_root: Any = ".") -> Dict[str, Any]:
         # ★ THE FIELD TO RELAY: `actions`. Exactly one entry per member of
         # `paused_capabilities`, never a silent omission (absence reads as "nothing to
         # do"). Every value comes from the one module entitled to produce it and none is
-        # composed here: three dispositions relay a string rendered earlier in this same
-        # call, two are first renders of a registry route. See the block above the return
-        # for all five and the order they are decided in.
+        # composed here: two re-key a string rendered earlier in this same call, three
+        # call the module that owns the sentence. See the block above the return for all
+        # five and the order they are decided in.
         #
         # `read_error` True means a source this classification depends on could not be
         # read, so every entry is a route to a person rather than an exit this read

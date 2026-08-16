@@ -1332,8 +1332,9 @@ class TestPausedOpKindDenyBranch(unittest.TestCase):
         #
         # WHY IT MOVED. Pointing at the rebuild flow was right for ONE of the two
         # pause classes and wrong for the other, and this branch cannot tell them
-        # apart: its whole input is the UNION of every marker's op_kind strings -- no
-        # capability id, no marker, no class. So "repair it and re-accept it" was a
+        # apart: the decision is a membership test of `op.op_kind` against the UNION of
+        # every marker's op_kind strings, and nothing else reaches it -- no capability
+        # id, no marker, no class. So "repair it and re-accept it" was a
         # dead end too, for a capability whose approval was withdrawn or went stale,
         # which has no route back to running at all. A second dead end, in the same
         # sentence, for the other half of the population.
