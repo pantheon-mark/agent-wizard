@@ -1960,7 +1960,14 @@ class TestS253ContractDelta(unittest.TestCase):
         # the upgrade inserts into a paused wrapper invokes this file BY PATH as a
         # subprocess, so omitting it means every suppressed run is silently not
         # recorded -- the exact state a real project sat in for nine days.)
-        self.assertEqual(len(agent_emitter._EXTERNAL_WRITE_LIB_FILES), 54)
+        # (Count updated to 55 by the terminal keep-disabled exit, which enrolled
+        # capability_keep_disabled.py -- the operator's decision that a switched-off
+        # capability stays off, and the only thing that can settle a consent-class
+        # re-trial entry. `capability_health` hard-imports it at module scope, so
+        # omitting it is a ModuleNotFoundError on the operator's first orientation;
+        # and without it a withdrawn approval holds the project non-green forever
+        # with the way out named by nothing the project has.)
+        self.assertEqual(len(agent_emitter._EXTERNAL_WRITE_LIB_FILES), 55)
 
     def test_emit_set_lists_the_cut19_acceptance_repudiation_entrypoint(self):
         # Cut 1.9 Task 13: acceptance_repudiation.py must be enrolled, or the operator

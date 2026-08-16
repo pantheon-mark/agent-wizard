@@ -415,7 +415,9 @@ def is_valid_acceptance_record(rec: Any, capability_id: str, phase_id: str) -> b
       * ``check_completion`` -- ``lifecycle_state``'s audit conjunct;
       * ``repudiate_acceptance`` -- ``lifecycle_state``'s is-there-anything-live-to-take-back
         guard;
-      * ``check_capability_invariants`` -- the emitted self-QA battery's audit check.
+      * ``check_capability_invariants`` -- the emitted self-QA battery's audit check;
+      * ``authorization_snapshot`` -- ``capability_keep_disabled``'s record of the causal
+        acceptance/withdrawal the operator is deciding against.
 
     The delegation itself is asserted structurally by test as well. Without it this predicate
     and the reducer would be two implementations of the same question with nothing forcing them

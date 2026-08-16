@@ -377,6 +377,16 @@ _EXTERNAL_WRITE_LIB_FILES = (
     # trust file as the only way out. That is the dead-end shape this cut exists to
     # remove, recreated by an emit-set omission.
     "acceptance_repudiation.py",
+    # capability_keep_disabled.py (Cut 1.11) — the operator's terminal decision that a
+    # switched-off capability STAYS switched off, and the only thing that can settle a
+    # consent-class re-trial entry. `capability_health.py` imports it AT MODULE SCOPE (the
+    # session-start status renders the decision's command and lists what has been decided), so
+    # omitting it is a raw ModuleNotFoundError on the operator's first orientation rather than
+    # a degraded feature. And what it carries is the exit itself: without it a capability whose
+    # approval was withdrawn holds the project non-green forever, with the queue entry's own
+    # next-step text naming a command the project does not have — the dead-end shape this cut
+    # exists to remove, recreated by an emit-set omission.
+    "capability_keep_disabled.py",
     # suppressed_invocation.py — the durable record of an entrypoint pause
     # guard FIRING. `capability_health.py` (already enrolled above) imports it at
     # MODULE SCOPE for the session-start surface that reports a stopped scheduled

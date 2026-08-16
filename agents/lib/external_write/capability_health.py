@@ -308,9 +308,37 @@ from external_write.capability_identity import (  # noqa: E402
 )
 from external_write.lifecycle_state import (  # noqa: E402
     acceptance_hash_is_stale,
+    is_retrial_family_entry,
     reconcile_state,
     ReconcileStateError,
 )
+# The operator's terminal keep-disabled decision: the records, the join that decides whether
+# one still binds, and the ONE renderer of the command that records one. Imported rather than
+# re-derived — this surface must not carry a second opinion about whether a decision is
+# settled, and it must never compose that command itself. It imports `lifecycle_state`, which
+# this module already imports above, and nothing imports this module back, so no cycle.
+from external_write import capability_keep_disabled  # noqa: E402
+# The ONE spelling of this module's own operator invocation, declared in the manifest because
+# `lifecycle_state` names it too and cannot import this module (it is imported BY it). The
+# `--overall` flag below is pinned equal to the flag inside that string by test.
+from external_write.command_manifest import HEALTH_OVERALL_COMMAND  # noqa: E402
+
+#: The composite session-start status invocation, as an operator is told to run it. Re-exported
+#: from the manifest so any surface reaching for it through this module gets the same string.
+HEALTH_CLI_COMMAND = HEALTH_OVERALL_COMMAND
+
+#: A capability that is switched OFF BY THE OPERATOR'S OWN TERMINAL DECISION, with nothing
+#: outstanding about it. It is NOT green — it does not run, and it is still listed as paused —
+#: and it is NOT red, because red means an unresolved problem and this one is resolved: the
+#: operator was asked and answered, and the answer was "leave it off". Treating a decided state
+#: as an unresolved one is how a session-start report becomes a standing alarm nobody can
+#: silence, which is the same alert-fatigue direction that made an operator-unpause command the
+#: wrong answer in the first place.
+#:
+#: It withholds nothing an unresolved state would withhold and grants nothing an accepted one
+#: would grant: `accepted` is untouched, the pause marker is untouched, and the write gate reads
+#: the marker exactly as before.
+HEALTH_OPERATOR_DISABLED = "operator_disabled"
 
 
 # ---------------------------------------------------------------------------
@@ -980,7 +1008,32 @@ def _is_paused(project_root: Path, capability_id: str,
     return False, read_error
 
 
-def _is_pending_migration(project_root: Path, capability_id: str) -> Tuple[bool, bool]:
+def _settled_keep_disabled_ids(project_root: Path) -> Set[str]:
+    """The capability ids whose waiting decision the operator has terminally settled.
+
+    FAIL-CLOSED BY EMPTINESS, and that is the whole of it. This set can only ever REMOVE a red
+    verdict — never add a green one — so an existing-but-unreadable decision store resolving to
+    the EMPTY set leaves every capability exactly as red as it was before this existed. There
+    is no direction in which an unreadable store makes something wrongly green.
+
+    ★ IT DELIBERATELY DOES NOT RAISE A read_error, AND THAT IS A CORRECTION MEASURED RATHER
+    THAN ASSUMED. It did, at first, folded into every capability's ``state_read_error``. A
+    mutation probe showed the fold was inert (the emptiness above already covers the case) --
+    and then showed what it was NOT inert about: one unparseable file turned an unrelated,
+    perfectly healthy capability RED, because this value is computed once per call and OR'd
+    into every record. A fail-closed check whose input set is one file must not be able to
+    brick a whole project's health read.
+
+    The unreadability is NOT swallowed: ``overall_status`` reports it on
+    ``capability_decision.read_error``, scoped to the surface it is actually about."""
+    try:
+        return set(capability_keep_disabled.settled_capability_decisions(str(project_root)))
+    except capability_keep_disabled.CapabilityKeepDisabledError:
+        return set()
+
+
+def _is_pending_migration(project_root: Path, capability_id: str,
+                          settled_ids: Optional[Set[str]] = None) -> Tuple[bool, bool]:
     """Returns ``(pending, read_error)``. ``pending`` is True iff
     ``agents/handoffs/pending_migrations.json`` carries an entry whose
     ``mechanism_id`` (or, defensively, ``capability_id``) equals
@@ -1013,6 +1066,20 @@ def _is_pending_migration(project_root: Path, capability_id: str) -> Tuple[bool,
         if not isinstance(entry, dict):
             continue
         if entry.get("mechanism_id") == capability_id or entry.get("capability_id") == capability_id:
+            # A re-trial entry the operator has TERMINALLY SETTLED is no longer a decision
+            # waiting on anybody, so it is no longer PENDING. It is deliberately not removed
+            # from the queue — see `capability_keep_disabled`'s docstring, where removing it is
+            # shown to be an unpause path — so "settled" has to be read here rather than
+            # inferred from the entry's absence.
+            #
+            # NARROWLY SCOPED, TWICE. Only an entry this predicate's own owner wrote
+            # (`is_retrial_family_entry`, the same single implementation the queue writer's
+            # replace clause uses) and only for a capability that is in the settled set. A
+            # contract-class repair ticket sharing this mechanism_id still reads as pending,
+            # which is right: that one is a build-time fact, not the operator's to settle.
+            if (settled_ids and capability_id in settled_ids
+                    and is_retrial_family_entry(entry, capability_id)):
+                continue
             return True, False
     return False, False
 
@@ -1089,6 +1156,17 @@ def _capability_acceptance_stale(project_root: Path, capability_id: str) -> bool
         return True
     except Exception:  # noqa: BLE001 - fail-closed, never let this crash the checker
         return True
+
+
+def _operator_disabled_message(capability_id: str) -> str:
+    """The plain-language line for a capability the operator decided to leave off.
+
+    It says the thing that is true and stops: this is off because they said so, nothing is
+    waiting on them, and it does not run. It does NOT say the capability is fine, and it does
+    not offer a way to switch it back on — there is none in this version, and naming an action
+    the system cannot perform is the failure this whole exit exists to remove."""
+    return (f"{capability_id} is switched off because you decided to leave it off. Nothing is "
+            "waiting on you for it, and it does not run.")
 
 
 def check_capabilities(project_root: Any) -> List[Dict[str, Any]]:
@@ -1188,6 +1266,10 @@ def check_capabilities(project_root: Any) -> List[Dict[str, Any]]:
     # exactly one canonical (unresolved -- a genuinely orphaned descriptor entry -- or
     # ambiguous) is also left as its own raw id, unchanged fail-closed behavior (see
     # TestDescriptorOnlyCapabilityWithNoSourceFile / TestPathConstantsAntiDrift below).
+    # ONE read of the keep-disabled decision store for this whole call, for the same
+    # consistent-snapshot reason the descriptor set is read once above.
+    settled_ids = _settled_keep_disabled_ids(root)
+
     identity_index = build_capability_index(str(root))
     resolved_descriptor_ids: Set[str] = set()
     for d_id in descriptor_ids:
@@ -1243,7 +1325,8 @@ def check_capabilities(project_root: Any) -> List[Dict[str, Any]]:
 
         cap_path = source_files.get(cap_id)
         paused, paused_read_error = _is_paused(root, cap_id)
-        pending_migration, migration_read_error = _is_pending_migration(root, cap_id)
+        pending_migration, migration_read_error = _is_pending_migration(
+            root, cap_id, settled_ids)
         state_read_error = paused_read_error or migration_read_error
         identity_twin_of: Optional[str] = None
         operator_message: Optional[str] = None
@@ -1307,12 +1390,23 @@ def check_capabilities(project_root: Any) -> List[Dict[str, Any]]:
                 importable = False
             acceptance_stale = _capability_acceptance_stale(root, cap_id)
 
-            health = (
-                "red"
-                if (not importable) or (not scanner_clean) or paused or pending_migration
-                   or state_read_error or acceptance_stale
-                else "green"
-            )
+            # (Cut 1.11) A capability the operator has terminally decided to leave SWITCHED OFF
+            # is neither green nor an unresolved problem. It reaches that state ONLY when the
+            # pause is the sole thing against it: a real defect — unimportable, scanner-red, an
+            # unreadable state file, a stale acceptance — still wins and still reads red, so a
+            # decision can never mask one. Note what is NOT in that list: `pending_migration`,
+            # which the settled decision is exactly what turns off, and `paused`, which is the
+            # state being decided about and must stay true (the marker is retained as a visible
+            # deny marker, and the write gate reads it as it always did).
+            red_causes = ((not importable) or (not scanner_clean) or state_read_error
+                          or acceptance_stale)
+            if red_causes or pending_migration:
+                health = "red"
+            elif paused and cap_id in settled_ids:
+                health = HEALTH_OPERATOR_DISABLED
+                operator_message = _operator_disabled_message(cap_id)
+            else:
+                health = "red" if paused else "green"
 
         records.append({
             "capability_id": cap_id,
@@ -1442,8 +1536,21 @@ def overall_status(project_root: Any = ".") -> Dict[str, Any]:
     ``suppressed_invocation``'s own docstring.
     """
     caps = check_capabilities_with_self_heal(project_root)
-    red = sorted({c["capability_id"] for c in caps if c.get("health") != "green"})
+    # NOT `!= "green"`, and the exception is a single named state rather than a general
+    # softening. `operator_disabled` means the operator was asked whether to leave a
+    # switched-off capability off, answered in their own words, and that answer is on file
+    # against the exact picture they were shown. Counting a DECIDED state as an unresolved one
+    # leaves the project permanently non-green with no act that could ever change it — a
+    # standing alarm the operator cannot silence by doing the right thing, which is the state
+    # this exit was built to remove. Every other non-green value (`pending`,
+    # `identity_conflict`, plain `red`) still counts, exactly as before.
+    red = sorted({c["capability_id"] for c in caps
+                  if c.get("health") not in ("green", HEALTH_OPERATOR_DISABLED)})
+    # Deliberately unchanged and deliberately NOT filtered: a decided capability is STILL
+    # PAUSED and still says so here. Settled never means invisible.
     paused = sorted({c["capability_id"] for c in caps if c.get("paused")})
+    operator_disabled = sorted({c["capability_id"] for c in caps
+                                if c.get("health") == HEALTH_OPERATOR_DISABLED})
     runs = run_envelope.nonfinalized_runs(project_root)
     orphaned = [{
         "run_id": s.run_id,
@@ -1745,6 +1852,52 @@ def overall_status(project_root: Any = ".") -> Dict[str, Any]:
     suppression_outstanding = bool(active_suppressions or unreadable_suppressions
                                    or suppressed_scan["scan_error"])
 
+    # ---------------------------------------------------------------------
+    # A DECISION THE OPERATOR OWES, AND THE EXACT COMMAND THAT SETTLES IT
+    #
+    # A capability whose approval was revoked for a CONSENT reason (they took it
+    # back, or their approved code moved under them) leaves a re-trial entry that
+    # holds the project non-green until somebody acts — and no machine may settle
+    # it, because settling somebody's consent is forging it. The entry's own
+    # `suggested_next_step` is the only thing that ever named a way out, and it
+    # lives ON the entry, so a correction to that sentence does not reach an entry
+    # already queued on a real project. This key does: it is rendered fresh, every
+    # read, from the current source.
+    #
+    # `actions` is THE FIELD TO RELAY — the paste-ready command, carrying the
+    # compare-and-swap reference for the picture as it is right now, rendered by the
+    # module that owns the command. Never compose one at a call site.
+    #
+    # FAIL-CLOSED: a queue or decision store that exists and cannot be read reports
+    # `read_error` and lists nothing, and the per-capability records above have
+    # already gone red on the same condition. An unreadable store must never read as
+    # "nothing pending" (hiding a decision the operator owes) nor as "decided"
+    # (presenting consent that is not on file).
+    decision_pending: List[str] = []
+    decision_actions: Dict[str, str] = {}
+    decided_off: List[Dict[str, Any]] = []
+    decision_read_error = False
+    try:
+        for _cap_id, _offer in sorted(
+                capability_keep_disabled.pending_capability_decisions(
+                    str(project_root)).items()):
+            decision_pending.append(_cap_id)
+            decision_actions[_cap_id] = _offer["command"]
+        for _cap_id, _record in sorted(
+                capability_keep_disabled.settled_capability_decisions(
+                    str(project_root)).items()):
+            decided_off.append({
+                "capability_id": _cap_id,
+                "decided_at": _record.get("decided_at"),
+                # The operator's own words, verbatim. This is the whole content of the
+                # decision, and a summary of it would be somebody else's account of what
+                # they said.
+                "operator_confirmation": _record.get("operator_confirmation"),
+            })
+    except capability_keep_disabled.CapabilityKeepDisabledError:
+        decision_read_error = True
+        decision_pending, decision_actions, decided_off = [], {}, []
+
     normal_ok = ((not red) and (not orphaned) and (not any_open_bypass)
                  and (not trial_outstanding) and (not suppression_outstanding))
     return {
@@ -1752,7 +1905,24 @@ def overall_status(project_root: Any = ".") -> Dict[str, Any]:
         "normal_status_allowed": normal_ok,
         "red_capabilities": red,
         "paused_capabilities": paused,
+        # The capabilities that are off BY THE OPERATOR'S OWN DECISION. A subset of
+        # `paused_capabilities` (they are still paused and still listed there), and
+        # deliberately absent from `red_capabilities` — see the comment on `red` above.
+        "operator_disabled_capabilities": operator_disabled,
         "orphaned_runs": orphaned,
+        # A DECISION WAITING ON THE OPERATOR about a switched-off capability, and the
+        # exact command that settles it. `pending` holds back normal status through
+        # `red_capabilities` (an open re-trial entry is still a pending migration);
+        # `decided_off` holds nothing back, which is the point of settling it. See
+        # the block above the return for the full rationale, including why this is
+        # rendered here rather than read off the queue entry's own stored sentence.
+        "capability_decision": {
+            "pending": decision_pending,
+            # ★ THE FIELD TO RELAY.
+            "actions": decision_actions,
+            "decided_off": decided_off,
+            "read_error": decision_read_error,
+        },
         # The distinct, named reason + the concrete file(s) to fix. Present (and, when
         # blocking, self-describing via this key's own name) so an agent reading this typed status
         # can name the open external-write bypass to the operator, not just report "not normal".

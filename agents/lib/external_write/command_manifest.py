@@ -419,6 +419,24 @@ def is_allowlist_eligible(entry) -> bool:
 # `test_the_enrolled_prefix_agrees_with_the_modules_own_constant`, which fails if
 # the two ever diverge.
 # ---------------------------------------------------------------------------
+#: The session-start health read, and the ONE spelling of it for any module in this
+#: package that has to tell an operator to run it.
+#:
+#: WHY IT IS DECLARED HERE rather than in ``capability_health`` itself, which is where
+#: it would naturally live: ``lifecycle_state`` names this command in the re-trial
+#: entry's own next-step text, and ``capability_health`` imports ``lifecycle_state`` at
+#: module scope -- so the constant cannot live in the module it points at without making
+#: that import a cycle. This module imports NOTHING from the package (it is a leaf by
+#: construction, so any module may import it), and it already owns the prefix half.
+#: ``capability_health`` re-exports it and asserts, in its own tests, that its own
+#: ``--overall`` flag really is a token of it -- the pin that fails on drift, which is the
+#: only thing that makes a spelling in two files safe.
+HEALTH_COMMAND_PREFIX = "python3 agents/lib/external_write/capability_health.py"
+#: The full invocation an operator is told to run: the project root, then the composite
+#: session-start status. The flag is spelled here and pinned against
+#: ``capability_health.CLI_FLAG_OVERALL`` by test, never assumed to agree.
+HEALTH_OVERALL_COMMAND = HEALTH_COMMAND_PREFIX + " . --overall"
+
 BASELINE_COMMANDS: Tuple[CommandEntry, ...] = (
     CommandEntry(
         name="capability_invariants",
@@ -431,7 +449,7 @@ BASELINE_COMMANDS: Tuple[CommandEntry, ...] = (
     ),
     CommandEntry(
         name="capability_health",
-        command_prefix="python3 agents/lib/external_write/capability_health.py",
+        command_prefix=HEALTH_COMMAND_PREFIX,
         command_class=READ_ONLY,
         writes_external=False,
         allowed_outputs=(
@@ -495,6 +513,19 @@ BASELINE_COMMANDS: Tuple[CommandEntry, ...] = (
     CommandEntry(
         name="repudiate-acceptance",
         command_prefix="python3 agents/lib/external_write/acceptance_repudiation.py",
+        command_class=LIVE_WRITE,
+        writes_external=True,
+        allowed_outputs=(),
+    ),
+    # The operator's terminal KEEP-DISABLED decision about a capability whose approval was
+    # revoked for a CONSENT reason. LIVE_WRITE for the authorization reason, not because it
+    # touches a vendor: what it writes is a record of the operator's own decision, and this
+    # class means "must always ask". It switches nothing on -- it records a decision to leave
+    # a capability switched off -- but under-stating a command that writes consent costs the
+    # operator's authority, which is the trade this class's own comment settles.
+    CommandEntry(
+        name="keep-capability-disabled",
+        command_prefix="python3 agents/lib/external_write/capability_keep_disabled.py",
         command_class=LIVE_WRITE,
         writes_external=True,
         allowed_outputs=(),

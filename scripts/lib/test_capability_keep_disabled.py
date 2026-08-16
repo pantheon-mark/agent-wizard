@@ -1,0 +1,783 @@
+"""The terminal KEEP-DISABLED exit for a re-trial-class queue entry.
+
+The state this file is about
+----------------------------
+A capability's approval is revoked for one of two CONSENT reasons -- the operator withdrew it
+(``acceptance_repudiated``), or their approved code moved under them (``acceptance_stale``) --
+and a re-trial entry lands on ``agents/handoffs/pending_migrations.json``. That entry holds the
+project non-green and holds the operator's decision pending, and NOTHING in this package could
+settle it: the machine may close a build-time repair ticket, but a machine settling an
+operator's consent is forging it.
+
+So the operator's own words settle it, and the capability STAYS OFF. The blocking condition is
+the OPEN ENTRY, not the capability being switched off -- switched off is the safe state.
+
+The line this file exists to hold
+----------------------------------
+**Nothing here unpauses anything.** The queue entry is never removed, the pause marker is never
+cleared, and ``accepted`` is never written. Removing the entry would be the unpause path: with
+nothing queued, ``reconcile_state``'s third branch runs ``_pause_release_is_proven``, which
+releases a marker whose recorded build-time causes are all repaired -- and a marker that
+recorded gate-violation causes and was LATER held open by a withdrawn approval is kept shut by
+the OPEN-ENTRY branch condition alone. That case is asserted below.
+
+Every fixture is written at the real emitted relative paths inside a fresh
+``tempfile.TemporaryDirectory()``.
+"""
+
+import ast
+import json
+import hashlib
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+_AGENTS_LIB = _REPO_ROOT / "wizard" / "agents" / "lib"
+_KEEP_DISABLED_SOURCE = _AGENTS_LIB / "external_write" / "capability_keep_disabled.py"
+if str(_AGENTS_LIB) not in sys.path:
+    sys.path.insert(0, str(_AGENTS_LIB))
+
+from external_write import capability_health  # noqa: E402
+from external_write import capability_keep_disabled as keep_disabled  # noqa: E402
+from external_write import command_manifest  # noqa: E402
+from external_write import lifecycle_state  # noqa: E402
+from external_write import write_gate  # noqa: E402
+from external_write import zones  # noqa: E402
+
+CAP_ID = "demo"
+CAP_RELPATH = f"agents/capabilities/{CAP_ID}_capability.py"
+OP_KIND = "demo.write"
+QUEUE_REL = "agents/handoffs/pending_migrations.json"
+DESCRIPTOR_REL = "security/capability_descriptors.json"
+PAUSED_DIR_REL = ".wizard/paused-mechanisms"
+
+# Scanner-clean AND importable with no lib on disk, so the fixture's health verdict is decided
+# by the state under test rather than by an import that could not resolve in a temp directory.
+CLEAN_SRC = '''"""Demo capability."""
+
+OP_KIND = "demo.write"
+
+
+def describe():
+    return "demo"
+
+
+def propose_operations(facade, batch_id):
+    return []
+'''
+
+# The same module with a hand-rolled sealed-kernel import: scanner-RED, verified by the real
+# scanner in the test that uses it.
+RED_SRC = CLEAN_SRC.replace(
+    '"""Demo capability."""',
+    '"""Demo capability -- hand-rolled mint loop."""\n'
+    'from external_write.run_envelope import mint_run_envelope')
+
+
+def _write(root: Path, relpath: str, text: str) -> Path:
+    path = root / relpath
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def _queue(root: Path):
+    return json.loads((root / QUEUE_REL).read_text(encoding="utf-8"))
+
+
+def _put_queue(root: Path, entries) -> None:
+    _write(root, QUEUE_REL, json.dumps(entries, indent=2, sort_keys=True) + "\n")
+
+
+def _descriptor(accepted=False, **extra):
+    entry = {
+        "id": CAP_ID,
+        "name": "Demo",
+        "risk_class": "standing_automation",
+        "declared_test_target": "copy",
+        "blast_radius_cap": 25,
+        "accepted": accepted,
+        "phase_id": "phase1",
+    }
+    entry.update(extra)
+    return [entry]
+
+
+def _retrial_entry(kind=lifecycle_state.RETRIAL_KIND_REPUDIATED,
+                   requested_at="2026-08-13T12:05:38Z", **extra):
+    entry = {
+        "mechanism_id": CAP_ID,
+        "requested_at": requested_at,
+        "reason": "you took your approval for this capability back",
+        "suggested_next_step": "whatever the constant said when this was written",
+        "status": "pending",
+    }
+    if kind is not None:
+        entry["kind"] = kind
+    entry.update(extra)
+    return entry
+
+
+def _project(tmp: str, *, entries=None, descriptor=None, marker=True):
+    """A fresh project with a clean capability, a re-trial entry and a pause marker."""
+    root = Path(tmp)
+    _write(root, CAP_RELPATH, CLEAN_SRC)
+    _write(root, DESCRIPTOR_REL,
+           json.dumps(_descriptor() if descriptor is None else descriptor, indent=2) + "\n")
+    _put_queue(root, [_retrial_entry()] if entries is None else entries)
+    if marker:
+        _write(root, f"{PAUSED_DIR_REL}/{CAP_ID}.pause", "")
+        _write(root, f"{PAUSED_DIR_REL}/{CAP_ID}.json", json.dumps({
+            "canonical_id": CAP_ID,
+            "mechanism_id": CAP_ID,
+            "writer_relpath": CAP_RELPATH,
+            "entrypoint_relpath": None,
+            "state": "paused_live_write",
+            "paused_op_kinds": [OP_KIND],
+            "paused_at": "2026-08-13T12:05:38Z",
+            "reason": "capability descriptor not accepted; migration pending (reconcile_state)",
+            "credentials_preserved": True,
+            "migration_status": "pending",
+        }, indent=2, sort_keys=True) + "\n")
+    return root
+
+
+def _settle(root: Path, words="I do not want this back. Leave it off."):
+    """Run the real ceremony end to end: read the offer, then record the decision."""
+    offer = keep_disabled.pending_capability_decisions(str(root))[CAP_ID]
+    return keep_disabled.keep_capability_disabled(
+        str(root), CAP_ID,
+        decision_ref=offer["decision_ref"], operator_confirmation=words)
+
+
+# ---------------------------------------------------------------------------
+# 0. THE PREMISE THE OPERATOR-FACING WORDING RESTS ON
+# ---------------------------------------------------------------------------
+
+class TheTrialIsAWriteThePauseRefuses(unittest.TestCase):
+    """The re-trial route out of a consent-class pause does not work, and the two
+    ``*_NEXT_STEP`` sentences must not promise it does.
+
+    ``evaluate_write_gate``'s paused-op_kind deny branch sits BEFORE target resolution and
+    before any trial branch, so it refuses a trial write exactly as it refuses a live one.
+    Pinned here because a shipped operator-facing sentence is about to depend on it."""
+
+    def test_a_paused_op_kind_is_refused_even_for_the_trial_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root, f"{PAUSED_DIR_REL}/{CAP_ID}.json", json.dumps({
+                "mechanism_id": CAP_ID, "paused_op_kinds": [OP_KIND],
+            }) + "\n")
+            verdict = write_gate.evaluate_write_gate(
+                write_gate.Operation(surface="demo", op_kind=OP_KIND, batch_id="b1"),
+                descriptor_set=[], target=write_gate.TRIAL_TARGET,
+                paused_root=str(root / PAUSED_DIR_REL))
+            self.assertFalse(verdict.permitted, verdict.refusal)
+            self.assertEqual(verdict.refusal.detail["condition"],
+                             write_gate.CONDITION_OP_KIND_PAUSED)
+
+
+# ---------------------------------------------------------------------------
+# 1. WHICH ENTRIES ARE RE-TRIAL-CLASS -- one implementation, never reason TEXT
+# ---------------------------------------------------------------------------
+
+class RetrialFamilyClassification(unittest.TestCase):
+    """``lifecycle_state.is_retrial_family_entry`` is the ONE implementation of "is this a
+    re-trial entry of this module's own family for this capability", lifted out of the queue
+    writer's closure so this exit joins on the same rule the writer replaces on."""
+
+    def test_the_queue_writers_replace_clause_uses_this_same_predicate(self):
+        # Not "they agree" -- the writer's own replace behaviour is DERIVED from this
+        # predicate, proven by observing the replace: queueing a fresh retrial for the same
+        # capability replaces the legacy KINDLESS entry rather than leaving it beside the new.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(tmp, entries=[_retrial_entry(kind=None)])
+            lifecycle_state._queue_retrial_migration(
+                root, CAP_ID, kind=lifecycle_state.RETRIAL_KIND_STALE)
+            mine = [e for e in _queue(root) if e.get("mechanism_id") == CAP_ID]
+            self.assertEqual(len(mine), 1)
+            self.assertEqual(mine[0]["kind"], lifecycle_state.RETRIAL_KIND_STALE)
+
+    def test_a_legacy_kindless_entry_with_no_writer_relpath_is_ours(self):
+        self.assertTrue(lifecycle_state.is_retrial_family_entry(
+            _retrial_entry(kind=None), CAP_ID))
+
+    def test_a_kindless_entry_naming_a_writer_is_not_ours(self):
+        self.assertFalse(lifecycle_state.is_retrial_family_entry(
+            _retrial_entry(kind=None, writer_relpath="agents/upkeep/runner.py"), CAP_ID))
+
+    def test_a_foreign_kind_is_not_ours_however_its_reason_reads(self):
+        # The reason text is this module's OWN repudiation wording; the kind is somebody
+        # else's. Classifying by text would take it.
+        foreign = _retrial_entry(kind="external_write_gate_violation")
+        foreign["reason"] = lifecycle_state.REPUDIATION_RETRIAL_REASON
+        self.assertFalse(lifecycle_state.is_retrial_family_entry(foreign, CAP_ID))
+
+    def test_drifted_reason_text_does_not_stop_it_being_ours(self):
+        # Measured on the operator estate: the live `acceptance_repudiated` entry carries a
+        # reason tail (`; nothing about its code changed`) the current constant dropped.
+        drifted = _retrial_entry()
+        drifted["reason"] = (lifecycle_state.REPUDIATION_RETRIAL_REASON
+                             + "; nothing about its code changed")
+        self.assertTrue(lifecycle_state.is_retrial_family_entry(drifted, CAP_ID))
+
+    def test_another_capabilitys_entry_is_not_ours(self):
+        self.assertFalse(lifecycle_state.is_retrial_family_entry(
+            _retrial_entry(), "somebody_else"))
+
+    def test_junk_is_not_ours(self):
+        for junk in (None, [], "x", 7, {"mechanism_id": CAP_ID, "kind": []}):
+            self.assertFalse(lifecycle_state.is_retrial_family_entry(junk, CAP_ID), junk)
+
+
+# ---------------------------------------------------------------------------
+# 2. THE AUTHORIZATION SNAPSHOT AND ITS COMPARE-AND-SWAP TOKEN
+# ---------------------------------------------------------------------------
+
+class TheAuthorizationSnapshot(unittest.TestCase):
+
+    def test_an_absent_descriptor_field_is_not_a_recorded_null(self):
+        # Measured on the operator estate: `estate_upkeep` carries NO `surface` key while
+        # `inbox_management` carries one. "nobody said" and "it is null" must not collapse.
+        with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+            absent = _project(a)
+            explicit_null = _project(b, descriptor=_descriptor(surface=None))
+            snap_a = keep_disabled.authorization_snapshot(str(absent), CAP_ID)
+            snap_b = keep_disabled.authorization_snapshot(str(explicit_null), CAP_ID)
+            self.assertEqual(snap_a["descriptor"]["surface"], {"present": False})
+            self.assertEqual(snap_b["descriptor"]["surface"],
+                             {"present": True, "value": None})
+            self.assertNotEqual(keep_disabled.snapshot_digest(snap_a),
+                                keep_disabled.snapshot_digest(snap_b))
+
+    def test_the_digest_moves_when_a_security_relevant_field_moves(self):
+        with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+            base = keep_disabled.authorization_snapshot(str(_project(a)), CAP_ID)
+            wider = keep_disabled.authorization_snapshot(
+                str(_project(b, descriptor=_descriptor(blast_radius_cap=9999))), CAP_ID)
+            self.assertNotEqual(keep_disabled.snapshot_digest(base),
+                                keep_disabled.snapshot_digest(wider))
+
+    def test_the_digest_is_stable_across_recomputation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(tmp)
+            first = keep_disabled.snapshot_digest(
+                keep_disabled.authorization_snapshot(str(root), CAP_ID))
+            second = keep_disabled.snapshot_digest(
+                keep_disabled.authorization_snapshot(str(root), CAP_ID))
+            self.assertEqual(first, second)
+
+    def test_the_snapshot_carries_the_retrial_event_and_the_capability_module_hash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(tmp)
+            snap = keep_disabled.authorization_snapshot(str(root), CAP_ID)
+            self.assertEqual(snap["capability_id"], CAP_ID)
+            self.assertEqual(snap["retrial_event"]["kind"],
+                             lifecycle_state.RETRIAL_KIND_REPUDIATED)
+            self.assertEqual(snap["retrial_event"]["requested_at"], "2026-08-13T12:05:38Z")
+            self.assertEqual(
+                snap["capability_module_sha256"],
+                hashlib.sha256((root / CAP_RELPATH).read_bytes()).hexdigest())
+            self.assertIn("status", snap["acceptance"])
+
+
+# ---------------------------------------------------------------------------
+# 3. WHAT IT REFUSES -- silence must refuse, and a refusal writes NOTHING
+# ---------------------------------------------------------------------------
+
+class WhatItRefuses(unittest.TestCase):
+
+    def _ref(self, root):
+        return keep_disabled.pending_capability_decisions(str(root))[CAP_ID]["decision_ref"]
+
+    def test_a_blank_confirmation_refuses_and_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(tmp)
+            before = (root / QUEUE_REL).read_bytes()
+            for blank in (None, "", "   ", "\t"):
+                with self.assertRaises(keep_disabled.CapabilityKeepDisabledError):
+                    keep_disabled.keep_capability_disabled(
+                        str(root), CAP_ID, decision_ref=self._ref(root),
+                        operator_confirmation=blank)
+            self.assertFalse((root / keep_disabled.DECISIONS_REL).exists())
+            self.assertEqual((root / QUEUE_REL).read_bytes(), before)
+
+    def test_the_printed_placeholder_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(tmp)
+            with self.assertRaises(keep_disabled.CapabilityKeepDisabledError):
+                keep_disabled.keep_capability_disabled(
+                    str(root), CAP_ID, decision_ref=self._ref(root),
+                    operator_confirmation=keep_disabled.CONFIRMATION_PLACEHOLDER)
+            self.assertFalse((root / keep_disabled.DECISIONS_REL).exists())
+
+    def test_a_multi_line_confirmation_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(tmp)
+            with self.assertRaises(keep_disabled.CapabilityKeepDisabledError):
+                keep_disabled.keep_capability_disabled(
+                    str(root), CAP_ID, decision_ref=self._ref(root),
+                    operator_confirmation="I do not\nwant this back")
+
+    def test_a_stale_decision_ref_refuses(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(tmp)
+            stale = self._ref(root)
+            # The picture moves under the operator between reading it and deciding.
+            _write(root, DESCRIPTOR_REL,
+                   json.dumps(_descriptor(blast_radius_cap=9999), indent=2) + "\n")
+            with self.assertRaises(keep_disabled.CapabilityKeepDisabledError) as caught:
+                keep_disabled.keep_capability_disabled(
+                    str(root), CAP_ID, decision_ref=stale,
+                    operator_confirmation="leave it off")
+            self.assertIn("changed", str(caught.exception))
+            self.assertFalse((root / keep_disabled.DECISIONS_REL).exists())
+
+    def test_a_missing_decision_ref_refuses(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(tmp)
+            for absent in (None, "", "  "):
+                with self.assertRaises(keep_disabled.CapabilityKeepDisabledError):
+                    keep_disabled.keep_capability_disabled(
+                        str(root), CAP_ID, decision_ref=absent,
+                        operator_confirmation="leave it off")
+
+    def test_a_capability_with_no_retrial_entry_refuses(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(tmp, entries=[])
+            with self.assertRaises(keep_disabled.CapabilityKeepDisabledError):
+                keep_disabled.keep_capability_disabled(
+                    str(root), CAP_ID, decision_ref="anything",
+                    operator_confirmation="leave it off")
+
+    def test_a_contract_class_entry_is_not_settleable_here(self):
+        # The machine may close a build-time repair ticket. This command is for the CONSENT
+        # class only, and a gate-violation entry must not be reachable through it.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(tmp, entries=[{
+                "mechanism_id": CAP_ID, "kind": "external_write_gate_violation",
+                "requested_at": "2026-08-13T12:05:38Z", "status": "pending",
+                "writer_relpath": CAP_RELPATH,
+            }])
+            self.assertNotIn(CAP_ID, keep_disabled.pending_capability_decisions(str(root)))
+            with self.assertRaises(keep_disabled.CapabilityKeepDisabledError):
+                keep_disabled.keep_capability_disabled(
+                    str(root), CAP_ID, decision_ref="anything",
+                    operator_confirmation="leave it off")
+
+    def test_an_unreadable_queue_refuses_rather_than_reads_as_nothing_pending(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(tmp)
+            _write(root, QUEUE_REL, "{not json")
+            with self.assertRaises(keep_disabled.CapabilityKeepDisabledError):
+                keep_disabled.keep_capability_disabled(
+                    str(root), CAP_ID, decision_ref="anything",
+                    operator_confirmation="leave it off")
+
+
+# ---------------------------------------------------------------------------
+# 4. WHAT IT RECORDS
+# ---------------------------------------------------------------------------
+
+class WhatItRecords(unittest.TestCase):
+
+    def test_the_operators_own_words_are_stored_verbatim(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(tmp)
+            words = "No. I don't want the inbox one back at all."
+            record = _settle(root, words)
+            self.assertEqual(record["operator_confirmation"], words)
+            self.assertEqual(record["capability_id"], CAP_ID)
+            self.assertEqual(record["schema"], keep_disabled.DECISION_SCHEMA)
+            on_disk = json.loads(
+                (root / keep_disabled.DECISIONS_REL).read_text(encoding="utf-8"))
+            self.assertEqual(on_disk, [record])
+
+    def test_the_record_carries_the_snapshot_it_was_taken_against(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(tmp)
+            record = _settle(root)
+            self.assertEqual(
+                keep_disabled.snapshot_digest(record["authorization_snapshot"]),
+                record["authorization_snapshot_sha256"])
+
+    def test_re_deciding_replaces_rather_than_accumulates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(tmp)
+            _settle(root, "first answer")
+            # A second decision needs a fresh offer; the first one settled the entry.
+            keep_disabled.keep_capability_disabled(
+                str(root), CAP_ID,
+                decision_ref=keep_disabled.snapshot_digest(
+                    keep_disabled.authorization_snapshot(str(root), CAP_ID)),
+                operator_confirmation="second answer")
+            on_disk = json.loads(
+                (root / keep_disabled.DECISIONS_REL).read_text(encoding="utf-8"))
+            self.assertEqual(len(on_disk), 1)
+            self.assertEqual(on_disk[0]["operator_confirmation"], "second answer")
+
+    def test_the_record_is_valid_json_by_a_real_round_trip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            record = _settle(_project(tmp))
+            self.assertEqual(json.loads(json.dumps(record)), record)
+
+
+# ---------------------------------------------------------------------------
+# 5. ★ NOTHING HERE UNPAUSES ANYTHING
+# ---------------------------------------------------------------------------
+
+class NothingHereUnpausesAnything(unittest.TestCase):
+
+    def test_the_queue_entry_survives_the_decision(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(tmp)
+            _settle(root)
+            mine = [e for e in _queue(root) if e.get("mechanism_id") == CAP_ID]
+            self.assertEqual(len(mine), 1, "the entry must never be removed")
+
+    def test_the_pause_marker_survives_a_reconcile_after_the_decision(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(tmp)
+            _settle(root)
+            result = lifecycle_state.reconcile_state(str(root), CAP_ID)
+            self.assertTrue(result.marker_present)
+            self.assertTrue(result.migration_open)
+            self.assertFalse(result.accepted)
+            self.assertTrue((root / f"{PAUSED_DIR_REL}/{CAP_ID}.pause").exists())
+            self.assertTrue((root / f"{PAUSED_DIR_REL}/{CAP_ID}.json").exists())
+
+    def test_the_descriptor_is_never_written(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(tmp)
+            before = (root / DESCRIPTOR_REL).read_bytes()
+            _settle(root)
+            self.assertEqual((root / DESCRIPTOR_REL).read_bytes(), before)
+
+    def test_a_marker_recording_repaired_causes_still_cannot_be_released(self):
+        """The hazard that decided the whole shape. A marker written by an upgrade records
+        build-time causes; the operator repairs them; a LATER withdrawal holds it open. If the
+        decision removed the entry, ``reconcile_state``'s third branch would run
+        ``_pause_release_is_proven`` -- and every recorded cause is repaired, so it would
+        RELEASE. Keeping the entry is what makes that unreachable."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(tmp)
+            gone = "agents/upkeep/deleted_writer.py"   # repaired by deletion == proven
+            _write(root, f"{PAUSED_DIR_REL}/{CAP_ID}.json", json.dumps({
+                "canonical_id": CAP_ID, "mechanism_id": CAP_ID,
+                "writer_relpath": CAP_RELPATH, "entrypoint_relpath": None,
+                "state": "paused_live_write", "paused_op_kinds": [OP_KIND],
+                "paused_at": "2026-08-13T12:05:38Z", "reason": "upgrade found violations",
+                "credentials_preserved": True, "migration_status": "pending",
+                "violations": [{"path": gone, "kind": "forbidden_import", "line": 1}],
+            }, indent=2, sort_keys=True) + "\n")
+            # The release WOULD fire if nothing were queued -- proven, not assumed.
+            self.assertTrue(lifecycle_state._pause_release_is_proven(root, CAP_ID))
+            _settle(root)
+            lifecycle_state.reconcile_state(str(root), CAP_ID)
+            self.assertTrue((root / f"{PAUSED_DIR_REL}/{CAP_ID}.pause").exists())
+            self.assertTrue((root / f"{PAUSED_DIR_REL}/{CAP_ID}.json").exists())
+
+    def test_the_module_references_no_marker_clearing_machinery_in_its_CODE(self):
+        """Over the parsed module's identifiers, not its text: a prose reference in a
+        docstring explaining WHY the marker is left alone must not fail this, and a real call
+        to any of it must."""
+        tree = ast.parse(_KEEP_DISABLED_SOURCE.read_text(encoding="utf-8"))
+        named = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name):
+                named.add(node.id)
+            elif isinstance(node, ast.Attribute):
+                named.add(node.attr)
+            elif isinstance(node, ast.alias):
+                named.add(node.name.split(".")[-1])
+                if node.asname:
+                    named.add(node.asname)
+        for forbidden in ("_clear_paused_marker", "_ensure_paused_marker",
+                          "PAUSED_MECHANISMS_DIR_REL", "reconcile_state",
+                          "revoke_stale_acceptance", "repudiate_acceptance",
+                          "accept_capability_for_live_use"):
+            self.assertNotIn(forbidden, named, forbidden)
+
+    def test_the_only_file_this_module_writes_is_its_own_decision_store(self):
+        """Structural, over the parsed module rather than its text: every atomic write in this
+        file targets ``DECISIONS_REL`` and nothing else. A write aimed at the queue or the
+        descriptor set could not pass this, whatever it was called."""
+        tree = ast.parse(_KEEP_DISABLED_SOURCE.read_text(encoding="utf-8"))
+        targets = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
+                    and node.func.id == "_atomic_write":
+                targets.append(ast.dump(node.args[0]))
+        self.assertTrue(targets, "no atomic write found -- has the writer been renamed?")
+        for dumped in targets:
+            self.assertIn("DECISIONS_REL", dumped)
+            self.assertNotIn("MIGRATION_QUEUE_REL", dumped)
+            self.assertNotIn("DESCRIPTOR_SET_REL", dumped)
+
+    def test_the_only_deletion_in_this_module_is_its_own_write_tempfile(self):
+        tree = ast.parse(_KEEP_DISABLED_SOURCE.read_text(encoding="utf-8"))
+        owners = []
+        for func in [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)]:
+            for node in ast.walk(func):
+                if isinstance(node, ast.Attribute) and node.attr in ("unlink", "remove",
+                                                                     "rmtree"):
+                    owners.append(func.name)
+        self.assertEqual(sorted(set(owners)), ["_atomic_write"])
+
+
+# ---------------------------------------------------------------------------
+# 6. A FRESH RE-TRIAL EVENT PUTS THE DECISION BACK IN FRONT OF THE OPERATOR
+# ---------------------------------------------------------------------------
+
+class AFreshRetrialEventVoidsTheDecision(unittest.TestCase):
+
+    def test_a_new_event_for_the_same_capability_is_pending_again(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(tmp)
+            _settle(root)
+            self.assertIn(CAP_ID, keep_disabled.settled_capability_decisions(str(root)))
+            # A new revocation replaces the entry with a fresh event.
+            lifecycle_state._queue_retrial_migration(
+                root, CAP_ID, kind=lifecycle_state.RETRIAL_KIND_STALE)
+            self.assertNotIn(CAP_ID, keep_disabled.settled_capability_decisions(str(root)))
+            self.assertIn(CAP_ID, keep_disabled.pending_capability_decisions(str(root)))
+
+    def test_a_decision_never_binds_to_another_capabilitys_entry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(tmp)
+            _settle(root)
+            settled = keep_disabled.settled_capability_decisions(str(root))
+            self.assertEqual(list(settled), [CAP_ID])
+
+    def test_the_decision_survives_a_capability_code_change(self):
+        """gpt's corollary: the decision binds to the RE-TRIAL EVENT, never to the code,
+        because the capability stays disabled regardless of what the code does next. No
+        ongoing hash invalidation exists here, and none is needed."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(tmp)
+            _settle(root)
+            _write(root, CAP_RELPATH, CLEAN_SRC + "\n# edited after the decision\n")
+            self.assertIn(CAP_ID, keep_disabled.settled_capability_decisions(str(root)))
+
+
+# ---------------------------------------------------------------------------
+# 7. THE OPERATOR'S OWN SURFACE
+# ---------------------------------------------------------------------------
+
+class TheOperatorsOwnSurface(unittest.TestCase):
+
+    def test_before_the_decision_the_capability_is_red_and_the_command_is_named(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(tmp)
+            status = capability_health.overall_status(str(root))
+            self.assertIn(CAP_ID, status["red_capabilities"])
+            self.assertIn(CAP_ID, status["capability_decision"]["pending"])
+            action = status["capability_decision"]["actions"][CAP_ID]
+            self.assertIn(keep_disabled.KEEP_DISABLED_ENTRYPOINT_REL, action)
+            self.assertEqual(len(action.splitlines()), 1)
+
+    def test_after_the_decision_it_is_no_longer_counted_but_is_still_visibly_off(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(tmp)
+            _settle(root)
+            status = capability_health.overall_status(str(root))
+            self.assertNotIn(CAP_ID, status["red_capabilities"])
+            self.assertIn(CAP_ID, status["paused_capabilities"])
+            self.assertNotIn(CAP_ID, status["capability_decision"]["pending"])
+            decided = status["capability_decision"]["decided_off"]
+            self.assertEqual([d["capability_id"] for d in decided], [CAP_ID])
+            self.assertTrue(decided[0]["operator_confirmation"])
+
+    def test_the_per_capability_record_says_switched_off_not_healthy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(tmp)
+            _settle(root)
+            record = [c for c in capability_health.check_capabilities(str(root))
+                      if c["capability_id"] == CAP_ID][0]
+            self.assertEqual(record["health"], capability_health.HEALTH_OPERATOR_DISABLED)
+            self.assertTrue(record["paused"])
+            self.assertFalse(record["pending_migration"])
+            self.assertIn("off", (record["operator_message"] or "").lower())
+
+    def test_a_real_problem_still_wins_over_the_decision(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(tmp)
+            _settle(root)
+            # Scanner-red source: a decided-off capability with a real defect stays RED.
+            _write(root, CAP_RELPATH, RED_SRC)
+            from external_write import scan as _scan
+            self.assertTrue(_scan.scan_paths([root / CAP_RELPATH]),
+                            "the fixture must really be scanner-red")
+            record = [c for c in capability_health.check_capabilities(str(root))
+                      if c["capability_id"] == CAP_ID][0]
+            self.assertEqual(record["health"], "red")
+            self.assertNotIn(CAP_ID, capability_health.overall_status(
+                str(root))["operator_disabled_capabilities"])
+
+    def test_a_repair_ticket_sharing_the_id_still_counts_as_pending(self):
+        """The settled skip is scoped to the re-trial family, not to the capability. A
+        contract-class repair entry that happens to carry the same ``mechanism_id`` is a
+        BUILD-TIME fact the operator's consent decision says nothing about, and it must keep
+        the capability red."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(tmp)
+            _settle(root)
+            _put_queue(root, _queue(root) + [{
+                "mechanism_id": CAP_ID, "kind": "external_write_gate_violation",
+                "requested_at": "2026-08-14T00:00:00Z", "status": "pending",
+                "writer_relpath": "agents/upkeep/runner.py",
+                "reason": "flagged non-conformant with the external-write gate on upgrade",
+            }])
+            record = [c for c in capability_health.check_capabilities(str(root))
+                      if c["capability_id"] == CAP_ID][0]
+            self.assertTrue(record["pending_migration"],
+                            "somebody else's open repair ticket is not settled by this")
+            self.assertEqual(record["health"], "red")
+
+    def test_the_health_command_this_module_advertises_is_the_flag_it_parses(self):
+        """The invocation is spelled in the manifest (``lifecycle_state`` names it and cannot
+        import ``capability_health``, which imports it). Two files carrying one command is only
+        safe if something fails on drift; this is that."""
+        self.assertEqual(capability_health.HEALTH_CLI_COMMAND,
+                         command_manifest.HEALTH_OVERALL_COMMAND)
+        self.assertIn(capability_health.CLI_FLAG_OVERALL,
+                      capability_health.HEALTH_CLI_COMMAND.split())
+        entry = [e for e in command_manifest.BASELINE_COMMANDS
+                 if e.name == "capability_health"][0]
+        self.assertTrue(
+            capability_health.HEALTH_CLI_COMMAND.startswith(entry.command_prefix))
+        # And parsing the command's own tail really does select the composite status.
+        options, error = capability_health.parse_health_cli_args(
+            capability_health.HEALTH_CLI_COMMAND.split()[2:])
+        self.assertIsNone(error, error)
+        self.assertTrue(options["overall"])
+
+    def test_an_unreadable_decision_store_never_reads_as_decided(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(tmp)
+            _settle(root)
+            _write(root, keep_disabled.DECISIONS_REL, "{not json")
+            record = [c for c in capability_health.check_capabilities(str(root))
+                      if c["capability_id"] == CAP_ID][0]
+            self.assertEqual(record["health"], "red")
+            status = capability_health.overall_status(str(root))
+            self.assertIn(CAP_ID, status["red_capabilities"])
+            self.assertTrue(status["capability_decision"]["read_error"])
+
+    def test_an_unreadable_decision_store_does_not_brick_an_unrelated_capability(self):
+        """The other half, and it is the one a mutation probe found. This value is computed
+        once per call; folded into every record it turned a capability with nothing to do with
+        the store RED. A fail-closed check whose input set is one file must not be able to
+        brick a whole project's health read -- and it does not need to, because the empty set
+        can only ever remove a red, never add a green."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(tmp)
+            _settle(root)
+            _write(root, keep_disabled.DECISIONS_REL, "{not json")
+            _write(root, "agents/capabilities/other_capability.py",
+                   CLEAN_SRC.replace("demo", "other"))
+            by_id = {c["capability_id"]: c
+                     for c in capability_health.check_capabilities(str(root))}
+            self.assertEqual(by_id["other"]["health"], "green")
+            self.assertFalse(by_id["other"]["state_read_error"])
+            self.assertEqual(by_id[CAP_ID]["health"], "red")
+
+
+# ---------------------------------------------------------------------------
+# 8. THE COMMAND EXISTS, AND THE MANIFEST PINS THE ONE THAT DOES
+# ---------------------------------------------------------------------------
+
+class TheCommandExists(unittest.TestCase):
+
+    def test_the_manifest_entry_names_a_file_that_is_really_there(self):
+        entry = [e for e in command_manifest.BASELINE_COMMANDS
+                 if e.name == keep_disabled.KEEP_DISABLED_COMMAND_NAME][0]
+        self.assertEqual(entry.command_class, command_manifest.LIVE_WRITE)
+        self.assertFalse(command_manifest.is_allowlist_eligible(entry))
+        # EXISTENCE, not enrolment: the prefix's script path must be a real file.
+        script = entry.command_prefix.split()[-1]
+        self.assertTrue((_REPO_ROOT / "wizard" / "agents" / "lib" / script.replace(
+            "agents/lib/", "", 1)).exists(), script)
+
+    def test_the_command_as_printed_actually_clears_the_pending_decision(self):
+        """The cardinal rule, exercised rather than asserted: take the command the operator is
+        shown, run it VERBATIM from the project root as a separate process, and check that the
+        decision it was printed for is no longer pending afterwards -- and that the capability
+        is still switched off."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(tmp)
+            # The emitted package, where an operator project really has it.
+            (root / "agents" / "lib").mkdir(parents=True, exist_ok=True)
+            os.symlink(str(_AGENTS_LIB / "external_write"),
+                       str(root / "agents" / "lib" / "external_write"))
+            rendered = capability_health.overall_status(
+                str(root))["capability_decision"]["actions"][CAP_ID]
+            proc = subprocess.run(
+                ["/bin/sh", "-c", rendered.replace("python3 ", f"{sys.executable} ", 1)
+                 .replace(keep_disabled.CONFIRMATION_PLACEHOLDER, "leave it off please")],
+                cwd=str(root), capture_output=True, text=True)
+            self.assertEqual(proc.returncode, keep_disabled.EXIT_RECORDED,
+                             proc.stdout + proc.stderr)
+            after = capability_health.overall_status(str(root))
+            self.assertNotIn(CAP_ID, after["capability_decision"]["pending"])
+            self.assertNotIn(CAP_ID, after["red_capabilities"])
+            self.assertIn(CAP_ID, after["paused_capabilities"])
+
+    def test_the_command_as_printed_refuses_the_untouched_placeholder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(tmp)
+            (root / "agents" / "lib").mkdir(parents=True, exist_ok=True)
+            os.symlink(str(_AGENTS_LIB / "external_write"),
+                       str(root / "agents" / "lib" / "external_write"))
+            rendered = capability_health.overall_status(
+                str(root))["capability_decision"]["actions"][CAP_ID]
+            proc = subprocess.run(
+                ["/bin/sh", "-c", rendered.replace("python3 ", f"{sys.executable} ", 1)],
+                cwd=str(root), capture_output=True, text=True)
+            self.assertEqual(proc.returncode, keep_disabled.EXIT_BAD_ARGS,
+                             proc.stdout + proc.stderr)
+            self.assertFalse((root / keep_disabled.DECISIONS_REL).exists())
+
+    def test_the_rendered_command_is_one_physical_line(self):
+        rendered = keep_disabled.keep_disabled_command(CAP_ID, decision_ref="abc")
+        self.assertEqual(len(rendered.splitlines()), 1)
+        self.assertIn(keep_disabled.CONFIRMATION_PLACEHOLDER, rendered)
+
+    def test_the_module_is_enrolled_where_an_emitted_project_gets_it(self):
+        from agent_emitter import _EXTERNAL_WRITE_LIB_FILES
+        self.assertIn("capability_keep_disabled.py", _EXTERNAL_WRITE_LIB_FILES)
+        self.assertIn("capability_keep_disabled.py", zones.SEALED_KERNEL_MODULE_PATHS)
+
+
+# ---------------------------------------------------------------------------
+# 9. THE TWO SHIPPED SENTENCES
+# ---------------------------------------------------------------------------
+
+class TheTwoShippedSentences(unittest.TestCase):
+    """One of them already offered keep-disabled and the mechanism did not deliver it; the
+    other offered no such option at all. Both also named the re-trial route as the way back,
+    which the pause refuses (pinned at the top of this file)."""
+
+    def test_both_name_a_command_that_leads_to_the_decision(self):
+        for text in (lifecycle_state.STALENESS_RETRIAL_NEXT_STEP,
+                     lifecycle_state.REPUDIATION_RETRIAL_NEXT_STEP):
+            self.assertIn(capability_health.HEALTH_CLI_COMMAND, text)
+
+    def test_neither_promises_the_trial_route_works_from_here(self):
+        for text in (lifecycle_state.STALENESS_RETRIAL_NEXT_STEP,
+                     lifecycle_state.REPUDIATION_RETRIAL_NEXT_STEP):
+            self.assertNotIn("trial_executor.py", text)
+            self.assertNotIn("copy-run trial", text)
+
+    def test_the_keep_disabled_outcome_is_offered_by_both(self):
+        for text in (lifecycle_state.STALENESS_RETRIAL_NEXT_STEP,
+                     lifecycle_state.REPUDIATION_RETRIAL_NEXT_STEP):
+            self.assertIn("off", text.lower())
+
+
+if __name__ == "__main__":  # pragma: no cover
+    unittest.main()

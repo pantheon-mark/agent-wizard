@@ -116,6 +116,22 @@ SEALED_KERNEL_MODULE_PATHS: FrozenSet[str] = frozenset(
         "adapters.py",
         "boundary.py",
         "broker.py",
+        # capability_keep_disabled.py (Cut 1.11): the operator's terminal
+        # decision to leave a switched-off capability off, and the only exit
+        # from a consent-class re-trial entry. It WRITES project state
+        # (security/capability_keep_disabled_decisions.json), which makes it
+        # ordinary internal kernel wiring of exactly the same class as
+        # lifecycle_state.py and writer_ack_store.py. It NEEDS the exemption
+        # today: it imports three sibling kernel submodules
+        # (acceptance_ceremony, capability_identity, lifecycle_state), which is
+        # precisely the CAPABILITY-zone-only sealed_kernel_import ban. It
+        # imports no vendor SDK, constructs or obtains no credential, performs
+        # no vendor mutation and never calls run_operation, so it passes every
+        # universal bypass check on its own merits and is exempt only from the
+        # four CAPABILITY-zone-only rules. Membership grants NO capability the
+        # right to import it (that allowlist is the independent
+        # scan._CAPABILITY_ALLOWED_EXTERNAL_WRITE_SUBMODULES set).
+        "capability_keep_disabled.py",
         # capability_invariants.py (Task B1, F-74 — Cut 1.1 Cluster B): the
         # emitted self-QA / next-phase Step-4 battery. Before this task it
         # needed NO exemption from anything scan.py enforces (see its own

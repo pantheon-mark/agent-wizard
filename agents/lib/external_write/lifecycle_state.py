@@ -225,6 +225,11 @@ from external_write import _ext_write_state  # noqa: E402
 # own layering assertion, which requires the registry's closure to stay clear of
 # this module's).
 from external_write import state_actions  # noqa: E402
+# The ONE spelling of the session-start health invocation, which the re-trial entry's own
+# next-step text names. It is declared in the manifest rather than in ``capability_health``
+# because that module imports THIS one at module scope; the manifest imports nothing from the
+# package at all, so it is the only safe home for a name both sides need.
+from external_write.command_manifest import HEALTH_OVERALL_COMMAND  # noqa: E402
 from external_write.proof_hash import (  # noqa: E402
     compute_implementation_hash,
     ProofHashError,
@@ -1030,10 +1035,44 @@ STALENESS_RETRIAL_REASON = (
     "this capability's implementation changed since it was approved for live use; "
     "acceptance was automatically switched off pending a fresh trial"
 )
-STALENESS_RETRIAL_NEXT_STEP = (
-    "Re-run this capability's copy-run trial and approve it again through the normal "
-    "accept flow."
+#: The ONE next-step sentence both re-trial causes carry, and it is deliberately the SAME
+#: sentence for both: the two causes are different FACTS (each has its own ``reason``) but the
+#: same ACTION is available from either, so a per-cause action sentence would be two spellings
+#: of one thing with nothing keeping them honest.
+#:
+#: ★ WHAT IT NO LONGER SAYS, AND WHY THAT IS THE CORRECTION. Both sentences used to name the
+#: re-trial route -- "re-run the copy-run trial and approve it again" / "run its trial again
+#: (trial_executor.py) and then approve it again". Those files exist, and a test asserted they
+#: exist, so the claim read as verified. It was not: ``write_gate``'s paused-op_kind deny
+#: branch sits BEFORE target resolution and before any trial branch, so it refuses a TRIAL
+#: write exactly as it refuses a live one -- and a re-trial entry never exists without a pause
+#: marker, because ``reconcile_state``'s open-entry branch ensures one. So the route back was
+#: named, real, enrolled, on disk, and refused. Naming a command that exists is not the same
+#: property as naming a repair that works, and only the second one is worth anything to an
+#: operator. The route back is a real gap in this version (the pause has to lift while
+#: ``accepted`` is still false, which is not safe yet), so this sentence says so and routes
+#: that half to a person rather than printing an instruction that cannot succeed.
+#:
+#: ★ AND WHAT IT NOW DELIVERS. The withdrawal sentence already ended "If you do not want it
+#: back, leave it as it is -- it stays off", offering an outcome the mechanism did not have:
+#: leaving it as it is kept the queue entry open, the project non-green and the decision
+#: pending forever. The staleness sentence offered no such option at all. Both now name the
+#: command that reaches the real terminal decision, and the capability stays off.
+#:
+#: The health command is IMPORTED from the manifest, never typed here: a named repair spelled
+#: twice is how a refusal comes to name a command that no longer exists.
+RETRIAL_NEXT_STEP = (
+    f"Run {HEALTH_OVERALL_COMMAND} from your project's top folder. It prints the exact "
+    "command that records your decision to leave this capability switched off -- run that "
+    "and this is settled, and the capability stays off. Having it work again is a separate "
+    "thing and needs the switch-off lifted first, which nothing in this version can do for "
+    "you; ask your assistant if that is what you want."
 )
+
+#: Kept as its own name because released bundles, tests and operator-facing surfaces refer to
+#: the staleness cause's next step by this name. It is the same object as ``RETRIAL_NEXT_STEP``
+#: -- one sentence, two names, never two spellings.
+STALENESS_RETRIAL_NEXT_STEP = RETRIAL_NEXT_STEP
 
 #: The re-trial entry's own words for the REPUDIATION cause. It names the operator's withdrawal
 #: and stops there, because that is the whole of what this cause establishes. It deliberately
@@ -1048,12 +1087,9 @@ REPUDIATION_RETRIAL_REASON = (
     "you took your approval for this capability back, so it was switched off pending a fresh "
     "trial"
 )
-REPUDIATION_RETRIAL_NEXT_STEP = (
-    "If you want this capability back, run its trial again "
-    "(python3 agents/lib/external_write/trial_executor.py) and then approve it again "
-    "(python3 agents/lib/external_write/operator_acceptance.py). If you do not want it back, "
-    "leave it as it is -- it stays off."
-)
+#: The withdrawal cause's next step -- the SAME sentence the staleness cause carries; see
+#: ``RETRIAL_NEXT_STEP`` above for what changed and why.
+REPUDIATION_RETRIAL_NEXT_STEP = RETRIAL_NEXT_STEP
 
 #: The ONE mapping from a declared re-trial kind to the words that kind reads as. It is also the
 #: only membership test for "is this a kind this module may queue" -- ``_revoke_and_queue_retrial``
@@ -1063,6 +1099,59 @@ RETRIAL_TEXT: Dict[str, Tuple[str, str]] = {
     RETRIAL_KIND_STALE: (STALENESS_RETRIAL_REASON, STALENESS_RETRIAL_NEXT_STEP),
     RETRIAL_KIND_REPUDIATED: (REPUDIATION_RETRIAL_REASON, REPUDIATION_RETRIAL_NEXT_STEP),
 }
+
+
+def is_retrial_family_entry(entry: Any, canonical_id: str) -> bool:
+    """Is this queue entry one THIS module's re-trial writer wrote for THIS capability?
+
+    Two shapes count, and the second is not optional. Nine released bundles (v0.14.0 through
+    v0.22.0) ship this function's predecessor, which wrote a re-trial entry with NO ``kind``
+    at all -- so an operator project upgrading with a live staleness re-trial queued holds a
+    kindless entry of this family. Matching only the declared kinds would leave it in place
+    beside the new one, and a kindless entry is exactly what the rebuild flow reads as a
+    direct-write violation needing a code rewrite. Replacing only the modern shape would
+    therefore hand back the mis-dispatch the kind was added to prevent.
+
+    Telling a legacy entry of OUR family apart from a legacy entry of somebody else's: the
+    pre-kind entries that are not ours are gate-violation records, and they carry a
+    ``writer_relpath``. That is not a guess about shape -- it is the same declared field this
+    package's canonical bespoke-writer predicate joins on, and whose own contract states that
+    a canonical-capability migration entry (which is what this module writes) has
+    ``writer_relpath is None`` and is deliberately NOT a bespoke writer. This module has
+    never written that key in any released version, so a kindless entry without one is ours
+    and a kindless entry with one is not.
+
+    NEVER THE ``reason`` TEXT, in either direction, and that is measured rather than
+    cautious: the operator estate's live withdrawal entry carries a reason tail this
+    module's own constant has since dropped, so text-matching would miss a real entry of
+    this family -- and an entry of somebody else's family is free to quote our wording.
+    The join is on declared values only.
+
+    Deliberately conservative in the direction that matters: anything carrying a kind we do
+    not own, or any writer_relpath at all, is not ours. Destroying (or settling) somebody
+    else's live safety record is the failure worth avoiding here.
+
+    THE ONE IMPLEMENTATION of this classification. ``_queue_retrial_migration``'s replace
+    clause calls it, and so does the operator's keep-disabled exit
+    (``capability_keep_disabled``), which must settle exactly the entries this writer owns
+    and no others. It lived inside the queue writer's own closure until that second consumer
+    existed; a second copy of it would be the defect, not the reuse.
+    """
+    if not isinstance(entry, dict) or entry.get("mechanism_id") != canonical_id:
+        return False
+    kind_value = entry.get("kind")
+    # `in tuple(...)`, NOT `in RETRIAL_TEXT`, and the difference is load-bearing. This value
+    # came off disk, so it can be any JSON type; a membership test against a MAPPING hashes
+    # its left operand and raises `TypeError` on a list or an object, where a test against a
+    # TUPLE only compares and returns False. Every caller is written for malformed input, and
+    # the queue writer's caller runs AFTER the descriptor flip, so raising there would revoke
+    # authorization, queue no exit and record no withdrawal. Same single source either way:
+    # the tuple is built from `RETRIAL_TEXT`, never re-listed.
+    if kind_value in tuple(RETRIAL_TEXT):
+        return True
+    if kind_value is not None:
+        return False
+    return entry.get("writer_relpath") in (None, "")
 
 
 def _queue_retrial_migration(root: Path, canonical_id: str, *, kind: str) -> None:
@@ -1109,49 +1198,11 @@ def _queue_retrial_migration(root: Path, canonical_id: str, *, kind: str) -> Non
     # `upgrade_reconcile`'s own reapers already apply to their kinds. The set of kinds that are
     # "ours" is read from `RETRIAL_TEXT` rather than re-listed here: this module's declared kinds,
     # the kinds it has words for, and the kinds its replace clause owns are one set, spelled once.
-    def _is_this_writers_own(e: Any) -> bool:
-        """Is this entry one THIS function wrote for THIS capability?
-
-        Two shapes count, and the second is not optional. Nine released bundles (v0.14.0 through
-        v0.22.0) ship this function's predecessor, which wrote a retrial entry with NO ``kind``
-        at all -- so an operator project upgrading with a live staleness retrial queued holds a
-        kindless entry of this family. Matching only the declared kinds would leave it in place
-        beside the new one, and a kindless entry is exactly what the rebuild flow reads as a
-        direct-write violation needing a code rewrite. Replacing only the modern shape would
-        therefore hand back the mis-dispatch the kind was added to prevent.
-
-        Telling a legacy entry of OUR family apart from a legacy entry of somebody else's: the
-        pre-kind entries that are not ours are gate-violation records, and they carry a
-        ``writer_relpath``. That is not a guess about shape -- it is the same declared field this
-        package's canonical bespoke-writer predicate joins on, and whose own contract states that
-        a canonical-capability migration entry (which is what this function writes) has
-        ``writer_relpath is None`` and is deliberately NOT a bespoke writer. This function has
-        never written that key in any released version, so a kindless entry without one is ours
-        and a kindless entry with one is not.
-
-        Deliberately conservative in the direction that matters: anything carrying a kind we do
-        not own, or any writer_relpath at all, survives untouched. Destroying somebody else's
-        live safety record is the failure worth avoiding here; leaving one duplicate behind is
-        not."""
-        if not isinstance(e, dict) or e.get("mechanism_id") != canonical_id:
-            return False
-        kind_value = e.get("kind")
-        # `in tuple(...)`, NOT `in RETRIAL_TEXT`, and the difference is load-bearing. This value
-        # came off disk, so it can be any JSON type; a membership test against a MAPPING hashes
-        # its left operand and raises `TypeError` on a list or an object, where a test against a
-        # TUPLE only compares and returns False. Everything else in this function is written for
-        # malformed input -- a decode error, a non-list document, a non-dict element -- and this
-        # line runs AFTER the descriptor flip, so raising here would revoke authorization, queue
-        # no exit and record no withdrawal. Same single source either way: the tuple is built
-        # from `RETRIAL_TEXT`, never re-listed.
-        if kind_value in tuple(RETRIAL_TEXT):
-            return True
-        if kind_value is not None:
-            return False
-        return e.get("writer_relpath") in (None, "")
-
+    # Deliberately conservative in the direction that matters: anything this predicate does
+    # not own survives untouched. Destroying somebody else's live safety record is the failure
+    # worth avoiding here; leaving one duplicate behind is not.
     reason, suggested_next_step = RETRIAL_TEXT[kind]
-    existing = [e for e in existing if not _is_this_writers_own(e)]
+    existing = [e for e in existing if not is_retrial_family_entry(e, canonical_id)]
     existing.append({
         "mechanism_id": canonical_id,
         "requested_at": _utcnow_iso(),

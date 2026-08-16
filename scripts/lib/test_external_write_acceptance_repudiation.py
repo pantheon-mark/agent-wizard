@@ -692,26 +692,40 @@ class RepudiationEntrypointTests(unittest.TestCase):
         self.assertEqual(acceptance_repudiation.FLAG_CONFIRMATION,
                          OPERATOR_CONFIRMATION_FLAG)
 
-    def test_the_retrial_next_step_names_commands_that_actually_exist(self):
-        """The post-revocation state's declared exit is the re-trial queue entry, and its
-        next-step text names two commands by path. Those paths are hand-spelled there rather
-        than imported (importing `trial_executor` into `lifecycle_state` for a string would pull
-        the whole trial stack into the completion gate's import graph -- the same reasoning
-        `command_manifest` records for its own prefixes). Hand-spelled is only acceptable when
-        something fails on drift, which is what this is: an exit that names a path no longer on
-        disk is a dead end wearing a next step."""
+    def test_the_retrial_next_step_names_a_repair_that_actually_works(self):
+        """RETARGETED at Cut 1.11, and the reason is the finding.
+
+        This test used to assert that the re-trial next step named ``trial_executor.py`` and
+        ``operator_acceptance.py``, that both files were on disk, and that both were enrolled
+        operator commands. Every one of those was TRUE, and the sentence was still a dead end:
+        ``write_gate``'s paused-op_kind deny branch sits before target resolution, so it
+        refuses a TRIAL write exactly as it refuses a live one -- and a re-trial entry never
+        exists without a pause marker. So the exit named a real, enrolled, on-disk command that
+        the pause refuses. **Naming a command that EXISTS is a weaker property than naming a
+        repair that WORKS**, and only the second one is worth anything to an operator.
+
+        So the assertion moves to the repair that does work: the terminal keep-disabled
+        decision, reached through the session-start health command, which really does clear the
+        pending decision (exercised end to end, as a subprocess, in
+        ``test_capability_keep_disabled``). The path-exists and enrolment checks are kept --
+        they are still necessary -- and the refuted-route check is added, because the old
+        sentence is exactly what must not come back."""
         text = lifecycle_state.REPUDIATION_RETRIAL_NEXT_STEP
         project = _AGENTS_LIB.parent.parent
-        for rel in ("agents/lib/external_write/trial_executor.py",
-                    "agents/lib/external_write/operator_acceptance.py"):
-            self.assertIn(rel, text, f"the exit must name {rel}")
-            self.assertTrue((project / rel).is_file(), f"{rel} is named but not on disk")
-            self.assertTrue(
-                any(e.command_prefix.endswith("/" + Path(rel).name)
-                    for e in command_manifest.BASELINE_COMMANDS),
-                f"{rel} is named as an exit but is not an enrolled operator command")
-        from external_write.trial_executor import TRIAL_ENTRYPOINT_REL
-        self.assertIn(TRIAL_ENTRYPOINT_REL, text)
+        self.assertEqual(text, lifecycle_state.STALENESS_RETRIAL_NEXT_STEP,
+                         "one sentence, two names -- never two spellings")
+        self.assertIn(command_manifest.HEALTH_OVERALL_COMMAND, text)
+        rel = "agents/lib/external_write/capability_health.py"
+        self.assertIn(rel, text)
+        self.assertTrue((project / rel).is_file(), f"{rel} is named but not on disk")
+        self.assertTrue(
+            any(e.command_prefix.endswith("/" + Path(rel).name)
+                for e in command_manifest.BASELINE_COMMANDS),
+            f"{rel} is named as an exit but is not an enrolled operator command")
+        for refuted in ("trial_executor.py", "copy-run trial", "approve it again"):
+            self.assertNotIn(refuted, text,
+                             "the pause refuses the trial; this sentence must not send an "
+                             "operator down a route that cannot succeed")
 
     def test_the_entrypoint_constant_agrees_with_the_enrolled_prefix(self):
         entry = command_manifest.find_command("repudiate-acceptance")
@@ -1143,6 +1157,11 @@ class EveryConfirmationEntrypointRefusesItsOwnPlaceholderTests(unittest.TestCase
         # is the whole point of discovering on the value's SHAPE rather than on a name.
         "capability_registration": ("TRIAL_APPROVAL_PLACEHOLDER",
                                     "parse_trial_declaration_args"),
+        # The fifth (Cut 1.11): the operator's terminal decision to leave a switched-off
+        # capability off. Same obligation, same shape, caught by this population the moment
+        # the blank appeared.
+        "capability_keep_disabled": ("CONFIRMATION_PLACEHOLDER",
+                                     "parse_keep_disabled_args"),
     }
 
     def _modules_rendering_a_blank(self):
