@@ -2566,13 +2566,19 @@ def _decide_write_gate(op: Operation, *, target: Optional[str] = None,
         # THE CONDITION ONLY, AND NO REPAIR -- because this branch cannot know which
         # repair is true, and it used to name one that was false.
         #
-        # Its whole input is `paused_op_kinds`: the UNION of every marker's op_kind
-        # strings. No capability id, no marker, no pause CLASS reaches here, and the
-        # union is deliberately coarse (a disclosed bound, ruled correct twice). So the
+        # THE DECISION IS A MEMBERSHIP TEST AND NOTHING MORE: `op.op_kind` against
+        # `paused_op_kinds`, the UNION of every marker's op_kind strings. (`op` is of
+        # course in scope -- the message interpolates its op_kind one line down -- but no
+        # capability id, no marker and no pause CLASS reaches this decision, and the
+        # union is deliberately coarse: a disclosed bound, ruled correct twice.) So the
         # sentence this emits is byte-identical for a consent-class pause -- an approval
         # withdrawn or gone stale, which has NO route back to running by design -- and
-        # for a contract-class one, where repair-then-re-accept genuinely is the way
-        # back. It used to end "(run the rebuild-paused-capability flow to repair and
+        # for a contract-class one, where repair-then-re-accept is the way back WHEN the
+        # marker records the build-time causes to re-derive the repair from. That
+        # precondition is not a formality: neither of the two markers on the one real
+        # operator estate records any, so even the half of the old sentence that was
+        # true in principle was false there in practice. It used to end
+        # "(run the rebuild-paused-capability flow to repair and
         # re-accept it before it runs live again)", which is a universal that is true for
         # the second and false for the first, and false for every paused capability on
         # the one real operator estate measured.

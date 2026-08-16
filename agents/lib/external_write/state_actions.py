@@ -445,25 +445,54 @@ _STALE_PAUSE_RECORD_ROUTE = (
 #: suppression record put a guaranteed-to-be-seen false sentence in front of the
 #: operator, and the fix was a second declared route rather than a vaguer shared one.
 #:
-#: WHAT IT ASSERTS, and it is deliberately narrow. That the capability does not run, that
-#: nothing outstanding explains why, which files hold it, and who can act. It does NOT
-#: say the capability is correct now (this state is reachable for one whose item was
-#: never opened), and it does not say it will run afterwards -- clearing the records
-#: unpauses it, it does not accept it, and acceptance is a separate operator decision.
+#: ★ WHAT IT DELIBERATELY DOES NOT DO: PRESCRIBE CLEARING THE RECORDS. The first version
+#: did -- "once they have confirmed this capability now passes the safety check, deleting
+#: ALL of them is what lifts the block" -- and that is a CODE check standing in for a
+#: CONSENT check, offered at the one point where the pause CLASS cannot be established,
+#: because the queue entry that carried the class is exactly what has gone. If the pause
+#: underneath encoded a withdrawn or stale approval, following that instruction is an
+#: unpause-by-instruction for a fact no code check can settle.
 #:
-#: NAMES EVERY FILE, for the reason the wrapper route already records: the artifacts are
-#: a PAIR with two different roles, the stem does not exist on disk, and removing one
-#: half leaves the other still reporting the capability paused. An instruction that does
-#: not clear the state when followed exactly is not a repair.
+#: That is the shape two independent vendors refused for this cut: an unpause converts a
+#: consent WITHDRAWAL into weaker enforcement, and operator authority is NECESSARY BUT NOT
+#: SUFFICIENT -- a non-technical operator clears a blocked state as rote maintenance, so
+#: consent obtained through administrative-sounding language is not consent. The same
+#: review supplied the reframe this sentence is now built on: the capability being off is
+#: NOT the blockage, it is the SAFE STATE. Nothing here has to be cleared.
+#:
+#: SO WHAT IS ACTUALLY MISSING IS KNOWLEDGE, AND THAT IS WHAT IT ROUTES TO. It says which
+#: files hold the capability off, that nothing outstanding says why, that the two possible
+#: reasons mean different things and only one of them is about the code, and that the
+#: record which would say has gone. Then it hands that to a person. It does NOT go silent:
+#: going silent restores the exact no-exit state this route was added to close.
+#:
+#: The class is deliberately NOT guessed from the marker's shape. A marker recording no
+#: build-time cause is what a consent pause looks like -- and also what a delete-then-
+#: rebuild of ANY marker produces, as the release predicate's own docstring records. A
+#: branch on that would be identity inferred from incidental structure, and a second
+#: implementation of a classification that lives on the queue entry.
+#:
+#: NAMES EVERY FILE, for the reason the wrapper route already records: the artifacts are a
+#: PAIR with two different roles and the stem does not exist on disk. Here the naming is a
+#: claim about WHICH FILES HOLD IT rather than an instruction to remove them, and that
+#: claim is proven by test (removing exactly this set is what lifts the block).
+#:
+#: SCOPED, not universal: "will not write anything" was the first draft and is a
+#: catalogued defect -- the deny branch is honestly scoped to the SANCTIONED write route,
+#: and a caller reaching the adapter layer directly bypasses the marker (that bypass is
+#: closed at BUILD time by the scanner, not by this runtime check). The wording below is
+#: the ratified narrow form.
 _PAUSED_CAPABILITY_NO_OPEN_ITEM_ROUTE = (
-    "`{subject}` is switched off and will not write anything: it is held back by the "
-    "pause records at {records}, and there is nothing left outstanding that explains "
-    "why. Ask your assistant to look at those files with you -- once they have "
-    "confirmed this capability now passes the safety check, deleting ALL of them is "
-    "what lifts the block. They work as a set: delete every one, because a leftover "
-    "keeps this capability recorded as switched off even after the block is gone. "
-    "Lifting the block does not switch the capability back on by itself -- turning it "
-    "back on is a separate approval, and it stays off until you give one")
+    "`{subject}` is switched off: its ability to make changes outside your project has "
+    "been switched off, and the records at {records} are what hold it that way. Nothing "
+    "left outstanding says why it was. That matters, because there are two different "
+    "reasons a capability ends up switched off -- a safety problem found in its code, or "
+    "an approval you took back or that went out of date -- they call for different "
+    "things, only one of them is about the code, and the record that would say which one "
+    "this was is no longer there. So this is not something to tidy away: ask your "
+    "assistant to work out which it was with you, from the project's own history, before "
+    "anything here is changed. Either way, switching this capability back on is a "
+    "separate approval from you, and it stays off until you give one")
 
 #: What to say about an unreadable record of SUPPRESSED SCHEDULED RUNS -- a
 #: separate declared route, not a reuse of the one above.
@@ -729,10 +758,21 @@ def route_for_paused_capability_with_no_open_item(
     is false here in three places -- see this route's own template constant for which,
     and for the sibling case that established two truths need two declared routes.
 
-    ``pause_record_paths`` is EVERY file that has to go, passed IN rather than composed
-    here: this module has no business spelling that directory, which is duplicated by
-    value on each side of the build/emitted boundary that needs it. The caller has the
-    constant and the suffixes.
+    ★ IT NAMES NO ACT ON THE RECORDS, AND THAT IS THE POINT OF ITS CURRENT SHAPE. The
+    wrapper route can tell an operator to delete the pair once the script it protects
+    passes the check, because a wrapper pause is a build-time fact throughout. A
+    CAPABILITY pause is not: it is reachable from a build-time cause OR a consent one,
+    and this route fires precisely where the record that says which has gone. A
+    code-check precondition cannot license clearing a consent fact. See the template
+    constant for the two vendor findings that decide this, and for the reframe -- the
+    capability being off is the SAFE STATE, not the blockage -- which makes "nothing here
+    has to be cleared" the honest answer rather than an evasion.
+
+    ``pause_record_paths`` is EVERY file that holds the capability off, passed IN rather
+    than composed here: this module has no business spelling that directory, which is
+    duplicated by value on each side of the build/emitted boundary that needs it. The
+    caller has the constant and the suffixes. Naming them is a claim about WHICH FILES
+    HOLD IT -- proven by test -- not an instruction to remove them.
 
     DISCLOSED, in the same terms the wrapper route discloses its own: this hands over
     artifacts and an actor, not a paste-ready command. The sanctioned capability path

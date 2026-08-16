@@ -1537,16 +1537,25 @@ def overall_status(project_root: Any = ".") -> Dict[str, Any]:
     field was made state-aware. The join is now on the value a producer writes.
 
     ``paused_capability_exit`` is where a PAUSE's way out is named, and it exists because
-    the write gate cannot name one. At the gate's paused branch the whole input is the
-    union of every marker's ``op_kind`` strings -- no capability id, no marker, no pause
-    class -- so the refusal an operator meets there names the condition and stops. It used
-    to end by naming a single repair ("run the rebuild-paused-capability flow to repair
-    and re-accept it"), which is true for a contract-class pause and false for a
-    consent-class one, whose capability has no route back to running by design; measured
-    on the one real operator estate, it was false for every paused capability on it.
-    The class lives on the migration-queue entry, which this function already reads, so
-    the exit is rendered here instead -- one entry per member of ``paused_capabilities``,
-    never a silent omission, each one the SAME STRING its owning surface already renders.
+    the write gate cannot name one. That branch's decision is a membership test of
+    ``op.op_kind`` against the union of every marker's ``op_kind`` strings -- no
+    capability id, no marker, no pause class reaches it -- so the refusal an operator
+    meets there names the condition and stops. It used to end by naming a single repair
+    ("run the rebuild-paused-capability flow to repair and re-accept it"), which holds
+    for a contract-class pause whose marker records the causes to re-derive the repair
+    from, and is false for a consent-class one, whose capability has no route back to
+    running by design; measured on the one real operator estate, it was false for every
+    paused capability on it. The class lives on the migration-queue entry, which this
+    function already reads, so the exit is rendered here instead -- one entry per member
+    of ``paused_capabilities``, never a silent omission.
+
+    EVERY STRING COMES FROM THE ONE PLACE ENTITLED TO PRODUCE IT, which is the property
+    that matters and is not the same as "every string already existed". Three of the five
+    dispositions RELAY a string another surface has already rendered this call; the other
+    two -- the unreadable-source route and the nothing-outstanding route -- are FIRST
+    renders, and both come from the state->action registry rather than being composed
+    here. Nothing in this function authors an instruction.
+
     ``actions`` is the field to relay; ``read_error`` means the class could not be
     established this read and every entry routes to a person instead.
 
@@ -1936,17 +1945,23 @@ def overall_status(project_root: Any = ".") -> Dict[str, Any]:
     # THE WAY OUT OF A PAUSE, PER CAPABILITY — the half the write gate cannot say
     #
     # `write_gate`'s paused-op_kind refusal names the CONDITION and stops, because at
-    # that branch its whole input is the UNION of every marker's op_kind strings: no
+    # that branch the decision is a membership test of `op.op_kind` against the UNION of
+    # every marker's op_kind strings, and nothing else reaches it: no
     # capability id, no marker, no pause class. It used to end by naming one repair
     # ("run the rebuild-paused-capability flow to repair and re-accept it"), which is a
     # universal — true for a contract-class pause, and false for a consent-class one,
     # which has no route back to running by design. Measured on the one real operator
     # estate: false for every paused capability on it.
     #
-    # So the repair is named HERE, where the class actually is. This block invents
-    # nothing and reads nothing new: all three inputs are already computed above, and
-    # each exit is the SAME STRING the surface that owns it already rendered, relayed
-    # rather than re-composed. A second render of any of them would be the defect.
+    # So the repair is named HERE, where the class actually is. This block READS NOTHING
+    # NEW -- all three inputs are already computed above -- and it AUTHORS NO SENTENCE.
+    # Be precise about the second half, because the loose version of it ("each exit is
+    # the same string its owning surface already rendered") is false for two of the five:
+    # dispositions 2, 3 and 4 RELAY a string produced earlier in this same call, while
+    # dispositions 1 and 5 are FIRST renders of registry routes. The invariant that
+    # actually holds, and the one this key's trustworthiness rests on, is that every
+    # string comes from the single module entitled to produce it and none is composed at
+    # this call site. A second render of any of them would be the defect.
     #
     # QUANTIFIED OVER `paused` ITSELF, and that is the property that makes this
     # trustworthy: EVERY paused capability gets an entry. A capability missing from the
@@ -1955,7 +1970,7 @@ def overall_status(project_root: Any = ".") -> Dict[str, Any]:
     # `unactionable_gated_state_keys` quantifies over the declaring modules' blocking
     # sets rather than over the actions declared.
     #
-    # The four dispositions, in the order they are decided, and why that order:
+    # The five dispositions, in the order they are decided, and why that order:
     #   1. an unreadable source FIRST — if either input could not be read, the class
     #      cannot be established, and a confident exit rendered over a picture we could
     #      not see is the one thing that must not happen. Routes to a person, claims
@@ -2039,9 +2054,10 @@ def overall_status(project_root: Any = ".") -> Dict[str, Any]:
         #
         # ★ THE FIELD TO RELAY: `actions`. Exactly one entry per member of
         # `paused_capabilities`, never a silent omission (absence reads as "nothing to
-        # do"). Each value is the SAME STRING its owning surface already renders —
-        # relayed here, never composed. See the block above the return for the four
-        # dispositions and the order they are decided in.
+        # do"). Every value comes from the one module entitled to produce it and none is
+        # composed here: three dispositions relay a string rendered earlier in this same
+        # call, two are first renders of a registry route. See the block above the return
+        # for all five and the order they are decided in.
         #
         # `read_error` True means a source this classification depends on could not be
         # read, so every entry is a route to a person rather than an exit this read

@@ -7,11 +7,12 @@ The state this file is about
 that has TWO classes with two different exits, and no way to tell them apart.
 
 The gate cannot tell them apart, and that is structural rather than an oversight: at that
-branch its entire input is the UNION frozenset of ``paused_op_kinds`` across every marker
-in the directory. It holds no capability id, no marker, and no class. So the refusal it
-emits is byte-identical for a consent-class pause and a contract-class one -- pinned below
--- and a repair clause on it is a claim the gate has no basis for. It named a repair that
-is FALSE for every paused capability on the one real operator estate there is.
+branch the decision is a membership test of ``op.op_kind`` against the UNION frozenset of
+``paused_op_kinds`` across every marker in the directory, and nothing else reaches it: no
+capability id, no marker, no class. So the refusal it emits is byte-identical for a
+consent-class pause and a contract-class one -- pinned below -- and a repair clause on it
+is a claim the gate has no basis for. It named a repair that is FALSE for every paused
+capability on the one real operator estate there is.
 
 So the gate now names the CONDITION only, which is what it knows, and the exit is rendered
 where the class is: ``capability_health.overall_status``, which already computes all three
@@ -321,6 +322,88 @@ class EveryPausedCapabilityHasExactlyOneNamedExit(unittest.TestCase):
             for suffix in capability_health.PAUSE_MARKER_SUFFIXES:
                 self.assertIn(f"{PAUSED_DIR_REL}/{CAP_ID}{suffix}", text)
             self.assertIn("assistant", text)
+
+    def test_the_no_open_item_route_prescribes_no_act_on_the_records(self):
+        """It must not tell the operator to clear the records, and it must not go silent.
+
+        This route fires exactly where the pause CLASS is unestablishable -- the queue
+        entry that carried it is what has gone. A "once it passes the safety check,
+        delete these" instruction is a CODE check standing in for a CONSENT check, and if
+        the pause underneath encoded a withdrawn approval, following it is an unpause for
+        a fact no code check can settle. Two independent vendors refused that direction
+        for this cut. The other failure is equally real: deleting the route restores the
+        no-exit state it was added to close, so silence is not the fix either."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(tmp, entries=[], queue_file=False)
+            text = self._assert_complete(self._status(root))[CAP_ID]
+            for banned in ("delet", "remov", "clear them", "passes the safety check"):
+                self.assertNotIn(banned, text.lower(), banned)
+            # ...and it is not silent: it says which files, that the cause is unknown,
+            # that the two causes differ, and who to take it to.
+            self.assertIn("Nothing left outstanding says why", text)
+            self.assertIn("assistant", text)
+            # It must not overclaim the pause's reach either -- the deny branch is
+            # scoped to the sanctioned write route, and "will not write anything" is a
+            # catalogued defective phrasing.
+            self.assertNotIn("will not write anything", text)
+            self.assertIn("ability to make changes outside your project", text)
+
+    def test_the_records_the_route_names_are_the_ones_that_actually_hold_it(self):
+        """RUN IT: the naming is a CLAIM, and this is the claim being true.
+
+        The route says these records "are what hold it that way". It deliberately does
+        NOT instruct anyone to remove them (see the test above) -- but if removing
+        exactly this set did not lift the block, the route would be naming the wrong
+        files, and an operator's assistant acting on it would be looking in the wrong
+        place. So the set is exercised rather than asserted: remove exactly the files the
+        route names, re-read, and the capability is no longer held.
+
+        Same instrument as the sibling wrapper route's own proof
+        (`test_suppressed_invocation_tripwire.test_removing_the_whole_pair_also_clears_it`)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(tmp, entries=[], queue_file=False)
+            before = self._status(root)
+            text = self._assert_complete(before)[CAP_ID]
+            self.assertEqual(before["paused_capabilities"], [CAP_ID])
+
+            # The files to remove are READ OUT OF THE RENDERED SENTENCE, not retyped --
+            # a hand-built list would prove the fixture, not the route.
+            named = [rel for rel in
+                     (f"{PAUSED_DIR_REL}/{CAP_ID}{s}"
+                      for s in capability_health.PAUSE_MARKER_SUFFIXES)
+                     if rel in text]
+            self.assertEqual(len(named), len(capability_health.PAUSE_MARKER_SUFFIXES),
+                             named)
+            for rel in named:
+                self.assertTrue((root / rel).exists(), rel)
+                (root / rel).unlink()
+
+            after = self._status(root)
+            self.assertEqual(after["paused_capabilities"], [])
+            self.assertEqual(after["paused_capability_exit"]["actions"], {})
+            # And the gate agrees -- the block is gone, not merely reported differently.
+            decision = write_gate.evaluate_write_gate(
+                write_gate.Operation(surface="demo", op_kind=OP_KIND, batch_id="b1"),
+                descriptor_set=_descriptor(), target="live",
+                paused_root=str(root / PAUSED_DIR_REL))
+            self.assertNotEqual(
+                (decision.refusal.detail.get(write_gate.REFUSAL_CONDITION_KEY)
+                 if decision.refusal else None),
+                write_gate.CONDITION_OP_KIND_PAUSED)
+
+    def test_removing_only_one_of_the_named_records_does_not_lift_it(self):
+        """Why the route names EVERY file rather than "the record", singular.
+
+        The pair has two roles. This is the measurement behind the sibling route's own
+        "they work as a set" wording, re-run for the capability surface: drop one half
+        and the capability is still held."""
+        for suffix in capability_health.PAUSE_MARKER_SUFFIXES:
+            with self.subTest(suffix), tempfile.TemporaryDirectory() as tmp:
+                root = _project(tmp, entries=[], queue_file=False)
+                (root / PAUSED_DIR_REL / f"{CAP_ID}{suffix}").unlink()
+                still = self._status(root)
+                self.assertEqual(still["paused_capabilities"], [CAP_ID], suffix)
+                self._assert_complete(still)
 
     def test_the_no_open_item_route_is_registry_rendered_not_composed_here(self):
         with tempfile.TemporaryDirectory() as tmp:
