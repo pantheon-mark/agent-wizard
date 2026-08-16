@@ -1132,6 +1132,45 @@ class OnlyTheTrialIntentMayNameTheTrialTargetTests(_Base):
         self.assertEqual(refusal.detail["resolved_target"], wa.TRIAL_TARGET)
         self.assertEqual(refusal.detail["intent"], wa.EXECUTION_INTENT_ORDINARY)
 
+    def test_the_refusal_offers_no_repair_that_would_not_clear_it(self):
+        """A refusal must not name an action that does not clear it, and this
+        one had a circular second fix step: 'name the test target the capability
+        actually declares' is a no-op for a capability whose declared target IS
+        this one -- a state the registration writer explicitly handles.
+
+        The arm is asserted on THAT capability, so the assertion is made where
+        the advice was circular rather than on a descriptor the advice happens
+        to suit."""
+        self.register()
+        _op, authorization = self._ordinary(target=wa.TRIAL_TARGET)
+        reason = self.assertRefused(authorization).detail["reason"]
+        # The descriptor this ran against declares the trial target as its
+        # ordinary test target -- so telling the caller to name what the
+        # capability declares would be telling it to do what it just did.
+        self.assertEqual(
+            _entry(declared_test_target=wa.TRIAL_TARGET)["declared_test_target"],
+            wa.TRIAL_TARGET)
+        self.assertNotIn("the test target the capability actually declares",
+                         reason)
+        # What it offers instead must be reachable: the trial, and the OTHER
+        # live-bounded target named by value off the gate's own vocabulary.
+        other = sorted(LIVE_BOUNDED_TEST_TARGETS - {wa.TRIAL_TARGET})
+        self.assertIn(str(other), reason)
+
+    def test_the_refusal_names_no_python_symbol(self):
+        """It leaves here inside `Result.detail['reason']`, which reaches an
+        operator. The paste-ready trial command has one renderer already, and
+        this module cannot call it (that import is circular), so the text
+        describes the protocol instead of naming code an operator cannot run."""
+        self.register()
+        _op, authorization = self._ordinary(target=wa.TRIAL_TARGET)
+        reason = self.assertRefused(authorization).detail["reason"]
+        for symbol in ("external_write.", "run_trial", "trial_executor",
+                       "authorize_operation", "()"):
+            self.assertNotIn(symbol, reason,
+                             f"the refusal names {symbol!r}, which is code an "
+                             "operator reading this cannot act on")
+
     def test_that_refusal_consumes_no_blast_radius_slot(self):
         """Ordering, not just outcome, and the same ordering the trial branch
         already keeps: the refusal happens BEFORE the funnel's atomic reserve,

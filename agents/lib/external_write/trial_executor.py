@@ -1187,11 +1187,23 @@ def run_trial(op: Operation, receipt: Any, *,
     THE TRIAL ID IS NOT A PARAMETER EITHER, for the same reason the target is
     not: it is chosen by this kernel-driven protocol, not by a caller. It is the
     authorization's own kernel-minted attempt identity, and the write-ahead
-    journal is named for it, so ONE authorization can open exactly ONE journal.
-    While a caller could name it, one authorized plan could back two journals
-    against a single blast-radius reservation — two real bounded live writes
-    bought with one. Trialling again is unaffected and needs no operator repair:
-    a fresh call authorizes afresh and mints a fresh attempt.
+    journal is named for it, so one authorization opens exactly one journal
+    IN A GIVEN `journal_dir`. While a caller could name the id, one authorized
+    plan could back two journals against a single blast-radius reservation —
+    two real bounded live writes bought with one. Trialling again is unaffected
+    and needs no operator repair: a fresh call authorizes afresh and mints a
+    fresh attempt.
+
+    THE QUALIFIER IS NOT A HEDGE, and it is stated HERE rather than only in the
+    module that opens the journal, because THIS function is the one that takes
+    `journal_dir` — an unqualified boundary asserted three lines under the
+    argument that moves it is a claim this surface's own inputs falsify. The
+    record that spends an attempt is a file in that directory, so a caller
+    passing two directories gets two journals from one authorization. That is
+    one of several routes, all of them inside the ceiling this package has
+    always disclosed (build-time anti-drift plus operator-as-approver, never a
+    runtime sandbox); `trial_journal.open_trial_journal` states them together,
+    and that statement — not this paragraph — is the complete one.
 
     The TARGET is not a parameter. A trial runs against `TRIAL_TARGET` and
     nothing else: the target is chosen by this kernel-driven protocol, not by a

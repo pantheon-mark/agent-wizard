@@ -893,6 +893,24 @@ def authorize_operation(op: Operation, receipt: Any, *,
         # PERSISTS; an ordinary write under that declaration does exactly what
         # the declaration describes, and refusing it would break a legitimate
         # path to close this one.
+        # TWO THINGS THIS TEXT MAY NOT DO, both learned on it.
+        #
+        # It may not name a Python symbol. It leaves here inside
+        # `Result.detail["reason"]`, which reaches an operator, and the
+        # paste-ready trial command has ONE renderer already
+        # (`trial_executor.trial_command`) precisely so every surface names the
+        # same thing. This module CANNOT call it: `trial_executor` imports this
+        # module, so the reverse import closes a cycle. Describing the protocol
+        # is what is available here, and the symbol stays in this comment, where
+        # only a developer reads it.
+        #
+        # And it may not offer a repair that does not clear the refusal. An
+        # earlier draft said "name the test target the capability actually
+        # declares" -- which is CIRCULAR for a capability whose declared target
+        # IS this one, a state the registration writer explicitly handles. The
+        # alternative is named by value instead, off the gate's own vocabulary
+        # rather than a second spelling, with its precondition stated.
+        other_live_bounded = sorted(LIVE_BOUNDED_TEST_TARGETS - {TRIAL_TARGET})
         return _refuse(
             f"operation refused: {TRIAL_TARGET!r} is the target of the journaled "
             "trial protocol, not a target an ordinary write may name. It is "
@@ -901,10 +919,14 @@ def authorize_operation(op: Operation, receipt: Any, *,
             "recovery capsules and the write-ahead journal that make the change "
             f"reversible; this operation carries the {intent!r} intent, so none "
             "of those would run and nothing would be obliged to undo the write. "
-            "Fix step: run it through the trial protocol "
-            "(external_write.trial_executor.run_trial), or -- if what was "
-            "wanted is an ordinary bounded live write, which PERSISTS -- name "
-            "the test target the capability actually declares.",
+            "Fix step: run it as a TRIAL. A trial is a separate, kernel-driven "
+            "protocol with its own entrypoint, and that entrypoint is the only "
+            "thing that carries the trial intent -- no argument to this path "
+            "turns an ordinary write into one. If a trial is NOT what was "
+            "wanted, then the bounded live write that PERSISTS rather than "
+            f"reverting is {other_live_bounded}, and reaching it requires the "
+            "capability to declare THAT target; asking for this one instead "
+            "does not make an ordinary write reversible.",
             op_kind=op.op_kind, intent=intent, requested_target=target,
             resolved_target=resolved, trial_target=TRIAL_TARGET)
 

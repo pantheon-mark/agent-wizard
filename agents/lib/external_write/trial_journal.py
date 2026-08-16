@@ -165,9 +165,12 @@ gitignored siblings under `security/` and is never committed.
 
 `<trial_id>` is the authorized plan's KERNEL-MINTED attempt identity, never a
 caller's choice — so the path is a function of the authorization, and write-once
-at open therefore means ONE AUTHORIZATION, ONE JOURNAL. That is where spending an
-authorization becomes a durable fact rather than an in-memory one. See
-`open_trial_journal`, which also states what that does and does not amount to.
+at open therefore means ONE AUTHORIZATION, ONE JOURNAL **in a given journal
+directory**. That is where spending an authorization becomes a durable fact
+rather than an in-memory one. The qualifier is load-bearing and there are two
+further routes beside it; `open_trial_journal` states all three together and is
+the complete statement. Read it there rather than carrying this sentence as the
+bound.
 
 `load_trial_journal` FAILS CLOSED by RAISING on an absent, unreadable or
 malformed record — a deliberate divergence from `run_envelope.load_run_envelope`,
@@ -998,11 +1001,31 @@ def open_trial_journal(plan: Any, *,
     bounded live writes bought with one.
 
     BOUNDED HONESTLY, in the same register as `write_authorization`'s DISCLOSED
-    BOUND: the record that spends an attempt is a file in `journal_dir`, so the
-    one-shot property holds within the directory a trial runs in. It is a
-    build-time anti-drift control over this package's own sanctioned path, not a
-    runtime sandbox — a caller free to point at a different directory is equally
-    free to authorize again, which costs it another blast-radius reservation.
+    BOUND, and this is the COMPLETE statement of the bound rather than the first
+    route of it. One-shot is a build-time anti-drift control over this package's
+    own sanctioned path, NOT a runtime integrity guarantee and NOT a sandbox.
+    Three routes defeat it, all inside that ceiling, and they are named together
+    because naming one leaves a reader carrying it as the whole bound:
+
+      * `journal_dir` is a caller's argument, so the spend record's LOCATION is
+        a caller's choice: two directories, two journals, one authorization.
+      * The attempt identity can be REWRITTEN on the carrier through Python's
+        own attribute-setting machinery, which the frozen dataclass does not
+        stop. This is the generic in-process reflection route
+        `write_authorization`'s DISCLOSED BOUND already declares un-closable,
+        and it is exercised deliberately by this package's own tests.
+      * DELETING the journal file un-spends the attempt, because the file IS the
+        record. Nothing here can be a control against removing the thing that
+        does the controlling.
+
+    Each costs a caller no more than authorizing again would, which is another
+    blast-radius reservation. What IS structurally true is narrower and is what
+    the design rests on: no path through this package's own production code
+    opens a second journal for one authorization. That is the drift this closes
+    — a second `open_trial_journal` call added in good faith — not an author
+    setting out to spend an authorization twice, who is equally free to edit
+    this module. Do not restate this as a closed count of routes; that mistake
+    is on record next door.
 
     Raises `TrialJournalError` for anything that would produce a journal a
     recovery path could not use. Nothing is written when it raises.

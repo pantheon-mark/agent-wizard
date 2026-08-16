@@ -1032,6 +1032,29 @@ class TestAdditiveTrialDeclaration(unittest.TestCase):
                     _trial_pair_entries(with_trial_key=with_trial_key), "bounded_sample")
                 self.assertPermitted(r, led)
 
+        # ★ AND END TO END, through the REAL ordinary entrypoint. Restored after the
+        # class moved from `run_operation` to `evaluate_write_gate`: the gate half of
+        # this claim survived that move, but "additive key present + ORDINARY target +
+        # real write path" was then asserted nowhere -- the sibling class that still
+        # drives the entrypoint does it on a descriptor WITHOUT the key, so it cannot
+        # see a key that broke the ordinary path. Deliberately the ordinary target
+        # only: the trial target is not something this entrypoint may name at all now,
+        # and that refusal has its own test.
+        entry = _trial_pair_entries(with_trial_key=True)
+        self.assertIn(write_gate.TRIAL_DECLARATION_KEY, entry[0],
+                      "the arm below is only about the key if the key is present")
+        led = InvocationLedger()
+        client = _AcceptingClient()
+        op = _op("delete_record")
+        r = run_operation(op, _receipt(op), client, target="bounded_sample",
+                          descriptor_set=entry, cap_ledger=led,
+                          capability_id=CAPABILITY_ID, bound_surface=BOUND_SURFACE)
+        self.assertEqual(r.status, "written", r.detail)
+        self.assertEqual(led.reserved_units, 1)
+        # The write REACHED the surface -- read back off the client, so "written"
+        # cannot be a status reported by a path that wrote nothing.
+        self.assertEqual(client.read(op.object_id, op.field), op.new_value)
+
     def test_the_trial_key_grants_the_trial_target_and_no_other(self):
         # The key names the trial and grants only the trial, and that has TWO independent
         # halves. Both are tested, because a mutation battery showed that testing only the
