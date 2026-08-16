@@ -188,11 +188,11 @@ def _receipt(op):
 CAPABILITY_ID = "fixture_capability"
 
 
-def _entry(*, id=CAPABILITY_ID):
+def _entry(*, id=CAPABILITY_ID, declared_test_target="native_undo"):
     return {"id": id, "name": id, "action_class": "modify",
             "risk_class": "sensitive_data", "recovery_profile_ref": None,
-            "declared_test_target": "native_undo", "blast_radius_cap": 25,
-            "accepted": False}
+            "declared_test_target": declared_test_target,
+            "blast_radius_cap": 25, "accepted": False}
 
 
 class _Base(unittest.TestCase):
@@ -787,13 +787,19 @@ class OpenRefusalTests(_Base):
                 tj.open_trial_journal(bogus, journal_dir=self.journal_dir)
 
     def test_an_ordinary_intent_plan_cannot_open_a_trial_journal(self):
+        # RETARGETED off `native_undo`: an ORDINARY authorization may no longer
+        # name the trial target at all, so an ordinary plan resolving to it is
+        # not an object that can exist and a test built on one asserts nothing.
+        # The claim here is about the INTENT, and it is made on an ordinary plan
+        # that really can be issued — the other live-bounded target.
         op = self.op()
         authorization = wa.authorize_operation(
             op, _receipt(op), intent=wa.EXECUTION_INTENT_ORDINARY,
-            target="native_undo", descriptor_set=[_entry()],
+            target="bounded_sample",
+            descriptor_set=[_entry(declared_test_target="bounded_sample")],
             cap_ledger=self.ledger, capability_id=CAPABILITY_ID,
             paused_root=self.paused_root, bound_surface=op.surface)
-        self.assertTrue(authorization.authorized)
+        self.assertTrue(authorization.authorized, authorization.refusal)
         with self.assertRaises(tj.TrialJournalError) as ctx:
             tj.open_trial_journal(authorization.plan,
                                   journal_dir=self.journal_dir)
@@ -911,24 +917,66 @@ class OpenRefusalTests(_Base):
             tj.open_trial_journal(plan, journal_dir=self.journal_dir)
         self.assertIn("ghost", str(ctx.exception))
 
-    def test_a_reused_trial_id_refuses_rather_than_clobbering(self):
-        plan_a, journal = self.open_journal(self.op(), trial_id="fixed-trial-id")
-        plan_b = self.authorized_trial_plan(self.op())
-        with self.assertRaises(tj.TrialJournalError):
-            tj.open_trial_journal(plan_b, journal_dir=self.journal_dir,
-                                  trial_id="fixed-trial-id")
-        self.assertEqual(self.on_disk(journal)["trial_id"], "fixed-trial-id",
+    def test_one_authorization_can_open_only_ONE_journal(self):
+        """ONE-SHOT, and enforced by durable state rather than by bookkeeping:
+        the journal is named for the plan's kernel-minted attempt id, so a
+        second open of the SAME plan lands on the record the first one wrote and
+        is refused by the write-once check. Without this a single blast-radius
+        reservation buys two real bounded live writes.
+
+        RETARGETED from `test_a_reused_trial_id_refuses_rather_than_clobbering`,
+        which supplied the colliding id itself. The collision is now structural:
+        no caller can choose an id, so the only way two journals collide is that
+        one authorization was spent twice — which is the property worth pinning.
+        """
+        plan, journal = self.open_journal(self.op())
+        first_record = self.on_disk(journal)
+        with self.assertRaises(tj.TrialJournalError) as ctx:
+            tj.open_trial_journal(plan, journal_dir=self.journal_dir)
+        self.assertIn("already exists", str(ctx.exception))
+        self.assertEqual(self.on_disk(journal), first_record,
                          "the first trial's recovery record must survive intact")
 
-    def test_a_trial_id_outside_the_safe_charset_refuses_and_is_never_rewritten(self):
-        """Silently sanitizing an id would map two distinct trial ids onto one
-        file, so the second would clobber the first's recovery record."""
-        plan = self.authorized_trial_plan(self.op())
-        for bad in ("../escape", "trial id", "trial/id", "", ".", ".."):
+    def test_a_SECOND_authorization_of_the_same_operation_opens_its_own_journal(self):
+        """The control for the test above, differing in exactly one respect —
+        whether the second open holds a second AUTHORIZATION. Without it,
+        'the second open refused' is also satisfied by a journal that can never
+        be opened twice for any reason, which would break every real trial."""
+        op = self.op()
+        _first_plan, first = self.open_journal(op)
+        second_plan = self.authorized_trial_plan(op)
+        second = tj.open_trial_journal(second_plan, journal_dir=self.journal_dir)
+        self.assertNotEqual(first.trial_id, second.trial_id)
+        self.assertNotEqual(first.path, second.path)
+
+    def test_the_journal_is_named_for_the_plans_attempt_identity(self):
+        plan, journal = self.open_journal(self.op())
+        self.assertEqual(journal.trial_id, plan.attempt_id)
+        self.assertEqual(self.on_disk(journal)["trial_id"], plan.attempt_id)
+
+    def test_no_caller_may_choose_the_journals_id(self):
+        """The finding this closes, in signature form: a caller-chosen id let
+        one plan back two journals against one ledger reservation."""
+        import inspect
+        params = set(inspect.signature(tj.open_trial_journal).parameters)
+        self.assertEqual(params & {"trial_id", "attempt_id", "journal_id"},
+                         set())
+        # And the module mints no id of its own any more: the ONE minting
+        # implementation is the kernel's, at the point of authorization.
+        self.assertFalse(hasattr(tj, "_new_trial_id"))
+
+    def test_an_attempt_id_outside_the_safe_charset_refuses_and_is_never_rewritten(self):
+        """Silently sanitizing an id would map two distinct attempts onto one
+        file, so the second would clobber the first's recovery record. Reached
+        by forging the id ON THE PLAN, because it is no longer a caller
+        argument — the check has to bind wherever the id comes from."""
+        for bad in ("../escape", "trial id", "trial/id", "", ".", "..",
+                    ".hidden", None, 7):
             with self.subTest(bad):
+                plan = self.authorized_trial_plan(self.op())
+                object.__setattr__(plan, "attempt_id", bad)
                 with self.assertRaises(tj.TrialJournalError):
-                    tj.open_trial_journal(plan, journal_dir=self.journal_dir,
-                                          trial_id=bad)
+                    tj.open_trial_journal(plan, journal_dir=self.journal_dir)
 
     def test_a_minted_trial_id_is_unique_per_trial(self):
         _, first = self.open_journal(self.op())

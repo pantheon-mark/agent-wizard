@@ -1349,6 +1349,39 @@ class RefusalTests(_Base):
         self.assertFalse(Path(self.journal_dir).exists()
                          and any(Path(self.journal_dir).iterdir()))
 
+    def test_no_trial_entrypoint_lets_a_caller_name_the_run(self):
+        """A caller-chosen run id let ONE authorization back TWO journals
+        against ONE blast-radius reservation. The id is the kernel's now, minted
+        at authorization and spent once, so there is no argument to supply."""
+        for fn in (tx.run_trial, tx.run_trial_for_capability):
+            with self.subTest(fn.__name__):
+                params = set(inspect.signature(fn).parameters)
+                self.assertEqual(params & {"trial_id", "attempt_id"}, set())
+
+    def test_the_journal_a_real_trial_writes_is_named_for_its_attempt(self):
+        """Driven through the REAL entrypoint, not inspected: the durable record
+        a completed trial leaves carries the kernel-minted attempt identity, so
+        the thing that spends the authorization and the thing that names it are
+        the same thing."""
+        self.register()
+        outcome = self.run_trial(self.op())
+        self.assertTrue(outcome.ok, outcome.refusal)
+        record = json.loads(Path(outcome.journal_path).read_text(encoding="utf-8"))
+        self.assertEqual(record["trial_id"], outcome.trial_id)
+        self.assertEqual(Path(outcome.journal_path).stem, outcome.trial_id)
+
+    def test_two_consecutive_trials_of_one_operation_each_get_their_own_journal(self):
+        """The sanctioned path is UNAFFECTED: a fresh authorization mints a
+        fresh attempt, so a capability can be trialled again after a failure
+        without an operator having to clear anything."""
+        self.register()
+        first = self.run_trial(self.op())
+        second = self.run_trial(self.op())
+        self.assertTrue(first.ok, first.refusal)
+        self.assertTrue(second.ok, second.refusal)
+        self.assertNotEqual(first.trial_id, second.trial_id)
+        self.assertNotEqual(first.journal_path, second.journal_path)
+
 
 # ---------------------------------------------------------------------------
 # 7. ANTI-ZERO-CALLER — STRUCTURAL, OVER THIS PACKAGE'S OWN SOURCE

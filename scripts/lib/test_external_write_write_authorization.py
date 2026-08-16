@@ -599,6 +599,7 @@ class CarrierCannotBeForgedTests(_Base):
                       units=tuple(verdict.units), gate_audit=None,
                       trial_verdict=verdict,
                       recovery_capsules=self.capsules(op),
+                      attempt_id="trial-fixture-attempt",
                       issued_by=wa._ISSUED_BY_AUTHORIZE)
         kwargs.update(overrides)
         return kwargs
@@ -683,9 +684,14 @@ class CarrierCannotBeForgedTests(_Base):
     def test_an_ordinary_plan_may_not_carry_a_trial_verdict(self):
         self.register()
         op = self.op()
-        with self.assertRaises(wa.AuthorizationRequiredError):
+        # `attempt_id=None` so the VERDICT is the only trial-shaped thing on the
+        # plan. Leaving the fixture's attempt id in place would over-determine
+        # the refusal, and this test would keep passing if the verdict rule were
+        # deleted.
+        with self.assertRaises(wa.AuthorizationRequiredError) as ctx:
             wa.AuthorizedPlan(**self._plan_kwargs(
-                op, intent=wa.EXECUTION_INTENT_ORDINARY))
+                op, intent=wa.EXECUTION_INTENT_ORDINARY, attempt_id=None))
+        self.assertIn("verdict", str(ctx.exception))
 
     def test_an_unrecognized_intent_cannot_be_carried(self):
         self.register()
@@ -695,6 +701,29 @@ class CarrierCannotBeForgedTests(_Base):
                 with self.assertRaises(wa.AuthorizationRequiredError):
                     wa.AuthorizedPlan(**self._plan_kwargs(op, intent=bad,
                                                           trial_verdict=None))
+
+    def test_a_trial_plan_without_an_attempt_identity_cannot_exist(self):
+        """The attempt identity is what the durable one-shot record is named
+        for. A trial plan without one could be spent any number of times,
+        because nothing on disk would collide."""
+        self.register()
+        op = self.op()
+        for bad in (None, "", "   ", 7, True, ["a"]):
+            with self.subTest(attempt_id=bad):
+                with self.assertRaises(wa.AuthorizationRequiredError):
+                    wa.AuthorizedPlan(**self._plan_kwargs(op, attempt_id=bad))
+
+    def test_an_ordinary_plan_may_not_carry_an_attempt_identity(self):
+        """The same present-IFF-trial discipline `trial_verdict` already has:
+        an ordinary plan carrying one would let a consumer read a trial attempt
+        off a plan that never went through the preflight."""
+        self.register()
+        op = self.op()
+        with self.assertRaises(wa.AuthorizationRequiredError):
+            wa.AuthorizedPlan(**self._plan_kwargs(
+                op, intent=wa.EXECUTION_INTENT_ORDINARY, trial_verdict=None,
+                recovery_capsules=None, resolved_target="bounded_sample",
+                target="bounded_sample", attempt_id="trial-forged"))
 
 
 class CarrierCannotBeRECONSTRUCTEDTests(_Base):
@@ -708,13 +737,19 @@ class CarrierCannotBeRECONSTRUCTEDTests(_Base):
     """
 
     def _authorized_ordinary_plan(self, *, n=1):
+        # RETARGETED: this used `native_undo`, which an ORDINARY authorization
+        # may no longer name at all (the trial target belongs to the trial
+        # protocol). `bounded_sample` is the other live-bounded target — the
+        # same funnel, the same plan shape, and an ordinary write under it does
+        # exactly what that declaration describes.
         self.register()
         op = self.op(n=n)
         authorization = wa.authorize_operation(
-            op, _receipt(op), target="native_undo", descriptor_set=[_entry()],
+            op, _receipt(op), target="bounded_sample",
+            descriptor_set=[_entry(declared_test_target="bounded_sample")],
             cap_ledger=self.ledger, capability_id=CAPABILITY_ID,
             bound_surface=op.surface)
-        self.assertTrue(authorization.authorized)
+        self.assertTrue(authorization.authorized, authorization.refusal)
         return op, authorization.plan
 
     def test_a_plan_never_exposes_the_construction_token(self):
@@ -875,16 +910,23 @@ class PreflightIsOnTheEnforcedPathTests(_Base):
     def test_an_ordinary_write_does_not_run_the_trial_preflight(self):
         # The preflight governs trials. Running it on the ordinary path would
         # make every existing accepted capability newly refusable.
+        #
+        # RETARGETED off `native_undo`, which an ordinary intent may no longer
+        # name. The claim is about the ORDINARY path, so it is now made on a
+        # target an ordinary write can legitimately hold — otherwise the zero
+        # below would be satisfied by the operation being refused before the
+        # preflight could have run, which proves nothing about the ordinary path.
         self.register()
         op = self.op()
         with mock.patch.object(wa.trial_eligibility, "check_trial_eligibility",
                                wraps=te.check_trial_eligibility) as spy:
             authorization = wa.authorize_operation(
                 op, _receipt(op), intent=wa.EXECUTION_INTENT_ORDINARY,
-                target="native_undo", descriptor_set=[_entry()],
+                target="bounded_sample",
+                descriptor_set=[_entry(declared_test_target="bounded_sample")],
                 cap_ledger=self.ledger, capability_id=CAPABILITY_ID,
             bound_surface=op.surface)
-        self.assertTrue(authorization.authorized)
+        self.assertTrue(authorization.authorized, authorization.refusal)
         self.assertEqual(spy.call_count, 0)
 
     def test_one_broken_clause_refuses_the_trial_and_writes_nothing(self):
@@ -1050,6 +1092,195 @@ class TrialTargetMustBeLiveBoundedTests(_Base):
                          frozenset({"bounded_sample"}))
 
 
+class OnlyTheTrialIntentMayNameTheTrialTargetTests(_Base):
+    """The CONVERSE of the rule the class above tests, which was missing.
+
+    That class pins one direction: the trial intent may only resolve to
+    `TRIAL_TARGET`. Nothing pinned the other direction, so an ORDINARY
+    authorization was free to name `TRIAL_TARGET` and be granted the
+    live-bounded funnel's one relaxation (acceptance not required, a
+    DECLARATION suffices) while carrying no eligibility verdict, no recovery
+    capsules, no write-ahead journal and no obligation to undo anything. The
+    target was therefore a LABEL any caller could apply to an ordinary write,
+    rather than a protocol with obligations attached.
+
+    Scoped to `TRIAL_TARGET` and deliberately NOT to the whole live-bounded
+    branch: `bounded_sample` declares a live sample that PERSISTS, and an
+    ordinary write under that declaration does exactly what the declaration
+    describes. Conflating the two would refuse a legitimate ordinary write.
+    """
+
+    def _ordinary(self, *, target, descriptor_set=_UNSET, ledger=None):
+        op = self.op()
+        return op, wa.authorize_operation(
+            op, _receipt(op), intent=wa.EXECUTION_INTENT_ORDINARY,
+            target=target,
+            descriptor_set=([_entry(declared_test_target=target)]
+                            if descriptor_set is _UNSET else descriptor_set),
+            cap_ledger=self.ledger if ledger is None else ledger,
+            capability_id=CAPABILITY_ID, bound_surface=self.SURFACE)
+
+    def test_an_ordinary_intent_naming_the_trial_target_is_refused(self):
+        self.register()
+        _op, authorization = self._ordinary(target=wa.TRIAL_TARGET)
+        refusal = self.assertRefused(authorization)
+        reason = refusal.detail["reason"]
+        # The refusal must NAME the condition — which target, and which intent
+        # the target belongs to — rather than saying only "refused".
+        self.assertIn(wa.TRIAL_TARGET, reason)
+        self.assertIn(wa.EXECUTION_INTENT_TRIAL, reason)
+        self.assertEqual(refusal.detail["resolved_target"], wa.TRIAL_TARGET)
+        self.assertEqual(refusal.detail["intent"], wa.EXECUTION_INTENT_ORDINARY)
+
+    def test_that_refusal_consumes_no_blast_radius_slot(self):
+        """Ordering, not just outcome, and the same ordering the trial branch
+        already keeps: the refusal happens BEFORE the funnel's atomic reserve,
+        so a caller cannot drain a capability's cap by repeatedly naming a
+        target it is not entitled to."""
+        self.register()
+        self._ordinary(target=wa.TRIAL_TARGET)
+        self.assertEqual(self.ledger.reserved_units, 0)
+        # Control differing in exactly one respect — the target — so the zero
+        # above is the converse check and not an unrelated refusal.
+        _op, permitted = self._ordinary(target="bounded_sample")
+        self.assertTrue(permitted.authorized, permitted.refusal)
+        self.assertEqual(self.ledger.reserved_units, 1)
+
+    def test_the_other_live_bounded_target_is_untouched(self):
+        """`native_undo` reverts; `bounded_sample` persists. They are not one
+        abstraction, and the codebase already says so — `TRIAL_TARGET` is
+        deliberately narrower than the gate's live-bounded vocabulary."""
+        self.register()
+        _op, authorization = self._ordinary(target="bounded_sample")
+        self.assertTrue(authorization.authorized, authorization.refusal)
+        self.assertEqual(authorization.plan.resolved_target, "bounded_sample")
+        self.assertEqual(authorization.plan.intent, wa.EXECUTION_INTENT_ORDINARY)
+
+    def test_the_sanctioned_trial_intent_is_unaffected(self):
+        self.register()
+        authorization = self.authorize_trial(self.op())
+        self.assertTrue(authorization.authorized, authorization.refusal)
+        self.assertEqual(authorization.plan.resolved_target, wa.TRIAL_TARGET)
+
+    def test_the_ordinary_adapter_path_refuses_and_writes_nothing(self):
+        """Driven through the real ordinary entrypoint, not the authorization
+        surface alone: this is the route a caller actually has."""
+        self.register()
+        op = self.op()
+
+        class _Exploding:
+            """Raises from the SAME method the fixture adapter's `apply_one`
+            calls, so a write that got through fails as an explicit assertion
+            rather than as an incidental AttributeError on a stub."""
+
+            def set_exact_labels(self, *a):
+                raise AssertionError("a refused op must not reach the surface")
+
+            def restore_exact_labels(self, *a):
+                raise AssertionError("a refused op must not reach the surface")
+
+            def write(self, *a):
+                raise AssertionError("a refused op must not reach the surface")
+
+        result = adapters_mod.run_operation(
+            op, _receipt(op), _Exploding(), target=wa.TRIAL_TARGET,
+            descriptor_set=[_entry(declared_test_target=wa.TRIAL_TARGET)],
+            cap_ledger=self.ledger, capability_id=CAPABILITY_ID,
+            bound_surface=self.SURFACE)
+        self.assertEqual(result.status, "refused")
+        self.assertIn(wa.EXECUTION_INTENT_TRIAL, result.detail["reason"])
+        self.assertEqual(self.client.applied, [])
+        self.assertEqual(self.ledger.reserved_units, 0)
+
+    def test_the_ordinary_executor_module_cannot_name_the_trial_intent(self):
+        """Build-time anti-drift over the real source, not a behaviour: the
+        ordinary executor holds exactly one authorization call and it spells the
+        ordinary intent explicitly. A future edit that reached for the trial
+        intent here would re-open the bypass from the other side."""
+        tree = ast.parse((_EXTERNAL_WRITE_DIR / "adapters.py")
+                         .read_text(encoding="utf-8"))
+        calls = [n for n in ast.walk(tree)
+                 if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+                 and n.func.id == "authorize_operation"]
+        self.assertEqual(len(calls), 1)
+        intents = [kw.value for kw in calls[0].keywords if kw.arg == "intent"]
+        self.assertEqual(len(intents), 1,
+                         "the ordinary executor must pass the intent "
+                         "EXPLICITLY, never leave it to a parameter default")
+        self.assertEqual(intents[0].id, "EXECUTION_INTENT_ORDINARY")
+        # ★ `ast.alias` is in this set because leaving it out made the guard
+        # SURVIVE its own mutation probe: an `ImportFrom` alias is not an
+        # `ast.Name`, so `from ... import EXECUTION_INTENT_TRIAL` was invisible
+        # to the first version of this walk — the exact shape a future author
+        # would reach for first. Self-caught; recorded rather than quietly fixed.
+        named = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+        named |= {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
+        named |= {n.name for n in ast.walk(tree) if isinstance(n, ast.alias)}
+        named |= {n.asname for n in ast.walk(tree)
+                  if isinstance(n, ast.alias) and n.asname}
+        self.assertNotIn("EXECUTION_INTENT_TRIAL", named)
+
+
+class TheAttemptIdentityIsKernelMintedAndSpentOnceTests(_Base):
+    """A plan was REPLAYABLE: it carried no identity of its own, so nothing on
+    disk could say that this authorization had already been used. Two journals
+    could be opened behind one blast-radius reservation, which is two real
+    bounded live writes bought with one.
+
+    The witness a plan can carry BEFORE the write is not a completed protocol —
+    completion cannot be proven in advance — but an UNSPENT, kernel-minted
+    attempt. These tests pin that it is kernel-minted (no caller input), that it
+    exists only for the intent that needs it, and that spending it is recorded
+    on durable state rather than in memory.
+    """
+
+    def test_a_trial_plan_carries_a_kernel_minted_attempt_id(self):
+        self.register()
+        plan = self.authorize_trial(self.op()).plan
+        self.assertIn("attempt_id", [f.name for f in dataclasses.fields(plan)])
+        self.assertIsInstance(plan.attempt_id, str)
+        self.assertTrue(plan.attempt_id.strip())
+
+    def test_an_ordinary_plan_carries_no_attempt_id(self):
+        """Present IFF the trial intent, the same shape `trial_verdict` and
+        `recovery_capsules` already hold: an ordinary plan that carried one
+        would let a consumer read a trial attempt off a plan that never earned
+        one."""
+        self.register()
+        op = self.op()
+        authorization = wa.authorize_operation(
+            op, _receipt(op), intent=wa.EXECUTION_INTENT_ORDINARY,
+            target="bounded_sample",
+            descriptor_set=[_entry(declared_test_target="bounded_sample")],
+            cap_ledger=self.ledger, capability_id=CAPABILITY_ID,
+            bound_surface=op.surface)
+        self.assertTrue(authorization.authorized, authorization.refusal)
+        self.assertIsNone(authorization.plan.attempt_id)
+
+    def test_every_authorization_mints_a_DIFFERENT_attempt_id(self):
+        self.register()
+        first = self.authorize_trial(self.op()).plan
+        second = self.authorize_trial(self.op()).plan
+        self.assertNotEqual(first.attempt_id, second.attempt_id)
+
+    def test_the_attempt_id_is_not_a_caller_input(self):
+        import inspect
+        params = set(inspect.signature(wa.authorize_operation).parameters)
+        self.assertEqual(
+            params & {"attempt_id", "trial_id", "journal_id"}, set(),
+            "an identity a caller supplies is an identity a replayer supplies")
+
+    def test_the_minted_attempt_id_is_usable_as_a_durable_record_name(self):
+        """The attempt id names the durable record that spends it, so it must
+        survive being a filename stem. Asserted against the journal's OWN
+        validator rather than against a re-spelled charset here."""
+        from external_write import trial_journal as tj
+        self.register()
+        plan = self.authorize_trial(self.op()).plan
+        self.assertEqual(tj._validated_trial_id(plan.attempt_id),
+                         plan.attempt_id)
+
+
 class TrialTraversesTheSharedLiveFunnelTests(_Base):
     """Property 3: a trial runs the SAME live-enforcement funnel as an accepted
     live write, and the ONLY relaxation is the one that branch already grants."""
@@ -1190,29 +1421,39 @@ class BothExecutorsConsumeTheSamePlanTests(_Base):
         self.assertEqual(sorted(plan.recovery_capsules), ["m1", "m2"])
 
     def test_the_ordinary_executor_consumes_the_same_carrier_shape(self):
+        # RETARGETED off `native_undo` (an ordinary intent may not name the
+        # trial target). The claim — one carrier shape, two executors — is
+        # about the live-bounded funnel, which `bounded_sample` also traverses.
         self.register()
         op = self.op(n=2)
         authorization = wa.authorize_operation(
-            op, _receipt(op), target="native_undo",
-            descriptor_set=[_entry()], cap_ledger=self.ledger,
+            op, _receipt(op), target="bounded_sample",
+            descriptor_set=[_entry(declared_test_target="bounded_sample")],
+            cap_ledger=self.ledger,
             capability_id=CAPABILITY_ID, bound_surface=op.surface)
-        self.assertTrue(authorization.authorized)
+        self.assertTrue(authorization.authorized, authorization.refusal)
         plan = authorization.plan
         self.assertEqual(plan.intent, wa.EXECUTION_INTENT_ORDINARY)
         self.assertIsNone(plan.trial_verdict)
         self.assertIsNone(plan.recovery_capsules)
+        self.assertIsNone(plan.attempt_id)
         # Same fields the trial executor reads, from the same carrier type.
         self.assertIsInstance(plan, wa.AuthorizedPlan)
         self.assertEqual([u.unit_id for u in plan.units], ["m1", "m2"])
         self.assertIs(plan.dispatch, get_dispatch(op.op_kind))
 
     def test_a_trial_executor_double_rejects_an_ordinary_plan(self):
+        # RETARGETED off `native_undo` for the same reason as its siblings. The
+        # claim is that a trial executor refuses an ORDINARY plan, and it must
+        # be made on a plan an ordinary authorization can actually produce.
         self.register()
         op = self.op()
         authorization = wa.authorize_operation(
-            op, _receipt(op), target="native_undo", descriptor_set=[_entry()],
+            op, _receipt(op), target="bounded_sample",
+            descriptor_set=[_entry(declared_test_target="bounded_sample")],
             cap_ledger=self.ledger, capability_id=CAPABILITY_ID,
             bound_surface=op.surface)
+        self.assertTrue(authorization.authorized, authorization.refusal)
         with self.assertRaises(AssertionError):
             _TrialExecutorDouble().execute(authorization.plan, self.client)
 

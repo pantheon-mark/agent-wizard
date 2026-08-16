@@ -345,15 +345,27 @@ class TestDeleteRecordGating(unittest.TestCase):
             "native_undo": write_gate.CONDITION_CAPABILITY_NOT_IN_DESCRIPTOR_SET,
             "copy": write_gate.CONDITION_COPY_TARGET_ON_LIVE_SURFACE,
         }
+        # ★ The WHICH-GATE half is now read off the GATE, and the end-to-end
+        # refusal is still asserted through the ordinary write path. They were
+        # one assertion until the trial target stopped being something an
+        # ordinary write may name: `native_undo` is now refused BEFORE the gate
+        # is consulted, so the ordinary path carries no gate condition to read
+        # for it. Both facts still hold and both are still asserted — the gate
+        # condition at the gate, the refusal at the entrypoint — rather than
+        # dropping the condition arm to keep one call site.
         self.assertEqual(set(expected), TEST_TARGETS - {"dry_run"})
         for tt in sorted(TEST_TARGETS - {"dry_run"}):
             op = _op("delete_record", surface="google_sheets", object_id=f"obj:{tt}")
+            decision = evaluate_write_gate(
+                op, target=tt, descriptor_set=[], cap_ledger=InvocationLedger(),
+                capability_id=CAPABILITY_ID, bound_surface=BOUND_SURFACE)
+            self.assertFalse(decision.permitted, tt)
+            self.assertEqual(decision.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                             expected[tt], tt)
             result = run_operation(op, _receipt(op), _AcceptingClient(),
                                    target=tt, descriptor_set=[], capability_id=CAPABILITY_ID,
                           bound_surface=BOUND_SURFACE)
             self.assertEqual(result.status, "refused", tt)
-            self.assertEqual(result.detail[write_gate.REFUSAL_CONDITION_KEY],
-                             expected[tt], tt)
 
     def test_copy_surface_convention_is_a_test_target(self):
         # Reusing copy_run_proof's copy-surface convention: surface==copy_surface is
@@ -859,25 +871,74 @@ class TestLiveBoundedSampleGating(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 class TestLiveNativeUndoGating(unittest.TestCase):
-    def test_declared_entry_permits(self):
+    """T1's claim is about the GATE: `native_undo` is a live-bounded target and
+    the gate treats it like its sibling — the declaration is required, the funnel
+    is traversed, the ledger is consumed.
+
+    ★ RETARGETED. Both tests drove that claim through `run_operation`, the
+    ORDINARY executor, and `test_declared_entry_permits` asserted the ordinary
+    executor WROTE. That is no longer true and was never something the gate said:
+    the trial target belongs to the journaled trial protocol, and an ordinary
+    write may not name it. The gate is unchanged — nothing in `write_gate` moved
+    — so the gate-level claim is now asserted at the gate, where it lives, and
+    the ordinary executor's refusal is asserted as its own fact rather than
+    hidden inside a permit.
+
+    The permit arm asserts the ledger CONSUMED a slot, which is what
+    distinguishes the live-enforcement funnel's permit from the isolated
+    branch's — "it was permitted" alone is satisfied by the gate
+    short-circuiting somewhere earlier.
+    """
+
+    def _gate(self, ds, *, target="native_undo"):
+        led = InvocationLedger()
+        op = _op("delete_record")
+        return evaluate_write_gate(
+            op, target=target, descriptor_set=ds, cap_ledger=led,
+            capability_id=CAPABILITY_ID, bound_surface=BOUND_SURFACE), led
+
+    def test_declared_entry_permits_at_the_gate(self):
         ds = [_accepted_entry(accepted=False, declared_test_target="native_undo",
                               risk_class="irreversible_external", blast_radius_cap=2)]
-        op = _op("delete_record")
-        r = run_operation(op, _receipt(op), _AcceptingClient(),
-                          target="native_undo", descriptor_set=ds,
-                          cap_ledger=InvocationLedger(), capability_id=CAPABILITY_ID,
-                          bound_surface=BOUND_SURFACE)
-        self.assertEqual(r.status, "written")
+        decision, led = self._gate(ds)
+        self.assertTrue(decision.permitted,
+                        decision.refusal.detail if decision.refusal else None)
+        self.assertEqual(led.reserved_units, 1)
 
-    def test_undeclared_capability_refused(self):
+    def test_the_ordinary_executor_still_refuses_what_the_gate_permits(self):
+        """The half that changed, stated rather than implied: the gate permits
+        this descriptor for this target, and the ordinary write path refuses it
+        anyway, because reaching that target requires the trial protocol's
+        obligations and an ordinary write carries none of them. The client
+        raises if it is ever reached, so 'refused' cannot be a write that
+        happened and reported badly."""
+        ds = [_accepted_entry(accepted=False, declared_test_target="native_undo",
+                              risk_class="irreversible_external", blast_radius_cap=2)]
+        permitted, _led = self._gate(ds)
+        self.assertTrue(permitted.permitted)
+
+        class _Exploding:
+            def write(self, *a):
+                raise AssertionError("a refused op must not reach the surface")
+
+        led = InvocationLedger()
         op = _op("delete_record")
-        r = run_operation(op, _receipt(op), _AcceptingClient(),
-                          target="native_undo", descriptor_set=[],
-                          cap_ledger=InvocationLedger(), capability_id=CAPABILITY_ID,
+        r = run_operation(op, _receipt(op), _Exploding(),
+                          target="native_undo", descriptor_set=ds,
+                          cap_ledger=led, capability_id=CAPABILITY_ID,
                           bound_surface=BOUND_SURFACE)
         self.assertEqual(r.status, "refused")
-        self.assertEqual(r.detail[write_gate.REFUSAL_CONDITION_KEY],
+        self.assertIn("trial", r.detail["reason"])
+        # Refused BEFORE the funnel, so naming a target you are not entitled to
+        # cannot drain the capability's window.
+        self.assertEqual(led.reserved_units, 0)
+
+    def test_undeclared_capability_refused(self):
+        decision, led = self._gate([])
+        self.assertFalse(decision.permitted)
+        self.assertEqual(decision.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
                          write_gate.CONDITION_CAPABILITY_NOT_IN_DESCRIPTOR_SET)
+        self.assertEqual(led.reserved_units, 0)
 
 
 # ---------------------------------------------------------------------------
@@ -917,15 +978,34 @@ class TestAdditiveTrialDeclaration(unittest.TestCase):
     The permit arm additionally asserts the ledger CONSUMED a slot. That distinguishes the
     live-enforcement funnel's permit from the isolated branch's `_PERMIT`, which reaches no
     ledger at all — so "it was permitted" cannot be satisfied by the gate short-circuiting
-    somewhere earlier."""
+    somewhere earlier.
+
+    ★ RETARGETED from `run_operation` to `evaluate_write_gate`. The declaration is a GATE
+    concept and the gate is unchanged, but the ORDINARY executor these arms used as their
+    vehicle may no longer name the trial target at all — the target belongs to the journaled
+    trial protocol. Driving the gate directly asserts the same claim about the same code,
+    one layer down and without a second mechanism's rule mixed into the answer.
+    `TestLiveNativeUndoGating` above carries the ordinary executor's own refusal as its own
+    test, so nothing about that half is lost by moving these."""
 
     def _run(self, ds, target, led=None):
         led = InvocationLedger() if led is None else led
         op = _op("delete_record")
-        r = run_operation(op, _receipt(op), _AcceptingClient(),
-                          target=target, descriptor_set=ds, cap_ledger=led,
-                          capability_id=CAPABILITY_ID, bound_surface=BOUND_SURFACE)
-        return r, led
+        decision = evaluate_write_gate(
+            op, target=target, descriptor_set=ds, cap_ledger=led,
+            capability_id=CAPABILITY_ID, bound_surface=BOUND_SURFACE)
+        return decision, led
+
+    def assertPermitted(self, decision, led, *, units=1):
+        self.assertTrue(decision.permitted,
+                        decision.refusal.detail if decision.refusal else None)
+        self.assertEqual(led.reserved_units, units)
+
+    def assertRefusedForUndeclaredTarget(self, decision, led):
+        self.assertFalse(decision.permitted)
+        self.assertEqual(decision.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_TEST_TARGET_NOT_DECLARED)
+        self.assertEqual(led.reserved_units, 0)
 
     def test_trial_key_is_what_flips_a_native_undo_refusal_into_a_funnelled_permit(self):
         # Arm A: the descriptor declares only its ordinary test target (the shape every
@@ -933,18 +1013,14 @@ class TestAdditiveTrialDeclaration(unittest.TestCase):
         # nothing is consumed.
         without, led_without = self._run(
             _trial_pair_entries(with_trial_key=False), write_gate.TRIAL_TARGET)
-        self.assertEqual(without.status, "refused")
-        self.assertEqual(without.detail[write_gate.REFUSAL_CONDITION_KEY],
-                         write_gate.CONDITION_TEST_TARGET_NOT_DECLARED)
-        self.assertEqual(led_without.reserved_units, 0)
+        self.assertRefusedForUndeclaredTarget(without, led_without)
 
         # Arm B: byte-for-byte the same descriptor plus the additive trial declaration. Now
         # the trial runs THROUGH the live-enforcement funnel — proven by the ledger slot, not
         # by the word "written" alone.
         with_key, led_with = self._run(
             _trial_pair_entries(with_trial_key=True), write_gate.TRIAL_TARGET)
-        self.assertEqual(with_key.status, "written", with_key.detail)
-        self.assertEqual(led_with.reserved_units, 1)
+        self.assertPermitted(with_key, led_with)
 
     def test_the_operators_existing_test_target_still_works_with_the_trial_key_present(self):
         # ADDITIVE, not an overwrite: recording a trial declaration must not cost the
@@ -954,8 +1030,7 @@ class TestAdditiveTrialDeclaration(unittest.TestCase):
             with self.subTest(with_trial_key=with_trial_key):
                 r, led = self._run(
                     _trial_pair_entries(with_trial_key=with_trial_key), "bounded_sample")
-                self.assertEqual(r.status, "written", r.detail)
-                self.assertEqual(led.reserved_units, 1)
+                self.assertPermitted(r, led)
 
     def test_the_trial_key_grants_the_trial_target_and_no_other(self):
         # The key names the trial and grants only the trial, and that has TWO independent
@@ -969,10 +1044,7 @@ class TestAdditiveTrialDeclaration(unittest.TestCase):
         ds = _trial_pair_entries(with_trial_key=True, ordinary="copy",
                                  trial_value="bounded_sample")
         refused, led = self._run(ds, "bounded_sample")
-        self.assertEqual(refused.status, "refused")
-        self.assertEqual(refused.detail[write_gate.REFUSAL_CONDITION_KEY],
-                         write_gate.CONDITION_TEST_TARGET_NOT_DECLARED)
-        self.assertEqual(led.reserved_units, 0)
+        self.assertRefusedForUndeclaredTarget(refused, led)
 
         # Half two — the REQUESTED target must be the trial target. A capability declared for
         # a trial has not thereby been declared for the OTHER live-bounded target: the entry
@@ -981,16 +1053,12 @@ class TestAdditiveTrialDeclaration(unittest.TestCase):
         # side and the key would behave as a blanket live-bounded declaration.
         ds_real_token = _trial_pair_entries(with_trial_key=True, ordinary="copy")
         wrong_target, led_wrong = self._run(ds_real_token, "bounded_sample")
-        self.assertEqual(wrong_target.status, "refused")
-        self.assertEqual(wrong_target.detail[write_gate.REFUSAL_CONDITION_KEY],
-                         write_gate.CONDITION_TEST_TARGET_NOT_DECLARED)
-        self.assertEqual(led_wrong.reserved_units, 0)
+        self.assertRefusedForUndeclaredTarget(wrong_target, led_wrong)
 
         # Control differing in exactly one respect from the run directly above — the requested
         # target — so the refusal is the key's narrowness, not the entry being unusable.
         permitted, led2 = self._run(ds_real_token, write_gate.TRIAL_TARGET)
-        self.assertEqual(permitted.status, "written", permitted.detail)
-        self.assertEqual(led2.reserved_units, 1)
+        self.assertPermitted(permitted, led2)
 
     def test_absent_blank_and_wrong_typed_trial_declarations_all_refuse(self):
         # Silence is not permission, and neither is a truthy-looking non-token. Each arm is
@@ -1001,14 +1069,10 @@ class TestAdditiveTrialDeclaration(unittest.TestCase):
             with self.subTest(bad=bad):
                 ds = _trial_pair_entries(with_trial_key=True, trial_value=bad)
                 r, led = self._run(ds, write_gate.TRIAL_TARGET)
-                self.assertEqual(r.status, "refused")
-                self.assertEqual(r.detail[write_gate.REFUSAL_CONDITION_KEY],
-                                 write_gate.CONDITION_TEST_TARGET_NOT_DECLARED)
-                self.assertEqual(led.reserved_units, 0)
+                self.assertRefusedForUndeclaredTarget(r, led)
         good, led_good = self._run(
             _trial_pair_entries(with_trial_key=True), write_gate.TRIAL_TARGET)
-        self.assertEqual(good.status, "written", good.detail)
-        self.assertEqual(led_good.reserved_units, 1)
+        self.assertPermitted(good, led_good)
 
     def test_a_string_form_descriptor_cannot_acquire_trial_intent_by_upgrade(self):
         # BACK-COMPAT, in the fail-CLOSED direction, on the exact shape that is on disk in
@@ -1026,14 +1090,10 @@ class TestAdditiveTrialDeclaration(unittest.TestCase):
         }
         self.assertNotIn(write_gate.TRIAL_DECLARATION_KEY, released_shape)
         r, led = self._run([released_shape], write_gate.TRIAL_TARGET)
-        self.assertEqual(r.status, "refused")
-        self.assertEqual(r.detail[write_gate.REFUSAL_CONDITION_KEY],
-                         write_gate.CONDITION_TEST_TARGET_NOT_DECLARED)
-        self.assertEqual(led.reserved_units, 0)
+        self.assertRefusedForUndeclaredTarget(r, led)
         # ... and the intent it DOES declare is untouched.
         ok, led_ok = self._run([released_shape], "bounded_sample")
-        self.assertEqual(ok.status, "written", ok.detail)
-        self.assertEqual(led_ok.reserved_units, 1)
+        self.assertPermitted(ok, led_ok)
 
     def test_the_trial_refusal_names_a_repair_the_operator_can_perform(self):
         # A gate must never create a state the operator cannot leave. The condition is now
@@ -1043,10 +1103,10 @@ class TestAdditiveTrialDeclaration(unittest.TestCase):
         # key told two refusals apart; that key exists now and is the first assertion.)
         refused, _ = self._run(
             _trial_pair_entries(with_trial_key=False), write_gate.TRIAL_TARGET)
-        self.assertEqual(refused.status, "refused")
-        self.assertEqual(refused.detail[write_gate.REFUSAL_CONDITION_KEY],
+        self.assertFalse(refused.permitted)
+        self.assertEqual(refused.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
                          write_gate.CONDITION_TEST_TARGET_NOT_DECLARED)
-        reason = refused.detail["reason"]
+        reason = refused.refusal.detail["reason"]
         self.assertIn("--record-trial-declaration", reason)
         self.assertIn("--operator-approval", reason)
         # Control, differing in exactly one respect -- the target asked for -- and it is
@@ -1054,10 +1114,11 @@ class TestAdditiveTrialDeclaration(unittest.TestCase):
         # so the trial sentence's presence is decided by the target alone.
         other, _ = self._run(
             _trial_pair_entries(with_trial_key=False, ordinary="copy"), "bounded_sample")
-        self.assertEqual(other.status, "refused")
-        self.assertEqual(other.detail[write_gate.REFUSAL_CONDITION_KEY],
+        self.assertFalse(other.permitted)
+        self.assertEqual(other.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
                          write_gate.CONDITION_TEST_TARGET_NOT_DECLARED)
-        self.assertNotIn("--record-trial-declaration", other.detail["reason"])
+        self.assertNotIn("--record-trial-declaration",
+                         other.refusal.detail["reason"])
 
 
 class TestTrialTargetHasOneSpelling(unittest.TestCase):

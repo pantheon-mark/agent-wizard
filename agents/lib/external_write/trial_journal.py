@@ -163,6 +163,12 @@ is its own: `security/trial_runs/<trial_id>.json`, one file per trial, write-onc
 at open. It holds adapter-defined prior-state values, so it belongs with its
 gitignored siblings under `security/` and is never committed.
 
+`<trial_id>` is the authorized plan's KERNEL-MINTED attempt identity, never a
+caller's choice — so the path is a function of the authorization, and write-once
+at open therefore means ONE AUTHORIZATION, ONE JOURNAL. That is where spending an
+authorization becomes a durable fact rather than an in-memory one. See
+`open_trial_journal`, which also states what that does and does not amount to.
+
 `load_trial_journal` FAILS CLOSED by RAISING on an absent, unreadable or
 malformed record — a deliberate divergence from `run_envelope.load_run_envelope`,
 which reads a missing file as an EMPTY envelope. For a budget, empty is the
@@ -216,7 +222,6 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterator, Optional, Tuple
-from uuid import uuid4
 
 # sys.path bootstrap (mirrors `run_envelope.py`): make the package parent
 # importable when run as a direct script from the project root.
@@ -649,6 +654,12 @@ def _validated_trial_id(trial_id: Any) -> str:
     clobber the first trial's recovery record. `open_trial_journal`'s write-once
     refusal would not even catch it: from the filesystem's point of view the two
     trials are the same trial.
+
+    The id is no longer anything a caller supplies — it is the authorized plan's
+    kernel-minted attempt identity (`write_authorization`). This check is kept
+    and is not redundant: it binds wherever the id comes from, it is the module
+    that OWNS the path asking the question about the path, and a future change to
+    how the kernel mints ids fails here rather than at a clobbered record.
     """
     if not (isinstance(trial_id, str) and trial_id):
         raise TrialJournalError(
@@ -670,10 +681,6 @@ def _validated_trial_id(trial_id: Any) -> str:
             "rewriting two different ids onto one filename would let one trial "
             "overwrite another trial's recovery record.")
     return trial_id
-
-
-def _new_trial_id() -> str:
-    return f"trial-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{uuid4().hex[:12]}"
 
 
 def _journal_path(trial_id: str, journal_dir: Optional[str]) -> str:
@@ -965,7 +972,7 @@ def _validated_record(raw: Any, trial_id: str, path: str) -> Dict[str, Any]:
     return raw
 
 
-def open_trial_journal(plan: Any, *, trial_id: Optional[str] = None,
+def open_trial_journal(plan: Any, *,
                        journal_dir: Optional[str] = None) -> TrialJournal:
     """Open the write-ahead journal for an authorized trial, and return the
     handle. The full plan and EVERY unit's recovery capsule are durable on disk
@@ -974,15 +981,28 @@ def open_trial_journal(plan: Any, *, trial_id: Optional[str] = None,
 
     `plan` must be an `AuthorizedPlan` that
     `write_authorization.authorize_operation` issued for the TRIAL intent. That
-    is the only source of the units, the capsules and the resolved target; this
-    module derives none of them and re-plans nothing. The plan's own trial
-    invariants are re-checked here rather than assumed, so a plan rewritten after
-    it was issued does not open a journal.
+    is the only source of the units, the capsules, the resolved target AND the
+    trial id; this module derives none of them and re-plans nothing. The plan's
+    own trial invariants are re-checked here rather than assumed, so a plan
+    rewritten after it was issued does not open a journal.
 
-    `trial_id` is minted when omitted. A supplied one is VALIDATED, never
-    rewritten (see `_validated_trial_id`), and the open FAILS if a journal
-    already exists for it: a trial id is write-once, and clobbering a prior
-    trial's recovery record is the one thing this file must never do.
+    THE TRIAL ID IS NOT A PARAMETER, and that is this function's half of the
+    one-shot rule. It is the plan's kernel-minted `attempt_id`, VALIDATED and
+    never rewritten (see `_validated_trial_id`), so the journal path is a
+    function of the AUTHORIZATION rather than of anything a caller chooses.
+    Combined with the write-once refusal below — a journal that already exists
+    is never overwritten — that makes SPENDING an authorization a durable fact:
+    a second open of the same plan lands on the record the first one wrote and
+    is refused. While the id was a caller's to choose, one authorized plan could
+    back two journals against ONE blast-radius reservation, i.e. two real
+    bounded live writes bought with one.
+
+    BOUNDED HONESTLY, in the same register as `write_authorization`'s DISCLOSED
+    BOUND: the record that spends an attempt is a file in `journal_dir`, so the
+    one-shot property holds within the directory a trial runs in. It is a
+    build-time anti-drift control over this package's own sanctioned path, not a
+    runtime sandbox — a caller free to point at a different directory is equally
+    free to authorize again, which costs it another blast-radius reservation.
 
     Raises `TrialJournalError` for anything that would produce a journal a
     recovery path could not use. Nothing is written when it raises.
@@ -1056,8 +1076,12 @@ def open_trial_journal(plan: Any, *, trial_id: Optional[str] = None,
             "built for a different plan, and using it would file a capsule "
             "against the wrong unit.")
 
-    resolved_id = _validated_trial_id(trial_id) if trial_id is not None \
-        else _new_trial_id()
+    # The journal's name comes off the AUTHORIZATION, never off a caller. The
+    # carrier already refuses a trial plan without a non-blank attempt identity;
+    # this validates the same value for the one property the carrier has no
+    # business knowing about — that it is safe as a filename stem — because this
+    # is the module that builds the path.
+    resolved_id = _validated_trial_id(getattr(plan, "attempt_id", None))
     journal = TrialJournal(resolved_id, journal_dir=journal_dir)
 
     opened_at = _now_iso_z()

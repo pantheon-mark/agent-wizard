@@ -80,6 +80,22 @@ The trial intent additionally NARROWS what is permitted, in two ways:
   * The trial-eligibility preflight (`trial_eligibility.check_trial_eligibility`)
     must return an ELIGIBLE verdict for exactly the planned units.
 
+And the CONVERSE holds too, which is a separate rule and was missing until it
+was written: `TRIAL_TARGET` belongs to the trial protocol, so no OTHER intent
+may resolve to it. Until that rule existed the implication ran one way only —
+a trial could not name another target, but an ordinary write could name the
+trial's, and be granted the live-bounded branch's one relaxation (acceptance not
+required where a matching DECLARATION exists) while carrying no eligibility
+verdict, no recovery capsules, no attempt identity, no write-ahead journal and
+no obligation to undo anything. The target was a LABEL any caller could apply.
+It is now a protocol with obligations attached, which is also what makes the
+sanctioned trial distinguishable from an ordinary live write at all.
+
+Read that at the ceiling and no higher: this narrows authorization-BY-LABEL. It
+is not a sandbox, and it does not make the trial protocol's obligations
+enforceable against code that never asks for authorization. See the DISCLOSED
+BOUND below.
+
 ------------------------------------------------------------------------------
 The preflight is UNAVOIDABLE — precisely what makes it so
 ------------------------------------------------------------------------------
@@ -218,6 +234,7 @@ from collections.abc import Mapping
 from dataclasses import InitVar, dataclass
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Tuple
+from uuid import uuid4
 
 from external_write import trial_eligibility
 from external_write.adapter_registry import get_dispatch
@@ -267,6 +284,37 @@ AUTHORIZATION_GATE_NAME = "write_authorization_v1"
 # declaration is unaffected — only the TRIAL intent is narrowed). Widening this
 # later is a one-line, reviewable change; an over-wide enforcement vocabulary
 # shipped silently is not.
+#
+# AND THE CONVERSE, which is a separate rule and was missing: the target belongs
+# to the trial PROTOCOL, so the trial intent is the only intent that may resolve
+# to it. See step (3) of `authorize_operation`. Until that converse existed, the
+# rule above ran in one direction only — a trial could not name another target,
+# but any ORDINARY caller could name THIS one and collect the live-bounded
+# branch's relaxation (acceptance not required, a declaration suffices) while
+# carrying no eligibility verdict, no recovery capsules, no write-ahead journal
+# and no obligation to undo the write. The target was a LABEL rather than a
+# protocol. The converse is deliberately scoped to this ONE target and NOT to the
+# gate's live-bounded branch, for the same reason the narrowing above is: the two
+# live-bounded targets are not one abstraction.
+
+
+def _mint_attempt_id() -> str:
+    """Mint the identity of ONE trial attempt. The single minting implementation
+    in this package: nothing else invents one, and no caller may supply one.
+
+    A caller-supplied identity is a REPLAYER-supplied identity. Before this
+    existed, an authorized plan carried no identity of its own and the durable
+    record that spends it took a caller-chosen name, so one plan could back two
+    write-ahead journals — two real bounded live writes bought with one
+    blast-radius reservation.
+
+    Shaped to be usable as a filename stem, because the durable record that
+    spends the attempt is named for it. This function does not VALIDATE that
+    property: `trial_journal._validated_trial_id`, which owns the path, does —
+    one question, one owner, checked where the path is actually built.
+    """
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    return f"trial-{stamp}-{uuid4().hex[:12]}"
 
 
 class AuthorizationRequiredError(Exception):
@@ -330,6 +378,18 @@ class AuthorizedPlan:
                  the per-unit recovery capsules the preflight checked, carried
                  through to whatever writes the journal. Present for the trial
                  intent; None otherwise.
+    attempt_id:  the KERNEL-MINTED identity of this trial attempt — present IFF
+                 `intent` is the trial intent, and forbidden otherwise. It is
+                 not a caller input at any layer (see `_mint_attempt_id`), and
+                 it is what the write-ahead journal is NAMED for, so spending an
+                 authorization is recorded on durable state rather than in
+                 memory: a second attempt to open a journal for the same plan
+                 lands on the record the first one wrote and is refused there.
+                 The WITNESS a plan can carry before the write is therefore an
+                 UNSPENT attempt, not a completed protocol — completion cannot
+                 be proven in advance, and a journal HANDLE would only prove a
+                 journal was opened, never that apply/verify/undo/verify-restored
+                 will run.
     issued_by:   an `InitVar`, NOT a retained field: it must be this module's
                  private construction token, and because it is not kept it can
                  neither be read back off a plan nor carried forward by
@@ -352,6 +412,7 @@ class AuthorizedPlan:
     gate_audit: Optional[Dict[str, Any]]
     trial_verdict: Any = None
     recovery_capsules: Any = None
+    attempt_id: Optional[str] = None
     issued_by: InitVar[Any] = None
 
     def __post_init__(self, issued_by: Any) -> None:
@@ -391,6 +452,12 @@ class AuthorizedPlan:
                     "eligibility verdict: the trial invariants below are not "
                     "checked for it, so carrying one would let a consumer read "
                     "a trial authorization off a plan that never earned one")
+            if self.attempt_id is not None:
+                raise AuthorizationRequiredError(
+                    "an ordinary-intent AuthorizedPlan must not carry a trial "
+                    "attempt identity: the identity is what the write-ahead "
+                    "journal is named for, and a plan that never went through "
+                    "the preflight has no attempt to spend")
             return
 
         verdict = self.trial_verdict
@@ -429,6 +496,16 @@ class AuthorizedPlan:
                 "a trial-intent AuthorizedPlan must carry the per-unit recovery "
                 "capsules the preflight checked, as a mapping of unit_id -> "
                 f"capsule; got {type(self.recovery_capsules).__name__}")
+        # `bool` is excluded explicitly: `isinstance(True, str)` is False, but a
+        # truthiness test alone would have accepted any non-empty value, and a
+        # blank one would name a durable record nothing could tell apart.
+        if not (isinstance(self.attempt_id, str) and self.attempt_id.strip()):
+            raise AuthorizationRequiredError(
+                "a trial-intent AuthorizedPlan must carry the kernel-minted "
+                "attempt identity, as a non-blank string; got "
+                f"{self.attempt_id!r}. That identity names the write-ahead "
+                "journal, which is how spending this authorization is recorded "
+                "on disk -- without it the same plan could be spent again")
 
     # -- Reconstruction is not authorization ---------------------------------
     #
@@ -607,12 +684,19 @@ def authorize_operation(op: Operation, receipt: Any, *,
          is exempted from planning entirely (it consumes no window and applies
          nothing, and planning malformed params is a crash risk). A `plan()`
          failure becomes a clean refusal, never a propagated exception.
-      3. TRIAL INTENT ONLY: refuse unless the target the gate will act on is
-         live-bounded, then run the trial-eligibility preflight and refuse
-         unless it returns an ELIGIBLE verdict. This happens BEFORE step 4, so
-         an ineligible operation never consumes a blast-radius slot. The plan is
-         then bound to the units the verdict blessed, never to a re-derived
-         plan.
+      3. INTENT AND TARGET MUST AGREE, IN BOTH DIRECTIONS, and neither
+         direction may consume a blast-radius slot before it is settled:
+           * TRIAL INTENT: refuse unless the target the gate will act on is
+             exactly `TRIAL_TARGET`, then run the trial-eligibility preflight
+             and refuse unless it returns an ELIGIBLE verdict. The plan is then
+             bound to the units the verdict blessed, never to a re-derived plan,
+             and a kernel-minted attempt identity is issued with it.
+           * ANY OTHER INTENT: refuse if the target the gate will act on IS
+             `TRIAL_TARGET`. That target is the trial protocol's, and an
+             ordinary write wearing it would take the live-bounded branch's
+             relaxation while running none of the protocol's obligations.
+         Both happen BEFORE step 4, so a refusal here never consumes a
+         blast-radius slot.
       4. The deterministic pre-write gate (`write_gate.evaluate_write_gate`) —
          unchanged, and the SAME call for both intents. A trial reaches the
          live-enforcement funnel through the gate's existing live-bounded
@@ -743,10 +827,12 @@ def authorize_operation(op: Operation, receipt: Any, *,
     # accessor so there is one implementation of target resolution, not two.
     resolved = resolve_effective_target(op, target)
 
-    # (3) TRIAL INTENT ONLY — and unconditional within it. There is no flag,
-    # argument or early exit that reaches step 4 with the trial intent and an
-    # unchecked plan.
+    # (3) INTENT AND TARGET MUST AGREE, IN BOTH DIRECTIONS — and unconditionally
+    # within each. There is no flag, argument or early exit that reaches step 4
+    # with the trial intent and an unchecked plan, and none that reaches it with
+    # the trial TARGET and any other intent.
     verdict = None
+    attempt_id = None
     if intent == EXECUTION_INTENT_TRIAL:
         if resolved != TRIAL_TARGET:
             # Refused immediately rather than reported alongside the preflight's
@@ -782,6 +868,45 @@ def authorize_operation(op: Operation, receipt: Any, *,
         # second plan() call could return something the gate never saw.
         planned_units = list(verdict.units)
         n_units = len(planned_units)
+        # The attempt this authorization is good for, minted HERE and by nothing
+        # else. It is what the write-ahead journal is named for, so spending
+        # this authorization becomes a durable fact rather than an in-memory one.
+        attempt_id = _mint_attempt_id()
+
+    elif resolved == TRIAL_TARGET:
+        # THE CONVERSE of the check directly above, and it is a different rule
+        # rather than the same one restated. Without it the implication ran one
+        # way only -- a trial could not name another target, but ANY other
+        # intent could name the trial's, and nothing refused it. Such a call
+        # collects the gate's live-bounded relaxation (acceptance not required
+        # when a matching DECLARATION exists) while carrying no eligibility
+        # verdict, no recovery capsules, no attempt identity, no write-ahead
+        # journal and no obligation to undo anything -- so the target was a
+        # LABEL a caller could apply to an ordinary live write, not a protocol.
+        #
+        # Refused HERE, before step 4, for the same reason the trial branch
+        # refuses before it: a caller naming a target it is not entitled to must
+        # not be able to drain the capability's blast-radius window doing it.
+        #
+        # Scoped to TRIAL_TARGET and NOT to the gate's live-bounded branch. The
+        # other member of that branch declares a bounded live sample that
+        # PERSISTS; an ordinary write under that declaration does exactly what
+        # the declaration describes, and refusing it would break a legitimate
+        # path to close this one.
+        return _refuse(
+            f"operation refused: {TRIAL_TARGET!r} is the target of the journaled "
+            "trial protocol, not a target an ordinary write may name. It is "
+            f"reached only with the {EXECUTION_INTENT_TRIAL!r} execution intent, "
+            "which is what carries the eligibility preflight, the per-unit "
+            "recovery capsules and the write-ahead journal that make the change "
+            f"reversible; this operation carries the {intent!r} intent, so none "
+            "of those would run and nothing would be obliged to undo the write. "
+            "Fix step: run it through the trial protocol "
+            "(external_write.trial_executor.run_trial), or -- if what was "
+            "wanted is an ordinary bounded live write, which PERSISTS -- name "
+            "the test target the capability actually declares.",
+            op_kind=op.op_kind, intent=intent, requested_target=target,
+            resolved_target=resolved, trial_target=TRIAL_TARGET)
 
     # (4) The deterministic pre-write gate — the SAME call for both intents. A
     # trial reaches the shared live-enforcement funnel (recovery floor +
@@ -829,5 +954,6 @@ def authorize_operation(op: Operation, receipt: Any, *,
             trial_verdict=verdict,
             recovery_capsules=(recovery_capsules
                                if intent == EXECUTION_INTENT_TRIAL else None),
+            attempt_id=attempt_id,
             issued_by=_ISSUED_BY_AUTHORIZE,
         ))

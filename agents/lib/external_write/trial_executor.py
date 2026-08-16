@@ -1150,7 +1150,6 @@ def run_trial(op: Operation, receipt: Any, *,
               journal_dir: Optional[str] = None,
               proof_dir: Optional[str] = None,
               lib_dir: Optional[str] = None,
-              trial_id: Optional[str] = None,
               bound_surface: Optional[str] = None) -> TrialOutcome:
     """Run a journaled trial of `op` and, if every unit comes back verified,
     write `capability_id`'s copy-run proof.
@@ -1181,9 +1180,18 @@ def run_trial(op: Operation, receipt: Any, *,
         selected, beside the `OP_KIND` it already checks there; it is never taken
         from the operation, which is what the capability's own code produced.
         Optional in the SIGNATURE only — absence refuses at the funnel.
-    journal_dir / proof_dir / lib_dir / trial_id:
+    journal_dir / proof_dir / lib_dir:
         overrides for callers (tests above all) that must not depend on ambient
         project state. Every default is the production convention.
+
+    THE TRIAL ID IS NOT A PARAMETER EITHER, for the same reason the target is
+    not: it is chosen by this kernel-driven protocol, not by a caller. It is the
+    authorization's own kernel-minted attempt identity, and the write-ahead
+    journal is named for it, so ONE authorization can open exactly ONE journal.
+    While a caller could name it, one authorized plan could back two journals
+    against a single blast-radius reservation — two real bounded live writes
+    bought with one. Trialling again is unaffected and needs no operator repair:
+    a fresh call authorizes afresh and mints a fresh attempt.
 
     The TARGET is not a parameter. A trial runs against `TRIAL_TARGET` and
     nothing else: the target is chosen by this kernel-driven protocol, not by a
@@ -1316,8 +1324,7 @@ def run_trial(op: Operation, receipt: Any, *,
     # full plan and every unit's recovery capsule are durable on disk when this
     # returns, and this function holds no units to apply until it does. There is
     # no argument that supplies or suppresses this journal.
-    journal = trial_journal.open_trial_journal(
-        plan, trial_id=trial_id, journal_dir=journal_dir)
+    journal = trial_journal.open_trial_journal(plan, journal_dir=journal_dir)
 
     runs: List[_UnitRun] = []
     for unit in plan.units:
@@ -1494,8 +1501,7 @@ def run_trial_for_capability(capability_id: str, *,
                              journal_dir: Optional[str] = None,
                              proof_dir: Optional[str] = None,
                              lib_dir: Optional[str] = None,
-                             review_dir: Optional[str] = None,
-                             trial_id: Optional[str] = None) -> TrialOutcome:
+                             review_dir: Optional[str] = None) -> TrialOutcome:
     """Run a trial of what `capability_id` proposes, on the operator's own words.
 
     The operator-facing half of `run_trial`, and the only thing this module's
@@ -1540,9 +1546,10 @@ def run_trial_for_capability(capability_id: str, *,
     project_root / batch_id:
         where the capability lives, and the label recorded for this run.
     descriptor_set / cap_ledger / clock / paused_root / journal_dir / proof_dir /
-    lib_dir / review_dir / trial_id:
+    lib_dir / review_dir:
         overrides for callers (tests above all) that must not depend on ambient
-        project state. Every default is the production convention.
+        project state. Every default is the production convention. The trial id
+        is NOT among them and is not an override at any layer -- see `run_trial`.
 
     Returns a `TrialOutcome` -- `ok` is True only when a proof was written and the
     SHIPPED validator accepted it.
@@ -1646,7 +1653,7 @@ def run_trial_for_capability(capability_id: str, *,
         descriptor_set=descriptor_set,
         cap_ledger=cap_ledger if cap_ledger is not None else InvocationLedger(),
         clock=clock, paused_root=paused_root, journal_dir=journal_dir,
-        proof_dir=proof_dir, lib_dir=lib_dir, trial_id=trial_id,
+        proof_dir=proof_dir, lib_dir=lib_dir,
         bound_surface=declared_surface)
     # The count travels ON the outcome, so the one sentence an operator reads
     # cannot be rendered without it. `run_trial` is handed one operation and knows

@@ -2246,19 +2246,30 @@ class NoTrialFixtureReachesItsStateWithoutARealRUNTests(unittest.TestCase,
         named its own trial id would be free to name one for a record it also
         wrote, which is the same thing in a different order.
 
-        RETARGETED: the first version walked `trial_command` calls asserting no
+        RETARGETED (1): the first version walked `trial_command` calls asserting no
         `trial_id` keyword -- a clause that could never fail, because that renderer
         has no such parameter. The call that DOES accept one is
         `run_trial_for_capability(trial_id=...)`, so the guard is aimed there, at
         every call in this module, and both halves are held non-vacuous: the
         producer is asserted to still accept the argument (or the guard is aimed at
         nothing), and this module is asserted to still render the command (or the
-        walk is scanning nothing)."""
-        self.assertIn(
-            "trial_id",
-            inspect.signature(tx.run_trial_for_capability).parameters,
-            "the producer no longer accepts a caller-chosen trial id, so this "
-            "guard is aimed at nothing and must be retargeted or dropped")
+        walk is scanning nothing).
+
+        ★ RETARGETED (2), and by the escape hatch the clause above wrote for
+        itself: THE PRODUCER NO LONGER ACCEPTS ONE, from any layer. The trial id
+        is the authorization's own kernel-minted attempt identity now, so a
+        caller-chosen id is not something a fixture could supply even if it
+        wanted to. The first assertion is inverted rather than deleted -- it is
+        what keeps the walk below honest about which shape it is defending
+        against, and it fails loudly if a caller-chosen id is ever reintroduced
+        at either trial entrypoint."""
+        for producer in (tx.run_trial, tx.run_trial_for_capability):
+            self.assertNotIn(
+                "trial_id", inspect.signature(producer).parameters,
+                "a caller-chosen trial id was reintroduced on %s. One "
+                "authorization would again be able to back two journals, and a "
+                "fixture would again be able to name both halves of its own "
+                "evidence" % producer.__name__)
         tree = ast.parse(_THIS_FILE.read_text(encoding="utf-8"))
         rendered = 0
         for node in ast.walk(tree):
