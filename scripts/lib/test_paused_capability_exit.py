@@ -381,9 +381,10 @@ class EveryPausedCapabilityHasExactlyOneNamedExit(unittest.TestCase):
         that fires. An enumeration that fits neither of the two named cases is a fresh
         false claim, authored by the fix that removed the previous one.
 
-        What survives is what IS true at this branch: nothing outstanding says why, and
-        the record that would say is gone -- both hold because any OPEN entry is caught
-        by disposition 4 before reaching here."""
+        What survives is what IS true at this branch: nothing outstanding says why.
+
+        NOT "the record that would have said is gone": a cause-recording marker states why
+        in its own `violations` and `reason`, and the sentence names that marker."""
         with tempfile.TemporaryDirectory() as tmp:
             root = _project(tmp, entries=[], queue_file=False)
             text = self._assert_complete(self._status(root))[CAP_ID]
@@ -391,7 +392,7 @@ class EveryPausedCapabilityHasExactlyOneNamedExit(unittest.TestCase):
                                 "only one of them is about the code"):
                 self.assertNotIn(enumeration, text, enumeration)
             self.assertIn("Nothing left outstanding says why", text)
-            self.assertIn("no longer there", text)
+            self.assertNotIn("no longer there", text)
 
     def test_the_records_the_route_names_are_the_ones_that_actually_hold_it(self):
         """RUN IT: the naming is a CLAIM, and this is the claim being true.

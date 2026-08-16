@@ -461,8 +461,8 @@ _STALE_PAUSE_RECORD_ROUTE = (
 #: NOT the blockage, it is the SAFE STATE. Nothing here has to be cleared.
 #:
 #: SO WHAT IS ACTUALLY MISSING IS KNOWLEDGE, AND THAT IS WHAT IT ROUTES TO. It says which
-#: files hold the capability off, that nothing outstanding says why, and that the record
-#: which would have said has gone. Then it hands that to a person. It does NOT go silent:
+#: files hold the capability off and that nothing outstanding says why. Then it hands
+#: that to a person. It does NOT go silent:
 #: going silent restores the exact no-exit state this route was added to close.
 #:
 #: ★ AND IT ENUMERATES NO CAUSES, WHICH IS THE SECOND CORRECTION THIS SENTENCE HAS TAKEN.
@@ -473,9 +473,11 @@ _STALE_PAUSE_RECORD_ROUTE = (
 #: adding a required adapter evidence predicate -- is one more, and once its entry is
 #: closed THIS is the branch that fires, handing the operator an enumeration fitting
 #: neither named case. A sentence rendered where the cause is unknowable must not
-#: enumerate the causes; the two clauses either side of it (nothing outstanding says why;
-#: the record that would have said is gone) are true at this branch and survive, because
-#: any OPEN entry is caught by the disposition before this one.
+#: enumerate the causes. The clause before it (nothing outstanding says why) is true at
+#: this branch and survives, because any OPEN entry is caught by an earlier disposition.
+#: The clause after it claimed the record that would have said was gone: FALSE for a
+#: cause-recording marker, which states why in its own violations, and which this same
+#: sentence names. Deleted rather than reworded.
 #:
 #: The class is deliberately NOT guessed from the marker's shape. A marker recording no
 #: build-time cause is what a consent pause looks like -- and also what a delete-then-
@@ -496,8 +498,8 @@ _STALE_PAUSE_RECORD_ROUTE = (
 _PAUSED_CAPABILITY_NO_OPEN_ITEM_ROUTE = (
     "`{subject}` is switched off: its ability to make changes outside your project has "
     "been switched off, and the records at {records} are what hold it that way. Nothing "
-    "left outstanding says why it was -- the record that would have said is no longer "
-    "there. Why it was switched off is what decides whether anything should change here, "
+    "left outstanding says why it was. "
+    "Why it was switched off is what decides whether anything should change here, "
     "and that is not something this can work out for you, so it is not something to tidy "
     "away either: ask your assistant to work it out with you from the project's own "
     "history first. Either way, switching this capability back on is a separate approval "
