@@ -434,6 +434,37 @@ _STALE_PAUSE_RECORD_ROUTE = (
     "recorded as paused in the project's safety records even after the run itself "
     "has restarted")
 
+#: What to say about a CAPABILITY that is still paused while no open item explains it.
+#:
+#: WHY IT IS ITS OWN CONSTANT, and not the stale-pause-record route above. That one is
+#: about a scheduled WRAPPER: it opens "`{subject}` is not running", says "the scheduled
+#: work it does is not happening", and talks about "the script they protect". All three
+#: are false for a capability, which has no wrapper and no schedule of its own -- it is
+#: reached through a capability run, and the thing being withheld is the write, not a
+#: cron job. The precedent is directly above: reusing the trial route for an unreadable
+#: suppression record put a guaranteed-to-be-seen false sentence in front of the
+#: operator, and the fix was a second declared route rather than a vaguer shared one.
+#:
+#: WHAT IT ASSERTS, and it is deliberately narrow. That the capability does not run, that
+#: nothing outstanding explains why, which files hold it, and who can act. It does NOT
+#: say the capability is correct now (this state is reachable for one whose item was
+#: never opened), and it does not say it will run afterwards -- clearing the records
+#: unpauses it, it does not accept it, and acceptance is a separate operator decision.
+#:
+#: NAMES EVERY FILE, for the reason the wrapper route already records: the artifacts are
+#: a PAIR with two different roles, the stem does not exist on disk, and removing one
+#: half leaves the other still reporting the capability paused. An instruction that does
+#: not clear the state when followed exactly is not a repair.
+_PAUSED_CAPABILITY_NO_OPEN_ITEM_ROUTE = (
+    "`{subject}` is switched off and will not write anything: it is held back by the "
+    "pause records at {records}, and there is nothing left outstanding that explains "
+    "why. Ask your assistant to look at those files with you -- once they have "
+    "confirmed this capability now passes the safety check, deleting ALL of them is "
+    "what lifts the block. They work as a set: delete every one, because a leftover "
+    "keeps this capability recorded as switched off even after the block is gone. "
+    "Lifting the block does not switch the capability back on by itself -- turning it "
+    "back on is a separate approval, and it stays off until you give one")
+
 #: What to say about an unreadable record of SUPPRESSED SCHEDULED RUNS -- a
 #: separate declared route, not a reuse of the one above.
 #:
@@ -597,6 +628,7 @@ OPERATOR_TEXT_RENDERERS: Tuple[str, ...] = (
     "route_for_unidentified_record",
     "route_for_unreadable_suppression_record",
     "route_for_stale_pause_record",
+    "route_for_paused_capability_with_no_open_item",
 )
 
 
@@ -675,6 +707,58 @@ def route_for_stale_pause_record(entrypoint_relpath: str,
     rendered = " and ".join(f"`{p}`" for p in paths)
     return _STALE_PAUSE_RECORD_ROUTE.format(
         subject=entrypoint_relpath, records=rendered)
+
+
+def route_for_paused_capability_with_no_open_item(
+        capability_id: str, pause_record_paths: Sequence[str]) -> str:
+    """What to tell the operator about a CAPABILITY still held by a pause record that
+    nothing outstanding explains.
+
+    A DECLARED ROUTE, and a real state rather than a defensive one. It is reached when a
+    capability's marker survives its own repair record: the release the reconcile
+    performs reads the causes the MARKER itself records and refuses anything it cannot
+    prove -- including a marker that records no cause at all, and including the case
+    where the migration-queue FILE is absent, which is an absence of evidence that a
+    ticket was ever settled. Both leave the capability paused with every other
+    outstanding-work field empty, so before this route existed the whole session-start
+    status object mentioned neither the records nor a way past them: red, switched off,
+    and nothing named. That is the state this cut exists to remove, reproduced one
+    population over from where it was first found.
+
+    NOT ``route_for_stale_pause_record``, whose sentence is about a scheduled wrapper and
+    is false here in three places -- see this route's own template constant for which,
+    and for the sibling case that established two truths need two declared routes.
+
+    ``pause_record_paths`` is EVERY file that has to go, passed IN rather than composed
+    here: this module has no business spelling that directory, which is duplicated by
+    value on each side of the build/emitted boundary that needs it. The caller has the
+    constant and the suffixes.
+
+    DISCLOSED, in the same terms the wrapper route discloses its own: this hands over
+    artifacts and an actor, not a paste-ready command. The sanctioned capability path
+    that clears a marker (``lifecycle_state.complete_migration``) requires an acceptance
+    receipt and a copy-run proof, which is precisely the evidence a paused capability
+    cannot produce -- the pause refuses the trial that would earn it. That gap is
+    recorded rather than papered over with an invocation that would not work.
+
+    Refuses an empty set rather than rendering "the pause records at " with nothing after
+    it, and refuses a bare string, for the reasons the sibling route records: a string is
+    iterable, so it renders one backtick-quoted character per path.
+    """
+    if isinstance(pause_record_paths, str):
+        raise StateActionError(
+            "route_for_paused_capability_with_no_open_item takes a SEQUENCE of paths, "
+            f"not one string; got {pause_record_paths!r}. Pass [path] for a single "
+            "file -- a bare string renders one character per path.")
+    paths = [str(p) for p in (pause_record_paths or ()) if str(p).strip()]
+    if not paths:
+        raise StateActionError(
+            "route_for_paused_capability_with_no_open_item needs the path of every file "
+            "holding the capability: a sentence that names none is what this route "
+            "exists to replace")
+    rendered = " and ".join(f"`{p}`" for p in paths)
+    return _PAUSED_CAPABILITY_NO_OPEN_ITEM_ROUTE.format(
+        subject=capability_id, records=rendered)
 
 
 def route_for_unreadable_suppression_record(path: str) -> str:

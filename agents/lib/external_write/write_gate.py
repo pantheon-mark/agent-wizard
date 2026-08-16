@@ -2563,10 +2563,31 @@ def _decide_write_gate(op: Operation, *, target: Optional[str] = None,
             condition=CONDITION_PAUSED_MARKER_UNREADABLE,
             op_kind=op.op_kind)
     if op.op_kind in paused_op_kinds:
+        # THE CONDITION ONLY, AND NO REPAIR -- because this branch cannot know which
+        # repair is true, and it used to name one that was false.
+        #
+        # Its whole input is `paused_op_kinds`: the UNION of every marker's op_kind
+        # strings. No capability id, no marker, no pause CLASS reaches here, and the
+        # union is deliberately coarse (a disclosed bound, ruled correct twice). So the
+        # sentence this emits is byte-identical for a consent-class pause -- an approval
+        # withdrawn or gone stale, which has NO route back to running by design -- and
+        # for a contract-class one, where repair-then-re-accept genuinely is the way
+        # back. It used to end "(run the rebuild-paused-capability flow to repair and
+        # re-accept it before it runs live again)", which is a universal that is true for
+        # the second and false for the first, and false for every paused capability on
+        # the one real operator estate measured.
+        #
+        # Naming the repair needs the class, and the class is not here: it is on the
+        # migration-queue entry. `capability_health.overall_status` reads that entry and
+        # renders the exit per capability (`paused_capability_exit`), which is the field
+        # to relay. Do not restore a repair clause here -- a second, class-blind opinion
+        # about the way out is exactly what was removed.
+        #
+        # Note what did NOT change: the condition token, the detail keys, the branch
+        # position (still ahead of target resolution, so a trial write is refused exactly
+        # as a live one is), and the refusal itself.
         return _refuse(
-            f"gated operation refused: op_kind {op.op_kind!r} is paused pending migration "
-            "(run the rebuild-paused-capability flow to repair and re-accept it before it "
-            "runs live again)",
+            f"gated operation refused: op_kind {op.op_kind!r} is paused pending migration",
             condition=CONDITION_OP_KIND_PAUSED,
             op_kind=op.op_kind, paused=True)
 

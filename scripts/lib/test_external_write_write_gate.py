@@ -1317,18 +1317,38 @@ class TestPausedOpKindDenyBranch(unittest.TestCase):
                              write_gate.CONDITION_OP_KIND_PAUSED, target)
             self.assertIn("paused", d.refusal.detail["reason"], target)
 
-    def test_paused_op_kind_refusal_routes_to_rebuild_flow_not_add_capability(self):
-        # F-77 completion (Cut 1.1 Cluster B, Task B4): this refusal string is the
-        # LAST remaining F-77 dead-end and the most operator-visible one -- it is
+    def test_paused_op_kind_refusal_routes_the_operator_nowhere_at_all(self):
+        # RETARGETED, not weakened, and the property it was written for is STRONGER
+        # here than it was. Recording both halves, because the original assertion is
+        # earned and a later reader must be able to tell a correction from a deletion.
+        #
+        # WHAT IT WAS. F-77 completion (Cut 1.1 Cluster B, Task B4): this refusal is
         # the literal message an operator/agent sees on the sanctioned route
         # (run_enveloped_operation -> run_operation -> evaluate_write_gate) when a
-        # paused capability's live write is refused. It used to tell the reader to
-        # "rebuild it through add-capability", but add-capability's scope is NEW
-        # capabilities only and dead-ends on an existing paused one. Mirrors
-        # test_operating_discipline_routes_red_capability_to_rebuild_flow in
-        # test_build_operate_emit.py. This is a message-only assertion -- the
-        # deny behavior itself is covered by test_paused_op_kind_refused_all_live_classes
-        # above and must be unaffected by this change.
+        # paused capability's live write is refused. It used to say "rebuild it
+        # through add-capability", and add-capability's scope is NEW capabilities
+        # only, so it dead-ended on an existing paused one. The fix pointed it at the
+        # rebuild flow instead, and this test pinned that.
+        #
+        # WHY IT MOVED. Pointing at the rebuild flow was right for ONE of the two
+        # pause classes and wrong for the other, and this branch cannot tell them
+        # apart: its whole input is the UNION of every marker's op_kind strings -- no
+        # capability id, no marker, no class. So "repair it and re-accept it" was a
+        # dead end too, for a capability whose approval was withdrawn or went stale,
+        # which has no route back to running at all. A second dead end, in the same
+        # sentence, for the other half of the population.
+        #
+        # WHAT IS ASSERTED NOW, and it SUBSUMES the original: the refusal routes the
+        # operator NOWHERE -- neither to add-capability nor to the rebuild flow --
+        # because a route it cannot choose correctly is a dead end whichever one it
+        # names. The `add-capability` half of the original assertion survives
+        # verbatim. The route itself now lives on the surface that knows the class,
+        # `capability_health.overall_status`'s `paused_capability_exit`, and the
+        # add-capability dead end is pinned there too, over the rendered exit, in
+        # scripts/lib/test_paused_capability_exit.py.
+        #
+        # Message-only, as before -- the deny behaviour is covered by
+        # test_paused_op_kind_refused_all_live_classes above and is unaffected.
         self._write_marker("estate_upkeep.json",
                            json.dumps({"paused_op_kinds": [self.OP_KIND]}))
         op = _op(self.OP_KIND, surface="google_sheets", object_id="obj:live")
@@ -1337,8 +1357,11 @@ class TestPausedOpKindDenyBranch(unittest.TestCase):
         self.assertEqual(d.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
                          write_gate.CONDITION_OP_KIND_PAUSED)
         reason = d.refusal.detail["reason"]
-        self.assertIn("rebuild-paused-capability", reason)
         self.assertNotIn("add-capability", reason)
+        self.assertNotIn("rebuild-paused-capability", reason)
+        # ...and it still names the condition, so removing the route did not leave the
+        # operator with a refusal that says nothing at all.
+        self.assertIn("paused pending migration", reason)
 
     def test_unrelated_op_kind_unaffected_by_marker(self):
         # Anti-overfit: a DIFFERENT op_kind sharing nothing with the paused
