@@ -26,9 +26,9 @@ What is asserted here
   ``paused_capability_exit["actions"]`` -- never a silent omission, because absence reads
   as "nothing to do";
 * every exit comes from the one module entitled to produce it and none is composed at the
-  call site -- which is not the same as "every string already existed": three dispositions
-  re-key a string rendered earlier in the same call, two are first renders of a registry
-  route;
+  call site -- which is not the same as "every string already existed": two dispositions
+  re-key a string rendered earlier in the same call, three call the module that owns the
+  sentence;
 * and the printed bytes, run through ``/bin/sh`` from the project root, move the state.
 
 Every fixture is written at the real emitted relative paths inside a fresh
