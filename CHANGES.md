@@ -35,7 +35,7 @@ Entries appear newest-first.
 
 This is a safety fix (`v0.25.0`, minor-additive, operator-explicit as always). Foundation documents are byte-identical to `v0.24.0`. Enforcement ceiling unchanged: build-time checks plus your own approval, never a runtime sandbox.
 
-`Source-Meta-Commit:` `PENDING` (private build repo; merge `PENDING`) · public repo commit `PENDING` — the build-repo SHA and merge SHA are filled at merge, and the public repo commit after the subtree publish; the bundle registry entry's `source_commit` is stamped at the same moment.
+`Source-Meta-Commit:` `db0d4a9` (private build repo; merge `c9538fa`) · public repo commit `74f323b`
 
 ---
 
