@@ -29,15 +29,15 @@
       "path": "manifest.json"
     },
     {
-      "hash": "sha256:8ff27b2f62f96b61c90b8c73cc088cd3753d12a1f01983f7d0edadc198f915b9",
+      "hash": "sha256:778633e6ef7f6fce8f5c24b6f54d34f180153dc16e9ff4242c3be11605f8e7e9",
       "path": "manifest.yaml"
     },
     {
-      "hash": "sha256:f22db666b033e90b73ee88f417a485c692b7919ca66f15e77b2ec959a6ace7f4",
+      "hash": "sha256:8b6c13dcb21dab258141b8790b754f6d685a410510f4502de948414153f899a9",
       "path": "migration-manifest.json"
     },
     {
-      "hash": "sha256:0d19db0f5b3f96706615d70f81363c656e9071d9fcb5e62e3725e6b40cf9d17c",
+      "hash": "sha256:6f4c2543a63a002d9b8ebb6175bc236e03b56828c56c6daefe456bc1fa0da990",
       "path": "migration-manifest.yaml"
     },
     {
@@ -622,12 +622,12 @@
     }
   ],
   "canonicalization_version": "v1",
-  "generated_at": "2026-08-17T12:36:04Z",
-  "generator_version": "c1b0232199c5c3cf89c6dfa6da5e1d002cdea75e",
+  "generated_at": "2026-08-17T13:40:59Z",
+  "generator_version": "de5758843bb877cb76a6478bf4a6eb9911e69102",
   "hash_algorithm": "sha256-lf",
   "schema_version": "v1",
   "source_bundle_version": "v0.25.0",
-  "source_registry_entry_hash": "sha256:e63f5e12488c691df56d26d272e1e3e19a8b3b2e0b9db33b0e836a15a2f88265",
+  "source_registry_entry_hash": "sha256:d0bef87ce55f2d18c9fbad6370e3df4f8a12e836ea755b499dca16c458828ded",
   "strict_mode": false,
   "strict_mode_source": "cli_flag",
   "template_tree_hash": "sha256:df03cfac9564f2c2aa5fa2012cae3a2513572a68accdb6e471f3c64aaf5f7821",

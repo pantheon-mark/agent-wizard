@@ -5,8 +5,9 @@
 # DECIDED state rather than a stuck one.
 # NEW FILES: 1. MODIFIED: 15. All 16 in agents/lib/external_write/:
 #   capability_keep_disabled.py -- NEW. The operator's way out of a capability that is
-#     switched off and waiting. It records their decision to leave it off for good, closes
-#     the queue entry, and takes the capability off the project's pending list. It does NOT
+#     switched off and waiting. It records their decision to leave it off for good, settles
+#     the queue entry -- which stays on file, as the record of why the capability is off --
+#     and takes the capability off the project's pending list. It does NOT
 #     switch the capability back on: the deny marker stays, visibly, and a fresh trial plus
 #     a fresh approval are still what would remove it. Compare-and-swap against a snapshot
 #     of what was authorised, so a decision cannot be recorded against something else.

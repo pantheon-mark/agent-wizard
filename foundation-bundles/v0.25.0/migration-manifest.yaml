@@ -1,26 +1,29 @@
 _note: JSON sidecar for migration-manifest.yaml. The wizard runtime CLI consumes JSON; YAML
   is the human-facing companion. Both files MUST stay in sync.
 artifact_notes:
-  CLAUDE.md: 'Your project''s own session-start instructions now separate two different things
-    a health check can report: something waiting on you, and something simply switched off
-    because you decided to leave it off. They also say that whether a switched-off capability
-    can come back depends on why it is off, and must be read from that capability''s own entry
-    rather than promised or ruled out in general.'
-  agents/lib/external_write/_ext_write_state.py: The one place your project's external-write
-    state files are named now also names the record of the compatibility check and the decided-off
-    record, so nothing spells those paths a second time.
-  agents/lib/external_write/acceptance_ceremony.py: The record of what switching a capability
-    on was authorised against now also states that a capability's step must have been recorded
-    as provided before a trial can happen, so the consent record and the check that precedes
-    it describe the same requirement.
+  CLAUDE.md:
+    benefit: 'Your project''s own session-start instructions now separate two different things
+      a health check can report: something waiting on you, and something simply switched off
+      because you decided to leave it off. They also say that whether a switched-off capability
+      can come back depends on why it is off, and must be read from that capability''s own
+      entry rather than promised or ruled out in general.'
+  agents/lib/external_write/_ext_write_state.py:
+    benefit: The one place your project's external-write state files are named now also names
+      the record of the compatibility check and the decided-off record, so nothing spells
+      those paths a second time.
+  agents/lib/external_write/acceptance_ceremony.py:
+    benefit: The record of what switching a capability on was authorised against now also
+      states that a capability's step must have been recorded as provided before a trial can
+      happen, so the consent record and the check that precedes it describe the same requirement.
   agents/lib/external_write/acceptance_repudiation.py:
     benefit: 'New file. Gives you a sanctioned way to mark a recorded acceptance repudiated.
       Doing so switches that capability back off and queues it for a fresh trial: a repudiation
       that left live permission standing would be worse than none at all.'
-  agents/lib/external_write/adapter_registry.py: Loading your connectors can itself fail,
-    and that failure is now reported as itself rather than as an absent connector -- two different
-    facts that send you to two different fixes. An empty connector list and an unbuilt capability
-    no longer share one sentence.
+  agents/lib/external_write/adapter_registry.py:
+    benefit: Loading your connectors can itself fail, and that failure is now reported as
+      itself rather than as an absent connector -- two different facts that send you to two
+      different fixes. An empty connector list and an unbuilt capability no longer share one
+      sentence.
   agents/lib/external_write/adapters.py:
     benefit: The declared outside system is carried through to the point where a real change
       is made, so the last check before a write sees the capability's own declaration rather
@@ -31,39 +34,44 @@ artifact_notes:
       left undeclared, with the reason written next to it: leaving it undeclared means it
       is refused a trial, which is the safe outcome, and declaring it falsely would be a false
       statement at the point that authorises a real write.'
-  agents/lib/external_write/capability_health.py: Reports a capability you decided to leave
-    off separately from one that is still waiting on you, and carries the exact command that
-    records such a decision so nothing has to compose one. A decided capability is no longer
-    quietly dropped from the list of problems, which would have bought it an all-clear it
-    had not earned. A run's history is still attributed from the record's own declared details
-    rather than from a filing key.
-  agents/lib/external_write/capability_invariants.py: 'Adds one more question before a capability
-    may be tried out: has this project recorded that the capability provides the step the
-    project calls to work out what to change. It reads that record and decides nothing itself.
-    Nothing recorded, a record that cannot be read, one that is damaged, one that no longer
-    matches the code on disk, and one that does not name this capability are five separate
-    answers with five separate fix steps, and none of them is a pass. Its message for a paused
-    capability also stops welding two facts into one sentence.'
-  agents/lib/external_write/capability_keep_disabled.py: New file. This is the ending you
-    did not have. It records your decision to leave a switched-off capability off for good,
-    closes its queue entry, and takes it off your project's pending list so it stops being
-    raised at you. It does NOT switch the capability back on -- the deny marker stays, and
-    a fresh trial and a fresh approval are still what would remove it. Your decision is matched
-    against a snapshot of what was actually authorised, so it cannot be recorded against something
-    else that changed in the meantime.
+  agents/lib/external_write/capability_health.py:
+    benefit: Reports a capability you decided to leave off separately from one that is still
+      waiting on you, and carries the exact command that records such a decision so nothing
+      has to compose one. A decided capability is no longer quietly dropped from the list
+      of problems, which would have bought it an all-clear it had not earned. A run's history
+      is still attributed from the record's own declared details rather than from a filing
+      key.
+  agents/lib/external_write/capability_invariants.py:
+    benefit: 'Adds one more question before a capability may be tried out: has this project
+      recorded that the capability provides the step the project calls to work out what to
+      change. It reads that record and decides nothing itself. Nothing recorded, a record
+      that cannot be read, one that is damaged, one that no longer matches the code on disk,
+      and one that does not name this capability are five separate answers with five separate
+      fix steps, and none of them is a pass. Its message for a paused capability also stops
+      welding two facts into one sentence.'
+  agents/lib/external_write/capability_keep_disabled.py:
+    benefit: New file. This is the ending you did not have. It records your decision to leave
+      a switched-off capability off for good, settles its queue entry -- the entry stays on
+      file, as the record of why the capability is off -- and takes it off your project's
+      pending list so it stops being raised at you. It does NOT switch the capability back
+      on -- the deny marker stays, and a fresh trial and a fresh approval are still what would
+      remove it. Your decision is matched against a snapshot of what was actually authorised,
+      so it cannot be recorded against something else that changed in the meantime.
   agents/lib/external_write/capability_registration.py:
     benefit: A capability now declares which outside system it works on, in its own module,
       so the check that a write is going where the approval allows reads the capability's
       own statement rather than the operation's.
-  agents/lib/external_write/capability_runner.py: The file that runs your capabilities now
-    declares what a capability must provide -- including the shape of the call -- and binds
-    to that declaration instead of looking the name up separately in one function. Naming
-    the symbol alone was measured insufficient. One declaration, one reader; a second, undeclared
-    lookup fails a build check rather than quietly working.
-  agents/lib/external_write/command_manifest.py: Carries the new decide-to-leave-it-off command
-    and the re-run of the compatibility check, so every message that names a way out takes
-    the wording from the one place those commands are defined. A repair a message names can
-    no longer drift from the command that performs it.
+  agents/lib/external_write/capability_runner.py:
+    benefit: The file that runs your capabilities now declares what a capability must provide
+      -- including the shape of the call -- and binds to that declaration instead of looking
+      the name up separately in one function. Naming the symbol alone was measured insufficient.
+      One declaration, one reader; a second, undeclared lookup fails a build check rather
+      than quietly working.
+  agents/lib/external_write/command_manifest.py:
+    benefit: Carries the new decide-to-leave-it-off command and the re-run of the compatibility
+      check, so every message that names a way out takes the wording from the one place those
+      commands are defined. A repair a message names can no longer drift from the command
+      that performs it.
   agents/lib/external_write/contracts.py:
     benefit: Each named operation can now record which capability it belongs to, so an approval
       and the operation it covers can be matched on a declared fact rather than on a name
@@ -76,12 +84,12 @@ artifact_notes:
     benefit: The build-time check that every write-shaped operation is covered by a declaration
       now describes and performs its single join in terms of the capability's identity, matching
       the runtime.
-  agents/lib/external_write/lifecycle_state.py: 'A pause now lifts only when every reason
-    the pause itself recorded has been positively re-checked and found resolved. A reason
-    that could not be evaluated, that is missing, or that could not be read keeps the pause
-    -- a general "it compiles and looks clean" is not the test. Lifting a pause does not grant
-    approval: the capability lands switched off and unapproved, and approval stays the only
-    route to live use.'
+  agents/lib/external_write/lifecycle_state.py:
+    benefit: 'A pause now lifts only when every reason the pause itself recorded has been
+      positively re-checked and found resolved. A reason that could not be evaluated, that
+      is missing, or that could not be read keeps the pause -- a general "it compiles and
+      looks clean" is not the test. Lifting a pause does not grant approval: the capability
+      lands switched off and unapproved, and approval stays the only route to live use.'
   agents/lib/external_write/operator_acceptance.py:
     benefit: Which states allow you to acknowledge a risk is now an explicit list of the states
       that qualify, instead of a list of the ones that do not. A state added later therefore
@@ -104,9 +112,10 @@ artifact_notes:
   agents/lib/external_write/standing_automation.py:
     benefit: A scheduled job now carries the running capability's declared outside system
       into the same check every other write goes through.
-  agents/lib/external_write/state_actions.py: Records the decide-to-leave-it-off action durably,
-    so what you decided survives the session it was decided in, and reports what it found
-    rather than assuming a clean read.
+  agents/lib/external_write/state_actions.py:
+    benefit: Records the decide-to-leave-it-off action durably, so what you decided survives
+      the session it was decided in, and reports what it found rather than assuming a clean
+      read.
   agents/lib/external_write/suppressed_invocation.py:
     benefit: New file. Records the moment a paused wrapper's guard stops a scheduled run,
       so a job that has quietly stopped producing output becomes visible. This records the
@@ -115,55 +124,61 @@ artifact_notes:
     benefit: The preflight that decides whether one operation may be trialled at all now checks
       more of what the adapter has actually declared about putting things back, and refuses
       anything it cannot establish -- nothing becomes trial-eligible by not being mentioned.
-  agents/lib/external_write/trial_executor.py: A trial's undo-and-put-back target is now established
-    through the protocol rather than accepted as a label, so a trial cannot be impersonated
-    by an ordinary write naming the same thing. Also carries the compatibility record's own
-    vocabulary through to the point where a trial is refused.
-  agents/lib/external_write/trial_journal.py: The journal a trial writes is now reached through
-    the authorisation it belongs to, which is what makes a granted permission usable once
-    and once only. No second store was added for it.
+  agents/lib/external_write/trial_executor.py:
+    benefit: A trial's undo-and-put-back target is now established through the protocol rather
+      than accepted as a label, so a trial cannot be impersonated by an ordinary write naming
+      the same thing. Also carries the compatibility record's own vocabulary through to the
+      point where a trial is refused.
+  agents/lib/external_write/trial_journal.py:
+    benefit: The journal a trial writes is now reached through the authorisation it belongs
+      to, which is what makes a granted permission usable once and once only. No second store
+      was added for it.
   agents/lib/external_write/trial_recovery.py:
     benefit: New file. The one place a unit left needing recovery can be cleared, and only
       after the system has looked at the state the unit was actually left in rather than assuming
       it.
-  agents/lib/external_write/write_authorization.py: 'The undo-and-put-back step is now a protocol
-    rather than a label. An ordinary live write that named it used to be allowed through carrying
-    none of a trial''s records or obligations; that is now refused. A granted permission is
-    also good for one attempt only: it carries an identity your project mints, it is used
-    up against a record on disk, and no ready-to-run plan reaches the ordinary executor on
-    its own.'
-  agents/lib/external_write/write_gate.py: 'One change only, and it is a message: the refusal
-    for a paused kind of operation stopped naming a repair you cannot perform. The decision
-    the gate makes is unchanged.'
+  agents/lib/external_write/write_authorization.py:
+    benefit: 'The undo-and-put-back step is now a protocol rather than a label. An ordinary
+      live write that named it used to be allowed through carrying none of a trial''s records
+      or obligations; that is now refused. A granted permission is also good for one attempt
+      only: it carries an identity your project mints, it is used up against a record on disk,
+      and no ready-to-run plan reaches the ordinary executor on its own.'
+  agents/lib/external_write/write_gate.py:
+    benefit: 'One change only, and it is a message: the refusal for a paused kind of operation
+      stopped naming a repair you cannot perform. The decision the gate makes is unchanged.'
   agents/lib/external_write/writer_ack_store.py:
     benefit: New file. The store for your recorded risk acknowledgements, separated out as
       part of the same layering. No change on its own to what your system does.
   agents/lib/external_write/writer_commands.py:
     benefit: New file. The commands offered for writer states, separated out as part of the
       same layering. No change on its own to what your system does.
-  agents/lib/external_write/writer_state_core.py: The shared reader of your project's switched-off
-    state now understands the decided-off disposition, so one reading of that state answers
-    for every surface rather than each one working it out again.
-  agents/lib/external_write/zones.py: The zone rules recognise the new decided-off record
-    as project state your system writes, so recording your decision is not mistaken for an
-    unsanctioned write.
-  wizard/skills/add-capability.md: Before anything on the waiting list is raised with you,
-    the list is now checked against the health report, because an entry stays on that list
-    after you have decided to leave the capability off -- the entry is the record of why it
-    is off, and removing it would switch the capability back on.
-  wizard/skills/orientation.md: The start-of-session orientation no longer raises a capability
-    you decided to leave off as though it were outstanding work, and no longer states a general
-    rule about whether a switched-off capability can come back -- it reads the capability's
-    own entry and says what that says.
-  wizard/skills/rebuild-paused-capability.md: The rebuild flow now checks whether an entry
-    is still outstanding before treating it as work, and states plainly that a withdrawn approval
-    reports no fault and calls for no repair -- the trial is what settles where the code stands.
+  agents/lib/external_write/writer_state_core.py:
+    benefit: The shared reader of your project's switched-off state now understands the decided-off
+      disposition, so one reading of that state answers for every surface rather than each
+      one working it out again.
+  agents/lib/external_write/zones.py:
+    benefit: The zone rules recognise the new decided-off record as project state your system
+      writes, so recording your decision is not mistaken for an unsanctioned write.
+  wizard/skills/add-capability.md:
+    benefit: Before anything on the waiting list is raised with you, the list is now checked
+      against the health report, because an entry stays on that list after you have decided
+      to leave the capability off -- the entry is the record of why it is off, and removing
+      it would switch the capability back on.
+  wizard/skills/orientation.md:
+    benefit: The start-of-session orientation no longer raises a capability you decided to
+      leave off as though it were outstanding work, and no longer states a general rule about
+      whether a switched-off capability can come back -- it reads the capability's own entry
+      and says what that says.
+  wizard/skills/rebuild-paused-capability.md:
+    benefit: The rebuild flow now checks whether an entry is still outstanding before treating
+      it as work, and states plainly that a withdrawn approval reports no fault and calls
+      for no repair -- the trial is what settles where the code stands.
 migrations:
 - breaking_changes_summary: ''
   class: minor_additive
   from: v0.24.0
   migration_steps: '1. Run the update check (it reports what''s new + the recommendation).
-    2. On the operator''s yes, the assistant applies it ("${{WIZARD_HOME:-$HOME/agent-wizard}}/scripts/wizard"
+    2. On the operator''s yes, the assistant applies it ("${WIZARD_HOME:-$HOME/agent-wizard}/scripts/wizard"
     self-upgrade --to v0.25.0 --apply). 3. A backup is taken first; the operator''s own data,
     rules, credentials, and logs are never touched. NOTE: this release raises the minimum
     toolkit version. If the installed toolkit is older, the update refuses and says so, and
@@ -189,8 +204,9 @@ migrations:
     instead. SECOND, A SWITCHED-OFF CAPABILITY IS NOW A DECIDED STATE. A capability that was
     switched off and queued for a rebuild used to sit on your list with no ending available
     to you: the way out it named was to approve it again, and approving it again was the very
-    thing being prevented. You can now record a decision to leave it off for good. That closes
-    the queue entry, takes it off your project''s pending list, and stops it being raised
+    thing being prevented. You can now record a decision to leave it off for good. That settles
+    the queue entry -- the entry itself stays on file, because it is the record of why the
+    capability is off -- takes it off your project''s pending list, and stops it being raised
     at you every session. IT DOES NOT SWITCH THE CAPABILITY BACK ON, and this release does
     not pretend otherwise: the deny marker stays, visibly, and a fresh trial and a fresh approval
     are still what would remove it. Separately, a pause now lifts only when every reason the
@@ -230,7 +246,7 @@ migrations:
   class: minor_additive
   from: v0.23.0
   migration_steps: '1. Run the update check (it reports what''s new + the recommendation).
-    2. On the operator''s yes, the assistant applies it ("${{WIZARD_HOME:-$HOME/agent-wizard}}/scripts/wizard"
+    2. On the operator''s yes, the assistant applies it ("${WIZARD_HOME:-$HOME/agent-wizard}/scripts/wizard"
     self-upgrade --to v0.25.0 --apply). 3. A backup is taken first; the operator''s own data,
     rules, credentials, and logs are never touched. NOTE: this release raises the minimum
     toolkit version. If the installed toolkit is older, the update refuses and says so, and
@@ -256,8 +272,9 @@ migrations:
     instead. SECOND, A SWITCHED-OFF CAPABILITY IS NOW A DECIDED STATE. A capability that was
     switched off and queued for a rebuild used to sit on your list with no ending available
     to you: the way out it named was to approve it again, and approving it again was the very
-    thing being prevented. You can now record a decision to leave it off for good. That closes
-    the queue entry, takes it off your project''s pending list, and stops it being raised
+    thing being prevented. You can now record a decision to leave it off for good. That settles
+    the queue entry -- the entry itself stays on file, because it is the record of why the
+    capability is off -- takes it off your project''s pending list, and stops it being raised
     at you every session. IT DOES NOT SWITCH THE CAPABILITY BACK ON, and this release does
     not pretend otherwise: the deny marker stays, visibly, and a fresh trial and a fresh approval
     are still what would remove it. Separately, a pause now lifts only when every reason the
@@ -297,7 +314,7 @@ migrations:
   class: minor_additive
   from: v0.22.0
   migration_steps: '1. Run the update check (it reports what''s new + the recommendation).
-    2. On the operator''s yes, the assistant applies it ("${{WIZARD_HOME:-$HOME/agent-wizard}}/scripts/wizard"
+    2. On the operator''s yes, the assistant applies it ("${WIZARD_HOME:-$HOME/agent-wizard}/scripts/wizard"
     self-upgrade --to v0.25.0 --apply). 3. A backup is taken first; the operator''s own data,
     rules, credentials, and logs are never touched. NOTE: this release raises the minimum
     toolkit version. If the installed toolkit is older, the update refuses and says so, and
@@ -323,8 +340,9 @@ migrations:
     instead. SECOND, A SWITCHED-OFF CAPABILITY IS NOW A DECIDED STATE. A capability that was
     switched off and queued for a rebuild used to sit on your list with no ending available
     to you: the way out it named was to approve it again, and approving it again was the very
-    thing being prevented. You can now record a decision to leave it off for good. That closes
-    the queue entry, takes it off your project''s pending list, and stops it being raised
+    thing being prevented. You can now record a decision to leave it off for good. That settles
+    the queue entry -- the entry itself stays on file, because it is the record of why the
+    capability is off -- takes it off your project''s pending list, and stops it being raised
     at you every session. IT DOES NOT SWITCH THE CAPABILITY BACK ON, and this release does
     not pretend otherwise: the deny marker stays, visibly, and a fresh trial and a fresh approval
     are still what would remove it. Separately, a pause now lifts only when every reason the
@@ -364,7 +382,7 @@ migrations:
   class: minor_additive
   from: v0.21.0
   migration_steps: '1. Run the update check (it reports what''s new + the recommendation).
-    2. On the operator''s yes, the assistant applies it ("${{WIZARD_HOME:-$HOME/agent-wizard}}/scripts/wizard"
+    2. On the operator''s yes, the assistant applies it ("${WIZARD_HOME:-$HOME/agent-wizard}/scripts/wizard"
     self-upgrade --to v0.25.0 --apply). 3. A backup is taken first; the operator''s own data,
     rules, credentials, and logs are never touched. NOTE: this release raises the minimum
     toolkit version. If the installed toolkit is older, the update refuses and says so, and
@@ -390,8 +408,9 @@ migrations:
     instead. SECOND, A SWITCHED-OFF CAPABILITY IS NOW A DECIDED STATE. A capability that was
     switched off and queued for a rebuild used to sit on your list with no ending available
     to you: the way out it named was to approve it again, and approving it again was the very
-    thing being prevented. You can now record a decision to leave it off for good. That closes
-    the queue entry, takes it off your project''s pending list, and stops it being raised
+    thing being prevented. You can now record a decision to leave it off for good. That settles
+    the queue entry -- the entry itself stays on file, because it is the record of why the
+    capability is off -- takes it off your project''s pending list, and stops it being raised
     at you every session. IT DOES NOT SWITCH THE CAPABILITY BACK ON, and this release does
     not pretend otherwise: the deny marker stays, visibly, and a fresh trial and a fresh approval
     are still what would remove it. Separately, a pause now lifts only when every reason the
@@ -431,7 +450,7 @@ migrations:
   class: minor_additive
   from: v0.20.0
   migration_steps: '1. Run the update check (it reports what''s new + the recommendation).
-    2. On the operator''s yes, the assistant applies it ("${{WIZARD_HOME:-$HOME/agent-wizard}}/scripts/wizard"
+    2. On the operator''s yes, the assistant applies it ("${WIZARD_HOME:-$HOME/agent-wizard}/scripts/wizard"
     self-upgrade --to v0.25.0 --apply). 3. A backup is taken first; the operator''s own data,
     rules, credentials, and logs are never touched. NOTE: this release raises the minimum
     toolkit version. If the installed toolkit is older, the update refuses and says so, and
@@ -457,8 +476,9 @@ migrations:
     instead. SECOND, A SWITCHED-OFF CAPABILITY IS NOW A DECIDED STATE. A capability that was
     switched off and queued for a rebuild used to sit on your list with no ending available
     to you: the way out it named was to approve it again, and approving it again was the very
-    thing being prevented. You can now record a decision to leave it off for good. That closes
-    the queue entry, takes it off your project''s pending list, and stops it being raised
+    thing being prevented. You can now record a decision to leave it off for good. That settles
+    the queue entry -- the entry itself stays on file, because it is the record of why the
+    capability is off -- takes it off your project''s pending list, and stops it being raised
     at you every session. IT DOES NOT SWITCH THE CAPABILITY BACK ON, and this release does
     not pretend otherwise: the deny marker stays, visibly, and a fresh trial and a fresh approval
     are still what would remove it. Separately, a pause now lifts only when every reason the
@@ -498,7 +518,7 @@ migrations:
   class: minor_additive
   from: v0.19.0
   migration_steps: '1. Run the update check (it reports what''s new + the recommendation).
-    2. On the operator''s yes, the assistant applies it ("${{WIZARD_HOME:-$HOME/agent-wizard}}/scripts/wizard"
+    2. On the operator''s yes, the assistant applies it ("${WIZARD_HOME:-$HOME/agent-wizard}/scripts/wizard"
     self-upgrade --to v0.25.0 --apply). 3. A backup is taken first; the operator''s own data,
     rules, credentials, and logs are never touched. NOTE: this release raises the minimum
     toolkit version. If the installed toolkit is older, the update refuses and says so, and
@@ -524,8 +544,9 @@ migrations:
     instead. SECOND, A SWITCHED-OFF CAPABILITY IS NOW A DECIDED STATE. A capability that was
     switched off and queued for a rebuild used to sit on your list with no ending available
     to you: the way out it named was to approve it again, and approving it again was the very
-    thing being prevented. You can now record a decision to leave it off for good. That closes
-    the queue entry, takes it off your project''s pending list, and stops it being raised
+    thing being prevented. You can now record a decision to leave it off for good. That settles
+    the queue entry -- the entry itself stays on file, because it is the record of why the
+    capability is off -- takes it off your project''s pending list, and stops it being raised
     at you every session. IT DOES NOT SWITCH THE CAPABILITY BACK ON, and this release does
     not pretend otherwise: the deny marker stays, visibly, and a fresh trial and a fresh approval
     are still what would remove it. Separately, a pause now lifts only when every reason the
@@ -565,7 +586,7 @@ migrations:
   class: minor_additive
   from: v0.18.0
   migration_steps: '1. Run the update check (it reports what''s new + the recommendation).
-    2. On the operator''s yes, the assistant applies it ("${{WIZARD_HOME:-$HOME/agent-wizard}}/scripts/wizard"
+    2. On the operator''s yes, the assistant applies it ("${WIZARD_HOME:-$HOME/agent-wizard}/scripts/wizard"
     self-upgrade --to v0.25.0 --apply). 3. A backup is taken first; the operator''s own data,
     rules, credentials, and logs are never touched. NOTE: this release raises the minimum
     toolkit version. If the installed toolkit is older, the update refuses and says so, and
@@ -591,8 +612,9 @@ migrations:
     instead. SECOND, A SWITCHED-OFF CAPABILITY IS NOW A DECIDED STATE. A capability that was
     switched off and queued for a rebuild used to sit on your list with no ending available
     to you: the way out it named was to approve it again, and approving it again was the very
-    thing being prevented. You can now record a decision to leave it off for good. That closes
-    the queue entry, takes it off your project''s pending list, and stops it being raised
+    thing being prevented. You can now record a decision to leave it off for good. That settles
+    the queue entry -- the entry itself stays on file, because it is the record of why the
+    capability is off -- takes it off your project''s pending list, and stops it being raised
     at you every session. IT DOES NOT SWITCH THE CAPABILITY BACK ON, and this release does
     not pretend otherwise: the deny marker stays, visibly, and a fresh trial and a fresh approval
     are still what would remove it. Separately, a pause now lifts only when every reason the
@@ -632,7 +654,7 @@ migrations:
   class: minor_additive
   from: v0.17.0
   migration_steps: '1. Run the update check (it reports what''s new + the recommendation).
-    2. On the operator''s yes, the assistant applies it ("${{WIZARD_HOME:-$HOME/agent-wizard}}/scripts/wizard"
+    2. On the operator''s yes, the assistant applies it ("${WIZARD_HOME:-$HOME/agent-wizard}/scripts/wizard"
     self-upgrade --to v0.25.0 --apply). 3. A backup is taken first; the operator''s own data,
     rules, credentials, and logs are never touched. NOTE: this release raises the minimum
     toolkit version. If the installed toolkit is older, the update refuses and says so, and
@@ -658,8 +680,9 @@ migrations:
     instead. SECOND, A SWITCHED-OFF CAPABILITY IS NOW A DECIDED STATE. A capability that was
     switched off and queued for a rebuild used to sit on your list with no ending available
     to you: the way out it named was to approve it again, and approving it again was the very
-    thing being prevented. You can now record a decision to leave it off for good. That closes
-    the queue entry, takes it off your project''s pending list, and stops it being raised
+    thing being prevented. You can now record a decision to leave it off for good. That settles
+    the queue entry -- the entry itself stays on file, because it is the record of why the
+    capability is off -- takes it off your project''s pending list, and stops it being raised
     at you every session. IT DOES NOT SWITCH THE CAPABILITY BACK ON, and this release does
     not pretend otherwise: the deny marker stays, visibly, and a fresh trial and a fresh approval
     are still what would remove it. Separately, a pause now lifts only when every reason the
@@ -699,7 +722,7 @@ migrations:
   class: minor_additive
   from: v0.16.0
   migration_steps: '1. Run the update check (it reports what''s new + the recommendation).
-    2. On the operator''s yes, the assistant applies it ("${{WIZARD_HOME:-$HOME/agent-wizard}}/scripts/wizard"
+    2. On the operator''s yes, the assistant applies it ("${WIZARD_HOME:-$HOME/agent-wizard}/scripts/wizard"
     self-upgrade --to v0.25.0 --apply). 3. A backup is taken first; the operator''s own data,
     rules, credentials, and logs are never touched. NOTE: this release raises the minimum
     toolkit version. If the installed toolkit is older, the update refuses and says so, and
@@ -725,8 +748,9 @@ migrations:
     instead. SECOND, A SWITCHED-OFF CAPABILITY IS NOW A DECIDED STATE. A capability that was
     switched off and queued for a rebuild used to sit on your list with no ending available
     to you: the way out it named was to approve it again, and approving it again was the very
-    thing being prevented. You can now record a decision to leave it off for good. That closes
-    the queue entry, takes it off your project''s pending list, and stops it being raised
+    thing being prevented. You can now record a decision to leave it off for good. That settles
+    the queue entry -- the entry itself stays on file, because it is the record of why the
+    capability is off -- takes it off your project''s pending list, and stops it being raised
     at you every session. IT DOES NOT SWITCH THE CAPABILITY BACK ON, and this release does
     not pretend otherwise: the deny marker stays, visibly, and a fresh trial and a fresh approval
     are still what would remove it. Separately, a pause now lifts only when every reason the
@@ -766,7 +790,7 @@ migrations:
   class: minor_additive
   from: v0.15.0
   migration_steps: '1. Run the update check (it reports what''s new + the recommendation).
-    2. On the operator''s yes, the assistant applies it ("${{WIZARD_HOME:-$HOME/agent-wizard}}/scripts/wizard"
+    2. On the operator''s yes, the assistant applies it ("${WIZARD_HOME:-$HOME/agent-wizard}/scripts/wizard"
     self-upgrade --to v0.25.0 --apply). 3. A backup is taken first; the operator''s own data,
     rules, credentials, and logs are never touched. NOTE: this release raises the minimum
     toolkit version. If the installed toolkit is older, the update refuses and says so, and
@@ -792,8 +816,9 @@ migrations:
     instead. SECOND, A SWITCHED-OFF CAPABILITY IS NOW A DECIDED STATE. A capability that was
     switched off and queued for a rebuild used to sit on your list with no ending available
     to you: the way out it named was to approve it again, and approving it again was the very
-    thing being prevented. You can now record a decision to leave it off for good. That closes
-    the queue entry, takes it off your project''s pending list, and stops it being raised
+    thing being prevented. You can now record a decision to leave it off for good. That settles
+    the queue entry -- the entry itself stays on file, because it is the record of why the
+    capability is off -- takes it off your project''s pending list, and stops it being raised
     at you every session. IT DOES NOT SWITCH THE CAPABILITY BACK ON, and this release does
     not pretend otherwise: the deny marker stays, visibly, and a fresh trial and a fresh approval
     are still what would remove it. Separately, a pause now lifts only when every reason the
@@ -833,7 +858,7 @@ migrations:
   class: minor_additive
   from: v0.14.0
   migration_steps: '1. Run the update check (it reports what''s new + the recommendation).
-    2. On the operator''s yes, the assistant applies it ("${{WIZARD_HOME:-$HOME/agent-wizard}}/scripts/wizard"
+    2. On the operator''s yes, the assistant applies it ("${WIZARD_HOME:-$HOME/agent-wizard}/scripts/wizard"
     self-upgrade --to v0.25.0 --apply). 3. A backup is taken first; the operator''s own data,
     rules, credentials, and logs are never touched. NOTE: this release raises the minimum
     toolkit version. If the installed toolkit is older, the update refuses and says so, and
@@ -859,8 +884,9 @@ migrations:
     instead. SECOND, A SWITCHED-OFF CAPABILITY IS NOW A DECIDED STATE. A capability that was
     switched off and queued for a rebuild used to sit on your list with no ending available
     to you: the way out it named was to approve it again, and approving it again was the very
-    thing being prevented. You can now record a decision to leave it off for good. That closes
-    the queue entry, takes it off your project''s pending list, and stops it being raised
+    thing being prevented. You can now record a decision to leave it off for good. That settles
+    the queue entry -- the entry itself stays on file, because it is the record of why the
+    capability is off -- takes it off your project''s pending list, and stops it being raised
     at you every session. IT DOES NOT SWITCH THE CAPABILITY BACK ON, and this release does
     not pretend otherwise: the deny marker stays, visibly, and a fresh trial and a fresh approval
     are still what would remove it. Separately, a pause now lifts only when every reason the
@@ -900,7 +926,7 @@ migrations:
   class: minor_additive
   from: v0.13.1
   migration_steps: '1. Run the update check (it reports what''s new + the recommendation).
-    2. On the operator''s yes, the assistant applies it ("${{WIZARD_HOME:-$HOME/agent-wizard}}/scripts/wizard"
+    2. On the operator''s yes, the assistant applies it ("${WIZARD_HOME:-$HOME/agent-wizard}/scripts/wizard"
     self-upgrade --to v0.25.0 --apply). 3. A backup is taken first; the operator''s own data,
     rules, credentials, and logs are never touched. NOTE: this release raises the minimum
     toolkit version. If the installed toolkit is older, the update refuses and says so, and
@@ -926,8 +952,9 @@ migrations:
     instead. SECOND, A SWITCHED-OFF CAPABILITY IS NOW A DECIDED STATE. A capability that was
     switched off and queued for a rebuild used to sit on your list with no ending available
     to you: the way out it named was to approve it again, and approving it again was the very
-    thing being prevented. You can now record a decision to leave it off for good. That closes
-    the queue entry, takes it off your project''s pending list, and stops it being raised
+    thing being prevented. You can now record a decision to leave it off for good. That settles
+    the queue entry -- the entry itself stays on file, because it is the record of why the
+    capability is off -- takes it off your project''s pending list, and stops it being raised
     at you every session. IT DOES NOT SWITCH THE CAPABILITY BACK ON, and this release does
     not pretend otherwise: the deny marker stays, visibly, and a fresh trial and a fresh approval
     are still what would remove it. Separately, a pause now lifts only when every reason the
@@ -967,7 +994,7 @@ migrations:
   class: minor_additive
   from: v0.13.0
   migration_steps: '1. Run the update check (it reports what''s new + the recommendation).
-    2. On the operator''s yes, the assistant applies it ("${{WIZARD_HOME:-$HOME/agent-wizard}}/scripts/wizard"
+    2. On the operator''s yes, the assistant applies it ("${WIZARD_HOME:-$HOME/agent-wizard}/scripts/wizard"
     self-upgrade --to v0.25.0 --apply). 3. A backup is taken first; the operator''s own data,
     rules, credentials, and logs are never touched. NOTE: this release raises the minimum
     toolkit version. If the installed toolkit is older, the update refuses and says so, and
@@ -993,8 +1020,9 @@ migrations:
     instead. SECOND, A SWITCHED-OFF CAPABILITY IS NOW A DECIDED STATE. A capability that was
     switched off and queued for a rebuild used to sit on your list with no ending available
     to you: the way out it named was to approve it again, and approving it again was the very
-    thing being prevented. You can now record a decision to leave it off for good. That closes
-    the queue entry, takes it off your project''s pending list, and stops it being raised
+    thing being prevented. You can now record a decision to leave it off for good. That settles
+    the queue entry -- the entry itself stays on file, because it is the record of why the
+    capability is off -- takes it off your project''s pending list, and stops it being raised
     at you every session. IT DOES NOT SWITCH THE CAPABILITY BACK ON, and this release does
     not pretend otherwise: the deny marker stays, visibly, and a fresh trial and a fresh approval
     are still what would remove it. Separately, a pause now lifts only when every reason the
@@ -1034,7 +1062,7 @@ migrations:
   class: minor_additive
   from: v0.12.0
   migration_steps: '1. Run the update check (it reports what''s new + the recommendation).
-    2. On the operator''s yes, the assistant applies it ("${{WIZARD_HOME:-$HOME/agent-wizard}}/scripts/wizard"
+    2. On the operator''s yes, the assistant applies it ("${WIZARD_HOME:-$HOME/agent-wizard}/scripts/wizard"
     self-upgrade --to v0.25.0 --apply). 3. A backup is taken first; the operator''s own data,
     rules, credentials, and logs are never touched. NOTE: this release raises the minimum
     toolkit version. If the installed toolkit is older, the update refuses and says so, and
@@ -1060,8 +1088,9 @@ migrations:
     instead. SECOND, A SWITCHED-OFF CAPABILITY IS NOW A DECIDED STATE. A capability that was
     switched off and queued for a rebuild used to sit on your list with no ending available
     to you: the way out it named was to approve it again, and approving it again was the very
-    thing being prevented. You can now record a decision to leave it off for good. That closes
-    the queue entry, takes it off your project''s pending list, and stops it being raised
+    thing being prevented. You can now record a decision to leave it off for good. That settles
+    the queue entry -- the entry itself stays on file, because it is the record of why the
+    capability is off -- takes it off your project''s pending list, and stops it being raised
     at you every session. IT DOES NOT SWITCH THE CAPABILITY BACK ON, and this release does
     not pretend otherwise: the deny marker stays, visibly, and a fresh trial and a fresh approval
     are still what would remove it. Separately, a pause now lifts only when every reason the
@@ -1101,7 +1130,7 @@ migrations:
   class: minor_additive
   from: v0.11.0
   migration_steps: '1. Run the update check (it reports what''s new + the recommendation).
-    2. On the operator''s yes, the assistant applies it ("${{WIZARD_HOME:-$HOME/agent-wizard}}/scripts/wizard"
+    2. On the operator''s yes, the assistant applies it ("${WIZARD_HOME:-$HOME/agent-wizard}/scripts/wizard"
     self-upgrade --to v0.25.0 --apply). 3. A backup is taken first; the operator''s own data,
     rules, credentials, and logs are never touched. NOTE: this release raises the minimum
     toolkit version. If the installed toolkit is older, the update refuses and says so, and
@@ -1127,8 +1156,9 @@ migrations:
     instead. SECOND, A SWITCHED-OFF CAPABILITY IS NOW A DECIDED STATE. A capability that was
     switched off and queued for a rebuild used to sit on your list with no ending available
     to you: the way out it named was to approve it again, and approving it again was the very
-    thing being prevented. You can now record a decision to leave it off for good. That closes
-    the queue entry, takes it off your project''s pending list, and stops it being raised
+    thing being prevented. You can now record a decision to leave it off for good. That settles
+    the queue entry -- the entry itself stays on file, because it is the record of why the
+    capability is off -- takes it off your project''s pending list, and stops it being raised
     at you every session. IT DOES NOT SWITCH THE CAPABILITY BACK ON, and this release does
     not pretend otherwise: the deny marker stays, visibly, and a fresh trial and a fresh approval
     are still what would remove it. Separately, a pause now lifts only when every reason the
@@ -1168,7 +1198,7 @@ migrations:
   class: minor_additive
   from: v0.10.2
   migration_steps: '1. Run the update check (it reports what''s new + the recommendation).
-    2. On the operator''s yes, the assistant applies it ("${{WIZARD_HOME:-$HOME/agent-wizard}}/scripts/wizard"
+    2. On the operator''s yes, the assistant applies it ("${WIZARD_HOME:-$HOME/agent-wizard}/scripts/wizard"
     self-upgrade --to v0.25.0 --apply). 3. A backup is taken first; the operator''s own data,
     rules, credentials, and logs are never touched. NOTE: this release raises the minimum
     toolkit version. If the installed toolkit is older, the update refuses and says so, and
@@ -1194,8 +1224,9 @@ migrations:
     instead. SECOND, A SWITCHED-OFF CAPABILITY IS NOW A DECIDED STATE. A capability that was
     switched off and queued for a rebuild used to sit on your list with no ending available
     to you: the way out it named was to approve it again, and approving it again was the very
-    thing being prevented. You can now record a decision to leave it off for good. That closes
-    the queue entry, takes it off your project''s pending list, and stops it being raised
+    thing being prevented. You can now record a decision to leave it off for good. That settles
+    the queue entry -- the entry itself stays on file, because it is the record of why the
+    capability is off -- takes it off your project''s pending list, and stops it being raised
     at you every session. IT DOES NOT SWITCH THE CAPABILITY BACK ON, and this release does
     not pretend otherwise: the deny marker stays, visibly, and a fresh trial and a fresh approval
     are still what would remove it. Separately, a pause now lifts only when every reason the
@@ -1235,7 +1266,7 @@ migrations:
   class: minor_additive
   from: v0.10.1
   migration_steps: '1. Run the update check (it reports what''s new + the recommendation).
-    2. On the operator''s yes, the assistant applies it ("${{WIZARD_HOME:-$HOME/agent-wizard}}/scripts/wizard"
+    2. On the operator''s yes, the assistant applies it ("${WIZARD_HOME:-$HOME/agent-wizard}/scripts/wizard"
     self-upgrade --to v0.25.0 --apply). 3. A backup is taken first; the operator''s own data,
     rules, credentials, and logs are never touched. NOTE: this release raises the minimum
     toolkit version. If the installed toolkit is older, the update refuses and says so, and
@@ -1261,8 +1292,9 @@ migrations:
     instead. SECOND, A SWITCHED-OFF CAPABILITY IS NOW A DECIDED STATE. A capability that was
     switched off and queued for a rebuild used to sit on your list with no ending available
     to you: the way out it named was to approve it again, and approving it again was the very
-    thing being prevented. You can now record a decision to leave it off for good. That closes
-    the queue entry, takes it off your project''s pending list, and stops it being raised
+    thing being prevented. You can now record a decision to leave it off for good. That settles
+    the queue entry -- the entry itself stays on file, because it is the record of why the
+    capability is off -- takes it off your project''s pending list, and stops it being raised
     at you every session. IT DOES NOT SWITCH THE CAPABILITY BACK ON, and this release does
     not pretend otherwise: the deny marker stays, visibly, and a fresh trial and a fresh approval
     are still what would remove it. Separately, a pause now lifts only when every reason the
@@ -1302,7 +1334,7 @@ migrations:
   class: minor_additive
   from: v0.10.0
   migration_steps: '1. Run the update check (it reports what''s new + the recommendation).
-    2. On the operator''s yes, the assistant applies it ("${{WIZARD_HOME:-$HOME/agent-wizard}}/scripts/wizard"
+    2. On the operator''s yes, the assistant applies it ("${WIZARD_HOME:-$HOME/agent-wizard}/scripts/wizard"
     self-upgrade --to v0.25.0 --apply). 3. A backup is taken first; the operator''s own data,
     rules, credentials, and logs are never touched. NOTE: this release raises the minimum
     toolkit version. If the installed toolkit is older, the update refuses and says so, and
@@ -1328,8 +1360,9 @@ migrations:
     instead. SECOND, A SWITCHED-OFF CAPABILITY IS NOW A DECIDED STATE. A capability that was
     switched off and queued for a rebuild used to sit on your list with no ending available
     to you: the way out it named was to approve it again, and approving it again was the very
-    thing being prevented. You can now record a decision to leave it off for good. That closes
-    the queue entry, takes it off your project''s pending list, and stops it being raised
+    thing being prevented. You can now record a decision to leave it off for good. That settles
+    the queue entry -- the entry itself stays on file, because it is the record of why the
+    capability is off -- takes it off your project''s pending list, and stops it being raised
     at you every session. IT DOES NOT SWITCH THE CAPABILITY BACK ON, and this release does
     not pretend otherwise: the deny marker stays, visibly, and a fresh trial and a fresh approval
     are still what would remove it. Separately, a pause now lifts only when every reason the
@@ -1369,7 +1402,7 @@ migrations:
   class: minor_additive
   from: v0.9.0
   migration_steps: '1. Run the update check (it reports what''s new + the recommendation).
-    2. On the operator''s yes, the assistant applies it ("${{WIZARD_HOME:-$HOME/agent-wizard}}/scripts/wizard"
+    2. On the operator''s yes, the assistant applies it ("${WIZARD_HOME:-$HOME/agent-wizard}/scripts/wizard"
     self-upgrade --to v0.25.0 --apply). 3. A backup is taken first; the operator''s own data,
     rules, credentials, and logs are never touched. NOTE: this release raises the minimum
     toolkit version. If the installed toolkit is older, the update refuses and says so, and
@@ -1395,8 +1428,9 @@ migrations:
     instead. SECOND, A SWITCHED-OFF CAPABILITY IS NOW A DECIDED STATE. A capability that was
     switched off and queued for a rebuild used to sit on your list with no ending available
     to you: the way out it named was to approve it again, and approving it again was the very
-    thing being prevented. You can now record a decision to leave it off for good. That closes
-    the queue entry, takes it off your project''s pending list, and stops it being raised
+    thing being prevented. You can now record a decision to leave it off for good. That settles
+    the queue entry -- the entry itself stays on file, because it is the record of why the
+    capability is off -- takes it off your project''s pending list, and stops it being raised
     at you every session. IT DOES NOT SWITCH THE CAPABILITY BACK ON, and this release does
     not pretend otherwise: the deny marker stays, visibly, and a fresh trial and a fresh approval
     are still what would remove it. Separately, a pause now lifts only when every reason the
@@ -1436,7 +1470,7 @@ migrations:
   class: minor_additive
   from: v0.8.0
   migration_steps: '1. Run the update check (it reports what''s new + the recommendation).
-    2. On the operator''s yes, the assistant applies it ("${{WIZARD_HOME:-$HOME/agent-wizard}}/scripts/wizard"
+    2. On the operator''s yes, the assistant applies it ("${WIZARD_HOME:-$HOME/agent-wizard}/scripts/wizard"
     self-upgrade --to v0.25.0 --apply). 3. A backup is taken first; the operator''s own data,
     rules, credentials, and logs are never touched. NOTE: this release raises the minimum
     toolkit version. If the installed toolkit is older, the update refuses and says so, and
@@ -1462,8 +1496,9 @@ migrations:
     instead. SECOND, A SWITCHED-OFF CAPABILITY IS NOW A DECIDED STATE. A capability that was
     switched off and queued for a rebuild used to sit on your list with no ending available
     to you: the way out it named was to approve it again, and approving it again was the very
-    thing being prevented. You can now record a decision to leave it off for good. That closes
-    the queue entry, takes it off your project''s pending list, and stops it being raised
+    thing being prevented. You can now record a decision to leave it off for good. That settles
+    the queue entry -- the entry itself stays on file, because it is the record of why the
+    capability is off -- takes it off your project''s pending list, and stops it being raised
     at you every session. IT DOES NOT SWITCH THE CAPABILITY BACK ON, and this release does
     not pretend otherwise: the deny marker stays, visibly, and a fresh trial and a fresh approval
     are still what would remove it. Separately, a pause now lifts only when every reason the
@@ -1503,7 +1538,7 @@ migrations:
   class: minor_additive
   from: v0.7.0
   migration_steps: '1. Run the update check (it reports what''s new + the recommendation).
-    2. On the operator''s yes, the assistant applies it ("${{WIZARD_HOME:-$HOME/agent-wizard}}/scripts/wizard"
+    2. On the operator''s yes, the assistant applies it ("${WIZARD_HOME:-$HOME/agent-wizard}/scripts/wizard"
     self-upgrade --to v0.25.0 --apply). 3. A backup is taken first; the operator''s own data,
     rules, credentials, and logs are never touched. NOTE: this release raises the minimum
     toolkit version. If the installed toolkit is older, the update refuses and says so, and
@@ -1529,8 +1564,9 @@ migrations:
     instead. SECOND, A SWITCHED-OFF CAPABILITY IS NOW A DECIDED STATE. A capability that was
     switched off and queued for a rebuild used to sit on your list with no ending available
     to you: the way out it named was to approve it again, and approving it again was the very
-    thing being prevented. You can now record a decision to leave it off for good. That closes
-    the queue entry, takes it off your project''s pending list, and stops it being raised
+    thing being prevented. You can now record a decision to leave it off for good. That settles
+    the queue entry -- the entry itself stays on file, because it is the record of why the
+    capability is off -- takes it off your project''s pending list, and stops it being raised
     at you every session. IT DOES NOT SWITCH THE CAPABILITY BACK ON, and this release does
     not pretend otherwise: the deny marker stays, visibly, and a fresh trial and a fresh approval
     are still what would remove it. Separately, a pause now lifts only when every reason the
@@ -1570,7 +1606,7 @@ migrations:
   class: minor_additive
   from: v0.6.9
   migration_steps: '1. Run the update check (it reports what''s new + the recommendation).
-    2. On the operator''s yes, the assistant applies it ("${{WIZARD_HOME:-$HOME/agent-wizard}}/scripts/wizard"
+    2. On the operator''s yes, the assistant applies it ("${WIZARD_HOME:-$HOME/agent-wizard}/scripts/wizard"
     self-upgrade --to v0.25.0 --apply). 3. A backup is taken first; the operator''s own data,
     rules, credentials, and logs are never touched. NOTE: this release raises the minimum
     toolkit version. If the installed toolkit is older, the update refuses and says so, and
@@ -1596,8 +1632,9 @@ migrations:
     instead. SECOND, A SWITCHED-OFF CAPABILITY IS NOW A DECIDED STATE. A capability that was
     switched off and queued for a rebuild used to sit on your list with no ending available
     to you: the way out it named was to approve it again, and approving it again was the very
-    thing being prevented. You can now record a decision to leave it off for good. That closes
-    the queue entry, takes it off your project''s pending list, and stops it being raised
+    thing being prevented. You can now record a decision to leave it off for good. That settles
+    the queue entry -- the entry itself stays on file, because it is the record of why the
+    capability is off -- takes it off your project''s pending list, and stops it being raised
     at you every session. IT DOES NOT SWITCH THE CAPABILITY BACK ON, and this release does
     not pretend otherwise: the deny marker stays, visibly, and a fresh trial and a fresh approval
     are still what would remove it. Separately, a pause now lifts only when every reason the
