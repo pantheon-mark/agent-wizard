@@ -1,0 +1,135 @@
+# Foundation bundle v0.25.0 manifest
+# Minor-additive release over v0.24.0.
+# This bundle carries the emitted-lib half of one theme: what a capability must provide is
+# DECLARED in one place and read by one interpreter, and a switched-off capability is a
+# DECIDED state rather than a stuck one.
+# NEW FILES: 1. MODIFIED: 15. All 16 in agents/lib/external_write/:
+#   capability_keep_disabled.py -- NEW. The operator's way out of a capability that is
+#     switched off and waiting. It records their decision to leave it off for good, closes
+#     the queue entry, and takes the capability off the project's pending list. It does NOT
+#     switch the capability back on: the deny marker stays, visibly, and a fresh trial plus
+#     a fresh approval are still what would remove it. Compare-and-swap against a snapshot
+#     of what was authorised, so a decision cannot be recorded against something else.
+#   capability_invariants.py -- adds one more check before a capability may be trialled:
+#     has this project recorded that the capability provides the step the project calls to
+#     work out what to change. It READS that record and decides nothing itself. Nothing
+#     recorded, a record that cannot be read, one that is damaged, one that no longer
+#     matches the code on disk, and one that does not name this capability are five
+#     different refusals with five different repairs -- and none of them is a pass.
+#     Its refusal for a paused capability no longer welds two facts into one sentence.
+#   lifecycle_state.py -- a pause now lifts only on positively-proven repair of every cause
+#     the pause marker itself recorded. An unevaluated, indeterminate, missing or unreadable
+#     cause KEEPS the pause. Lifting a pause does not grant approval: the capability lands
+#     switched-off-and-unapproved, and approval stays the only route to live use.
+#   write_authorization.py -- the undo-and-put-back target is now a PROTOCOL, not a label.
+#     An ordinary live write that names it is refused; previously it was allowed, carrying
+#     none of a trial's records or obligations. A minted permission is also one-shot now:
+#     it carries an identity the kernel mints, is consumed against durable state, and no
+#     bare executable plan reaches the ordinary executor.
+#   capability_health.py -- reports a capability the operator decided to leave off
+#     separately from one that is still waiting on them, and carries the exact command that
+#     records such a decision. A decided capability is no longer quietly dropped out of the
+#     red list, which would have bought it an all-clear.
+#   capability_runner.py -- the kernel binds an operator capability's entry point through a
+#     declaration of what that contract is, rather than by looking the name up separately in
+#     one function. The declaration names the call shape too, because naming the symbol alone
+#     was measured insufficient.
+#   command_manifest.py, state_actions.py, trial_journal.py, trial_executor.py,
+#     acceptance_ceremony.py, adapter_registry.py, writer_state_core.py, write_gate.py,
+#     _ext_write_state.py, zones.py -- carry the declared contract, the recorded verdict and
+#     the new disposition through to the points that use them, and name every way out where
+#     the inputs make the sentence true. write_gate.py's only change is a refusal message
+#     that stopped naming a repair the operator cannot perform; its decision is unchanged.
+# ALSO IN THIS BUNDLE: the project's own operating instructions and three of its skills,
+#   updated so that a capability switched off by the operator's own decision is stated as
+#   settled rather than raised every session as outstanding work, and so that whether a
+#   switched-off capability can come back is read from its own entry rather than promised
+#   or ruled out in general.
+# THE MINIMUM ENGINE VERSION IS RAISED, from v1.1.0 to v1.2.0. The reason is a split, and it
+#   is the same shape as v0.24.0's: the reader of the recorded compatibility check travels in
+#   THIS bundle, and the step that WRITES that record travels with the toolkit. Nothing in a
+#   project computes that verdict itself. Delivering this bundle to an older toolkit would
+#   therefore refuse every capability with no record for any of them, so raising the floor is
+#   what makes the update refuse instead. An operator whose toolkit is older is told to
+#   update it first; nothing is applied in the meantime.
+# ZERO operator files are rewritten by this release.
+# STATED WITH ITS LIMITS, because they are real:
+#   * A capability the operator decides to leave off STAYS OFF. This release gives that
+#     decision an ending; it is not a route back to working.
+#   * There is still NO route back to working for a capability that is switched off. Making
+#     one runnable requires the pause to lift while approval is still absent, and that is not
+#     in this release.
+#   * A project whose every capability is switched off reports overall red, permanently, and
+#     no operator action clears that. It is one field expressed twice and the switched-off
+#     conjunct is deliberate.
+#   * The pause is recorded per kind of operation, not per capability, so it can hold more
+#     than the one capability that caused it. That coarseness is deliberate.
+#   * A toolkit running an older Python than the project's own capabilities may be unable to
+#     read one of them, and records it as not compatible for that reason. The refusal is the
+#     safe direction, but its wording does not distinguish that cause and no instructed step
+#     clears it.
+# The other half of this release -- the one classifier, the writer of the compatibility
+# record, and the reconcile step that runs it -- ships with the toolkit
+# (`wizard self-update`), not this bundle.
+# system-artifacts.json goes from 155 to 156 artifacts (one file added, none removed).
+# Foundation docs are BYTE-IDENTICAL to v0.24.0 (managed_files hashes unchanged;
+# foundation_schema_version unchanged).
+_note: JSON sidecar for manifest.yaml. The wizard runtime CLI consumes JSON; YAML is the human-facing
+  companion. Both files MUST stay in sync.
+agent_contract_version: v0-pre-rebuild
+bundle_manifest_schema_version: v2
+foundation_bundle_version: v0.25.0
+foundation_schema_version: v0.3
+included_templates:
+  foundation_docs:
+  - vision.md
+  - approach.md
+  - technical_architecture.md
+  - execution_plan.md
+  - test_cases.md
+  - audit_framework.md
+managed_files:
+  foundation/approach.md:
+    local_modifications: allowed
+    managed_by: shared
+    merge_strategy: three_way
+  foundation/audit_framework.md:
+    local_modifications: not_recommended
+    managed_by: wizard
+    merge_strategy: warn_on_drift
+  foundation/execution_plan.md:
+    local_modifications: expected
+    managed_by: operator
+    merge_strategy: operator_review
+  foundation/prd.md:
+    local_modifications: expected
+    managed_by: operator
+    merge_strategy: operator_review
+  foundation/technical_architecture.md:
+    local_modifications: allowed
+    managed_by: shared
+    merge_strategy: three_way
+  foundation/test_cases.md:
+    local_modifications: expected
+    managed_by: operator
+    merge_strategy: operator_review
+  foundation/vision.md:
+    local_modifications: expected
+    managed_by: shared
+    merge_strategy: three_way
+min_engine_version: v1.2.0
+public_api:
+  required_files:
+  - foundation/vision.md
+  - foundation/prd.md
+  - foundation/approach.md
+  - foundation/execution_plan.md
+  - foundation/technical_architecture.md
+  - foundation/test_cases.md
+  - foundation/audit_framework.md
+  required_frontmatter_fields_per_file: see the canonical foundation-versioning specification § 1.1
+  required_sections_per_doc_type: see schemas/section-schema.yaml in this bundle
+  section_schema: schemas/section-schema.yaml
+release_date: '2026-08-17'
+source_commit: PENDING
+status: prerelease
