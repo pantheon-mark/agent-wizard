@@ -446,7 +446,7 @@
       "recommendation_reason": "If you have a capability that was switched off and queued for a rebuild, this release gives you an ending for it: you can record a decision to leave it off for good, which settles the entry -- it stays on file, as the record of why the capability is off -- and takes it off your pending list. It does not switch the capability back on -- nothing in this release does -- but it stops a state you could not act on from sitting on your list forever. It also closes a real hole: an ordinary live write could name the undo-and-put-back step reserved for a supervised trial and be authorised while carrying none of a trial's records or limits. Note two things before updating. First, this release raises the minimum toolkit version, so if your toolkit is older the update will refuse and tell you to update it first -- that refusal is the protection working, not a fault. Second, a capability may now be refused a trial until your project holds a recorded check that it provides the step the project calls; that record is written by the toolkit during an update or by a re-run you can ask for, and editing a capability retires its record on purpose.",
       "release_date": "2026-08-17",
       "safety_class": "safety_fix",
-      "source_commit": "PENDING",
+      "source_commit": "c9538fa0a437ba7c140b88e2cf5f5881ebccd941",
       "status": "prerelease"
     }
   ],
