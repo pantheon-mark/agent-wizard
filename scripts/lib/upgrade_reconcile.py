@@ -659,10 +659,29 @@ def _utcnow_iso() -> str:
 
 
 def _atomic_write(path: Path, text: str) -> None:
-    """Write ``text`` to ``path`` atomically (temp file + os.replace), preserving
-    the destination's existing file mode (so an executable wrapper script stays
-    executable — ``tempfile.mkstemp`` defaults to 0600, which would otherwise
-    silently strip the exec bit on replace)."""
+    """Write ``text`` to ``path`` atomically AND DURABLY: temp file, fsync, replace, fsync PARENT
+    DIRECTORY — preserving the destination's existing file mode (so an executable wrapper script
+    stays executable; ``tempfile.mkstemp`` defaults to 0600, which would otherwise silently strip
+    the exec bit on replace).
+
+    ★ THE PARENT-DIRECTORY FSYNC WAS MISSING HERE, and the emitted writer's own docstring had
+    already named the class: it calls the parent-directory fsync *"the part the project's other
+    atomic writers omit"*. This was one of those omitters, and it is the writer that lays down
+    pause markers during an operator's upgrade.
+
+    `temp -> fsync(file) -> os.replace` makes the update ATOMIC: a reader sees the old bytes or
+    the new bytes, never a torn mix. It does NOT make it DURABLE. The rename is a directory-entry
+    change, so until the parent directory's own metadata is flushed the commit can be lost across
+    a crash while the temp file it came from is already gone. For a pause record that is a
+    FAIL-OPEN: the marker is what the write gate reads to refuse, so one reported as written and
+    absent after a reboot is a refusal that is not on disk, and the capability is live again with
+    nothing recording that it was ever held.
+
+    Mirrors the emitted implementation exactly, including leaving the directory fsync UNGUARDED.
+    A best-effort variant here would be a second, weaker implementation of one durability
+    decision — the "two paths that must agree" shape — and the unguarded form already ships on
+    these platforms in the emitted copy.
+    """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     preserved_mode = path.stat().st_mode if path.exists() else None
@@ -673,6 +692,11 @@ def _atomic_write(path: Path, text: str) -> None:
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, str(path))
+        dir_fd = os.open(str(path.parent), os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
     except Exception:
         try:
             if os.path.exists(tmp):

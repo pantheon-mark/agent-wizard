@@ -1,0 +1,160 @@
+"""An atomic write must fsync the PARENT DIRECTORY, or the rename that commits it is not durable.
+
+`temp file -> fsync(file) -> os.replace` makes the update ATOMIC: a reader sees the old bytes or
+the new bytes, never a torn mix. It does not make it DURABLE. The rename is a directory-entry
+change, and until the parent directory's own metadata is flushed the commit can be lost across a
+crash while the temporary file it came from is already gone.
+
+FOR A PAUSE MARKER THAT IS A FAIL-OPEN. The record is the artifact `write_gate` reads to refuse a
+write. A marker written, reported as written, and absent after a reboot is a refusal that is not on
+disk -- so the capability is live again with nothing recording that it was ever held.
+
+WHY THIS FILE EXISTS. The EMITTED writer already does this, and its own docstring names the class:
+the parent-directory fsync is *"the part the project's other atomic writers omit"*. The TOOLKIT
+writer -- the one that writes pause markers during an operator's upgrade -- is one of those
+omitters. **This is the second time in this unit that a fix has been found living in one of two
+copies while the copy's own comment named the class it belongs to.** The first was the marker's
+write ORDER. Same two modules both times.
+
+Synthetic fixtures in a temporary directory; the durability call is observed by instrumenting the
+module's own `os`, never by asserting on text. No network.
+"""
+
+import ast
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+_SCRIPTS_LIB = _REPO_ROOT / "wizard" / "scripts" / "lib"
+_AGENTS_LIB = _REPO_ROOT / "wizard" / "agents" / "lib"
+for _p in (str(_SCRIPTS_LIB), str(_AGENTS_LIB)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import upgrade_reconcile as ur  # noqa: E402
+from external_write import lifecycle_state as ls  # noqa: E402
+
+#: Both atomic writers of durable safety state, and the module object each lives in so its own
+#: `os` can be instrumented.
+_WRITERS = (
+    ("upgrade_reconcile._atomic_write (TOOLKIT)", ur, ur._atomic_write),
+    ("lifecycle_state._atomic_write (EMITTED)", ls, ls._atomic_write),
+)
+
+
+class _FsyncRecorder:
+    """Instruments a module's `os` so the fds it fsyncs, and the paths it opened them from, are
+    both observable. Behavioural: it records what the writer DID, not what its source says."""
+
+    def __init__(self, module):
+        self.module = module
+        self.opened = {}          # fd -> path opened via os.open
+        self.fsynced = []         # fds passed to os.fsync, in order
+        self._real_open = module.os.open
+        self._real_fsync = module.os.fsync
+
+    def __enter__(self):
+        def _open(path, flags, *a, **kw):
+            fd = self._real_open(path, flags, *a, **kw)
+            self.opened[fd] = str(path)
+            return fd
+
+        def _fsync(fd):
+            self.fsynced.append(fd)
+            return self._real_fsync(fd)
+
+        self.module.os.open = _open
+        self.module.os.fsync = _fsync
+        return self
+
+    def __exit__(self, *exc):
+        self.module.os.open = self._real_open
+        self.module.os.fsync = self._real_fsync
+        return False
+
+    def directories_fsynced(self):
+        """Paths that were both opened via os.open and then fsynced, and are directories."""
+        out = []
+        for fd in self.fsynced:
+            p = self.opened.get(fd)
+            if p and os.path.isdir(p):
+                out.append(p)
+        return out
+
+
+class EveryAtomicWriterFsyncsTheParentDirectory(unittest.TestCase):
+
+    def test_both_writers_fsync_the_parent_directory(self):
+        """THE FINDING. One of the two commits a rename it never flushes."""
+        missing = []
+        for label, module, fn in _WRITERS:
+            with tempfile.TemporaryDirectory() as tmp:
+                target = Path(tmp) / "security" / "state.json"
+                with _FsyncRecorder(module) as rec:
+                    fn(target, '{"state": "paused"}\n')
+                dirs = rec.directories_fsynced()
+                if str(target.parent) not in dirs:
+                    missing.append(f"{label}: fsynced dirs={dirs}")
+        self.assertEqual(
+            missing, [],
+            "an atomic writer committed a rename without flushing the parent directory, so the "
+            f"commit is not durable across a crash: {missing}")
+
+    def test_the_recorder_really_observes_a_file_fsync(self):
+        """POSITIVE CONTROL. If the instrument saw nothing at all, the assertion above would be
+        reporting a broken probe rather than a missing fsync -- so each writer must be observed
+        fsyncing SOMETHING (the temp file, at minimum)."""
+        for label, module, fn in _WRITERS:
+            with tempfile.TemporaryDirectory() as tmp:
+                target = Path(tmp) / "security" / "state.json"
+                with _FsyncRecorder(module) as rec:
+                    fn(target, "x\n")
+                self.assertTrue(rec.fsynced,
+                                f"{label}: the recorder observed NO fsync at all; it is blind")
+                self.assertTrue(target.exists(), f"{label}: the write did not land")
+
+    def test_the_recorder_would_NOTICE_a_missing_directory_fsync(self):
+        """POSITIVE CONTROL, other direction: run the recorder over a deliberately non-durable
+        writer and confirm it reports no directory fsync. Without this, an empty `missing` list is
+        equally consistent with a detector that can never populate it."""
+
+        class _FakeModule:
+            os = os
+
+        # A writer that is atomic but NOT durable -- exactly the shape under test.
+        def _atomic_but_not_durable(path, text):
+            path = Path(path)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmpname = tempfile.mkstemp(dir=str(path.parent))
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(text)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmpname, str(path))
+
+        fake = _FakeModule()
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "security" / "state.json"
+            with _FsyncRecorder(fake) as rec:
+                _atomic_but_not_durable(target, "x\n")
+            self.assertEqual(
+                rec.directories_fsynced(), [],
+                "the detector reported a directory fsync for a writer that performs none")
+
+    def test_the_emitted_writers_docstring_still_names_the_class(self):
+        """The emitted writer's comment is what identified this as a CLASS rather than one bug --
+        *'the part the project's other atomic writers omit'*. Pinned so a later edit cannot quietly
+        drop the sentence that makes the next omission findable."""
+        src = (_AGENTS_LIB / "external_write" / "lifecycle_state.py").read_text(encoding="utf-8")
+        fn = next(n for n in ast.walk(ast.parse(src))
+                  if isinstance(n, ast.FunctionDef) and n.name == "_atomic_write")
+        doc = ast.get_docstring(fn) or ""
+        self.assertIn("PARENT DIRECTORY", doc.upper(),
+                      "the emitted atomic writer no longer documents the parent-directory fsync")
+
+
+if __name__ == "__main__":
+    unittest.main()
