@@ -46,9 +46,35 @@ from external_write import lifecycle_state as _lifecycle
 from external_write import writer_state_core as _writer_state
 from external_write import _ext_write_state as _state
 
-HOLD_CONSENT = "consent"
-HOLD_INTEGRITY = "integrity"
-HOLD_UNKNOWN = "unknown"
+# THE HOLD-CLASS VOCABULARY IS IMPORTED, NOT RE-SPELLED. These three names are what BOTH
+# authorization-affecting consumers key on -- the ledger validates every event's ``hold_class``
+# against them and this module returns them as its verdict -- so a second spelling is the
+# "two paths that must agree" shape at an authorization surface. They were spelled here as string
+# literals identical to the ledger's, which is the invisible form of that defect: two definitions
+# that AGREE drift only when someone renames one, and then two readers disagree about what a hold
+# IS while every test still passes.
+#
+# Module scope is safe and was measured rather than assumed: ``hold_ledger``'s own module-scope
+# import closure is ITSELF -- it imports nothing from this package -- so this edge closes no
+# cycle. Re-exported under the same names so every existing reference in this module, and every
+# caller reading them off this module, is unchanged.
+# ★ THE IMPORT FORM IS THE PACKAGE-LEVEL ONE, AND IT IS NOT A STYLE CHOICE. A first version of
+# this used `from external_write.hold_ledger import HOLD_CONSENT, ...` and the scanner refused it
+# as a `sealed_kernel_import` violation, in 8 tests. This module is scanned in the CAPABILITY
+# zone, where the sanctioned external_write surface is the allowlist
+# {capability_api, operations, read_facade} and any other SUBMODULE import is the estate's exact
+# historical bypass shape. `from external_write import <module>` is package-level, which the rule
+# deliberately does not treat as a submodule reach -- which is why every pre-existing import in
+# this file is already written that way. The boundary corrected the fix; it is recorded here so
+# the next person does not re-derive it from a red suite.
+from external_write import hold_ledger as _hold_ledger  # noqa: E402
+
+# RE-EXPORTED, NOT RE-SPELLED. The string literals live in `hold_ledger` alone; these three names
+# read their values, so a rename there propagates instead of diverging. Every existing reference
+# in this module, and every caller reading these off this module, is unchanged.
+HOLD_CONSENT = _hold_ledger.HOLD_CONSENT
+HOLD_INTEGRITY = _hold_ledger.HOLD_INTEGRITY
+HOLD_UNKNOWN = _hold_ledger.HOLD_UNKNOWN
 
 
 class TrialAdmission(NamedTuple):

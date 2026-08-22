@@ -55,8 +55,25 @@ SCHEMA = "capability-hold-ledger/v1"
 EVENT_HOLD_OPENED = "hold_opened"
 EVENT_HOLD_RESOLVED = "hold_resolved"
 
-#: A hold's class. Imported by name from the classifier rather than re-spelled: a second
-#: vocabulary for one concept is how two readers come to disagree.
+#: A hold's class. THIS MODULE OWNS THE VOCABULARY; every other reader imports it from here.
+#:
+#: ★ THE COMMENT THAT STOOD HERE ASSERTED THE OPPOSITE AND WAS FALSE IN BOTH HALVES. It read:
+#: "Imported by name from the classifier rather than re-spelled: a second vocabulary for one
+#: concept is how two readers come to disagree." No such import existed -- this module's
+#: module-scope import closure is ITSELF, it imports nothing from the package -- and the three
+#: names below were re-spelled, so the sentence describing the discipline sat directly on top of
+#: the code violating it. The rule it stated was right; the claim about the code was not.
+#:
+#: AND THE DIRECTION IT NAMED WAS THE WRONG ONE. This module is the leaf, and it is where
+#: ``_HOLD_CLASSES`` validates every event's class, so making it the source is cycle-free by
+#: construction and keeps the definition next to its enforcement. Importing FROM the classifier
+#: would make the module that owns the journal depend on the module that classifies queue
+#: entries -- the dependency pointing away from the authority.
+#:
+#: The two spellings AGREED, which is exactly why this survived: a duplicate that agrees is
+#: invisible until someone renames one half, and then two readers disagree about what a hold IS
+#: with every test still green. Pinned now by a test rather than by this comment, because a
+#: comment is what failed here.
 HOLD_CONSENT = "consent"
 HOLD_INTEGRITY = "integrity"
 HOLD_UNKNOWN = "unknown"
