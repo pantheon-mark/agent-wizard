@@ -23,15 +23,17 @@ including the two files most likely to regress. That is not a gate.
 The signature this gate bans is an IDENTIFIER interpolated into a sibling
 module's name or filename:
 
-  ``id_derived_module_name``       an id-shaped value interpolated into a name
-                                   handed to a dynamic module import.
+  ``id_derived_module_name``       a RESOLUTION IDENTITY interpolated into a
+                                   name handed to a dynamic module import.
   ``interpolated_sibling_prefix``  a sibling-name prefix (``adapters_``,
                                    ``read_facades_``) with an interpolation
                                    spliced straight onto it, anywhere in code.
   ``filename_stem_used_as_id``     the same mistake in the other direction --
-                                   a filename stem assigned to an id-shaped
-                                   name, so a file's name silently becomes an
-                                   identity.
+                                   a filename stem assigned to a resolution
+                                   identity, so a file's name silently becomes
+                                   an identity. The target may be a plain local
+                                   OR an attribute (``self._op_kind = p.stem``);
+                                   both bind a named slot.
   ``silent_resolution_swallow``    a broad handler that discards the outcome of
                                    a resolution (a constructed dynamic import,
                                    or a topology/registry lookup) without
@@ -55,7 +57,8 @@ Stated plainly, because the whole reason this gate exists is that three previous
 gates were green and blind, and an undisclosed boundary is the likeliest place
 for the next instance to arrive.
 
-  * An id LAUNDERED through a name that is not id-shaped, over more than one
+  * An identity LAUNDERED through a name that is not a resolution identity,
+    over more than one
     step (``label = capability_id``, then ``stem = f"...{label}"``). The alias
     resolution above is ONE step, over a plain local, inside one scope. There is
     no general value-flow analysis here, and a name reaching an import as a
@@ -68,13 +71,19 @@ for the next instance to arrive.
     case is covered by the other.)
   * A name built with a prefix this gate does not police. ``adapters_`` and
     ``read_facades_`` are the two prefixes that actually carried this defect. A
-    future ``writers_<id>`` is caught only if the id-shaped rule reaches it --
-    as a direct import argument, or through the one alias step. Measured, for
-    honesty: 36 sites in these two trees build a name or a path by interpolating
-    an id-shaped value, and this gate polices 4 of them -- the three with a
-    policed prefix, plus the capability-module stem the alias step reaches. The
-    pinned exempt surface therefore describes the POLICED surface, not the whole
-    identity-to-name surface, and should not be read as the latter.
+    future ``writers_<id>`` is caught only if the identity rule reaches it --
+    as a direct import argument, or through the one alias step. THE PINNED
+    EXEMPT SURFACE DESCRIBES THE POLICED SURFACE, NOT THE WHOLE
+    identity-to-name surface, and must not be read as the latter. No number is
+    written here on purpose. The honest bound is a ratio between two
+    instruments whose populations both move, and a figure in this very
+    paragraph went stale once already: it read "polices 4" while the pin below
+    carried FIVE, the fifth having been moved in by a later cut with its reason
+    recorded in the pin and never here. MEASURE BOTH -- this gate's own finding
+    set is what ``test_the_exemption_surface_is_pinned`` asserts, and the
+    recall-tuned denominator is ``tools/census_id_module_binding.py``, which is
+    deliberately WIDER than this gate on identities, on module loaders and on
+    rules, and whose own docstring says not to wire it into a gate.
   * The emitter's TEMPLATE TEXT. ``capability_code_scaffold.py`` carries the
     source it emits inside string literals, so its own
     ``import_module(f"external_write.{_stem}")`` is one Constant node to the AST
@@ -87,7 +96,8 @@ for the next instance to arrive.
     rule requires a single ``pass`` / ``...`` / ``continue`` / ``break`` /
     ``return None``; two statements that together do nothing evade it.
   * A filename stem spelled another way -- slicing ``.name``, hand-stripping a
-    ``.py`` suffix -- is not matched by the stem rule.
+    ``.py`` suffix -- is not matched by the stem rule. That is the VALUE side of
+    that rule; for the TARGET side see the subscript bullet above.
   * A WAY OF LOADING A MODULE that is not one of the three this gate names.
     ``_DYNAMIC_IMPORT_ATTRS`` / ``_DYNAMIC_IMPORT_NAMES`` recognise
     ``import_module``, ``find_spec`` and ``__import__``, and nothing else.
@@ -97,19 +107,39 @@ for the next instance to arrive.
     four forms rather than assumed: an id interpolated into them is reported
     only if the string it builds happens to carry a policed sibling prefix, and
     is missed outright otherwise.
-  * ``op_kind`` IS NOT ID-SHAPED TO THIS GATE, and that is the boundary most
-    worth knowing. ``_is_id_shaped`` matches a name that is exactly one of
-    ``_ID_NAMES`` (``id`` / ``capability_id`` / ``canonical_id`` /
-    ``mechanism_id``) or ends in ``_id``. ``op_kind`` matches neither -- nor do
-    ``vendor`` or ``slug`` -- so ``import_module(f"external_write.x_{op_kind}")``
-    passes this gate cleanly, confirmed by running the rules over exactly that
-    line. The operation name is now the value every consumer joins on, which
-    makes it the most natural identifier for someone to build a module name out
-    of next, and the rules here would not see it. Widening the id rule is a
-    design change, not a tightening: ``module_stem`` and ``_stem`` are absent
-    from that set deliberately (see the note on ``_ID_NAMES``), and the
-    sanctioned resolver interpolates a stem. So this is DISCLOSED rather than
-    quietly extended.
+  * ``vendor`` and ``slug`` are still NOT resolution identities, and that is
+    now the narrow residue of a boundary that used to be much wider.
+    ``import_module(f"external_write.x_{vendor}")`` passes this gate cleanly,
+    confirmed by running the rules over exactly that line.
+    ``op_kind`` USED TO PASS TOO, AND NO LONGER DOES. The bullet this replaces
+    read *"``op_kind`` IS NOT ID-SHAPED TO THIS GATE, and that is the boundary
+    most worth knowing"*, on the ground that widening the set was a design
+    change rather than a tightening. That was correct at the time, and the
+    design change was then made deliberately -- with the widening measured at
+    ZERO new findings over every production file in both trees before a line of
+    it was written. The reasoning that promoted it is the reasoning the old
+    bullet itself gave for wanting it flagged: the operation name is the value
+    every consumer joins on, which makes it the most natural identifier for
+    someone to build a module name out of next. THE EXCLUSIONS THE OLD BULLET
+    DEFENDED ARE UNCHANGED AND ARE LOAD-BEARING: ``module_stem``, ``_stem`` and
+    ``module_name`` stay out, because a stem that came from a declaration or
+    from the enrolment list is exactly what the sanctioned resolver
+    interpolates, and banning it would ban the resolver.
+  * A TARGET SPELLED AS A SUBSCRIPT. The stem rule reads a plain local or an
+    attribute -- both name a slot -- but ``d["op_kind"] = p.stem`` binds a
+    mapping entry and reaches no rule. Deliberately not extended: the value
+    side already reads a constant-string subscript key, and widening the target
+    side toward dict plumbing buys a shape nothing in these two trees exhibits
+    at the cost of real false-positive surface. Disclosed, not closed.
+  * THE FINDING KIND NAMES STILL SAY ``_id``, and that is deliberate rather
+    than an oversight. ``id_derived_module_name`` and
+    ``filename_stem_used_as_id`` are half of the structural identity
+    ``file::kind::symbol`` the exemption pin below asserts, and they are cited
+    by that spelling in the governance register and in immutable review
+    records. Renaming them would churn the pin for no gain in safety, and the
+    confusion the rename addressed was mechanical -- it lived in a predicate
+    whose name implied membership required an ``_id`` SUFFIX -- not in the word
+    "id" itself.
 
 WHAT IS EXEMPT, AND HOW
 ------------------------
@@ -187,11 +217,23 @@ _RESOLUTION_LOOKUPS = frozenset(
     }
 )
 
-#: Names whose value is an IDENTITY, never a module name. ``module_stem``,
-#: ``_stem`` and ``module_name`` are deliberately absent: a stem that came from
-#: a declaration or from the enrolment list is exactly what the sanctioned
-#: resolver interpolates, and banning that would ban the resolver.
-_ID_NAMES = frozenset({"id", "capability_id", "canonical_id", "mechanism_id"})
+#: Names whose value is an IDENTITY a module may not be named after -- never a
+#: module name. ``op_kind`` is a member because the declaration topology made the
+#: operation name the value every consumer joins on, so it is an identity in
+#: exactly the sense this gate polices, whatever its spelling suggests.
+#:
+#: DELIBERATELY ABSENT, and each absence is load-bearing:
+#:   ``module_stem`` / ``_stem`` / ``module_name`` -- a stem that came from a
+#:      declaration or from the enrolment list is exactly what the sanctioned
+#:      resolver interpolates. Banning it would ban the resolver.
+#:   ``op_kinds`` and any other plural -- a collection is not an identity.
+#:   ``vendor`` / ``slug`` -- disclosed in the docstring's boundary list rather
+#:      than quietly omitted.
+#:
+#: Matching strips leading underscores and case-folds, so ``_op_kind`` and
+#: ``OP_KIND`` are members too.
+_RESOLUTION_IDENTITY_NAMES = frozenset(
+    {"id", "capability_id", "canonical_id", "mechanism_id", "op_kind"})
 
 _EXEMPTION_MARKER = "resolver-monopoly-exempt:"
 
@@ -272,11 +314,17 @@ def _leaf_name(node: Optional[ast.AST]) -> Optional[str]:
     return None
 
 
-def _is_id_shaped(name: Optional[str]) -> bool:
+def _is_resolution_identity(name: Optional[str]) -> bool:
+    """Is ``name`` a value this codebase resolves things BY?
+
+    Named for what it decides rather than for how the names are spelled. The
+    previous name, ``_is_id_shaped``, implied membership required an ``_id``
+    suffix -- which is what kept the operation name outside this set for four
+    cuts while it was the universal join key."""
     if not name:
         return False
     bare = name.lstrip("_").lower()
-    return bare in _ID_NAMES or bare.endswith("_id")
+    return bare in _RESOLUTION_IDENTITY_NAMES or bare.endswith("_id")
 
 
 def _string_builds(node: ast.AST):
@@ -301,12 +349,12 @@ def _string_builds(node: ast.AST):
             yield _StringBuild(sub.func.value.value, values, sub)
 
 
-def _interpolated_id_names(node: ast.AST) -> List[str]:
+def _interpolated_resolution_identities(node: ast.AST) -> List[str]:
     found = []
     for build in _string_builds(node):
         for value in build.values:
             name = _leaf_name(value)
-            if _is_id_shaped(name):
+            if _is_resolution_identity(name):
                 found.append(name)
     return found
 
@@ -495,7 +543,7 @@ def _scan_source(source: str, relpath: str) -> List[_Finding]:
         if isinstance(node, ast.Call) and _is_dynamic_import(node):
             arg = _constructed_argument(node)
             if arg is not None:
-                names = _interpolated_id_names(arg)
+                names = _interpolated_resolution_identities(arg)
                 if names:
                     add(node, "id_derived_module_name",
                         ", ".join(repr(n) for n in sorted(set(names))))
@@ -527,7 +575,7 @@ def _scan_source(source: str, relpath: str) -> List[_Finding]:
         # filename_stem_used_as_id -- the same mistake, other direction.
         targets, value = _assignment_parts(node)
         if value is not None:
-            names = [n for n in targets if _is_id_shaped(n)]
+            names = [n for n in targets if _is_resolution_identity(n)]
             if names:
                 how = _looks_like_filename_stem(value)
                 if how:
@@ -561,7 +609,7 @@ def _scan_source(source: str, relpath: str) -> List[_Finding]:
                 resolved = _last_binding_before(bindings[arg.id], node.lineno)
                 if resolved is None:
                     continue
-                names = _interpolated_id_names(resolved[1])
+                names = _interpolated_resolution_identities(resolved[1])
                 if names:
                     add(resolved[1], "id_derived_module_name",
                         "{}, which a module import in the same scope then "
@@ -585,9 +633,15 @@ def _assignment_parts(node: ast.AST) -> Tuple[List[str], Optional[ast.AST]]:
         return [], None
     names = []
     for target in targets:
-        for sub in ast.walk(target):
-            if isinstance(sub, ast.Name):
-                names.append(sub.id)
+        for bound in ast.walk(target):
+            if isinstance(bound, ast.Name):
+                names.append(bound.id)
+            elif isinstance(bound, ast.Attribute):
+                # ``self._op_kind = path.stem`` binds a named slot exactly as a
+                # local does. Without this the rule covered its own direction in
+                # name only: it flagged ``op_kind = p.stem`` and missed the
+                # attribute spelling this codebase actually stores identities in.
+                names.append(bound.attr)
     return names, value
 
 
@@ -831,6 +885,87 @@ class ResolverMonopolyGateTests(unittest.TestCase):
             "    raise RuntimeError(str(exc)) from exc\n"
         )
         self.assertEqual(_scan_source(reporting, "clean.py"), [])
+
+    def test_the_operation_name_is_a_resolution_identity_in_both_directions(self):
+        """``op_kind`` is an identity a module may not be named after, in EITHER
+        direction, and the exclusions around it are deliberate.
+
+        The declaration topology made the operation name the value every
+        consumer joins on, which made it the most natural identifier for the next
+        contributor to build a module name out of -- and it reached no rule here, which is why the
+        boundary was disclosed rather than quietly left. Both directions are
+        pinned because they are separate rules over one set: a module named from
+        an operation name, and an operation name read out of a filename.
+
+        The negative controls are the load-bearing half. A stem that came from a
+        DECLARATION or from the enrolment list is exactly what the sanctioned
+        resolver interpolates, so widening the set to reach those would ban the
+        mechanism this gate exists to require."""
+        # Direction A -- a module name built from the operation name. The prefix
+        # here is deliberately NOT one this gate polices, so only the identity
+        # rule can reach it.
+        for source in (
+            'importlib.import_module(f"external_write.x_{op_kind}")\n',
+            'importlib.import_module("external_write.x_%s" % op_kind)\n',
+            'importlib.import_module("external_write.x_{}".format(op_kind))\n',
+        ):
+            with self.subTest(direction="module-from-op_kind", source=source.strip()):
+                self.assertIn(
+                    "id_derived_module_name",
+                    [f.kind for f in _scan_source(source, "planted.py")],
+                    "a module name built from the operation name was not flagged")
+
+        # Direction A through the one alias step, reported at the line that
+        # BUILT the name -- the shape that mentions neither a policed prefix at
+        # the construction site nor an identity at the import site.
+        aliased = (
+            "def go(op_kind):\n"
+            '    stem = f"{op_kind}_writer"\n'
+            "    return importlib.import_module(stem)\n"
+        )
+        # In a subTest deliberately: a bare assertion here raises and terminates
+        # the method, so every check below it would silently never run.
+        with self.subTest(direction="module-from-op_kind, one alias step"):
+            self.assertEqual(
+                [(f.kind, f.lineno) for f in _scan_source(aliased, "planted.py")],
+                [("id_derived_module_name", 2)],
+                "the alias step did not reach an operation name parked in a local")
+
+        # Direction B -- the operation name read OUT of a filename, which is the
+        # same mistake with the arrow reversed.
+        for source in (
+            "op_kind = adapter_path.stem\n",
+            "op_kind = os.path.splitext(adapter_path.name)[0]\n",
+            "self._op_kind = candidate.stem\n",
+        ):
+            with self.subTest(direction="op_kind-from-filename", source=source.strip()):
+                self.assertIn(
+                    "filename_stem_used_as_id",
+                    [f.kind for f in _scan_source(source, "planted.py")],
+                    "an operation name taken from a filename was not flagged")
+
+        # NEGATIVE CONTROLS. Each is a name deliberately absent from the set,
+        # and each would ban a shipped mechanism if it were added.
+        for label, source in (
+            ("a declared module stem is what the resolver interpolates",
+             'importlib.import_module(f"{PKG}.{declaration.module_stem}")\n'),
+            ("an enrolment-list stem likewise",
+             'importlib.import_module(f"external_write.{_stem}")\n'),
+            ("a stem assigned to module_stem is a name, not an identity",
+             "module_stem = adapter_path.stem\n"),
+            ("joining the topology ON the operation name is the sanctioned shape",
+             "d = topology.find_read_facade(op_kind)\n"),
+            ("a collection of operation names is not an identity",
+             'importlib.import_module(f"external_write.x_{op_kinds}")\n'),
+            ("vendor is still not a resolution identity -- disclosed, unchanged",
+             'importlib.import_module(f"external_write.x_{vendor}")\n'),
+            ("slug likewise",
+             'importlib.import_module(f"external_write.x_{slug}")\n'),
+        ):
+            with self.subTest(control=label):
+                self.assertEqual(
+                    _scan_source(source, "clean.py"), [],
+                    "a negative control was flagged: " + label)
 
     def test_the_exemption_surface_is_pinned(self):
         """There are no file-level exemptions -- only single lines carrying

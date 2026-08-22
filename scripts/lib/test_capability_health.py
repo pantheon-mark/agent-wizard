@@ -1765,5 +1765,91 @@ class TestOverallStatus(CapabilityHealthTestBase):
         self.assertEqual([r["run_id"] for r in status["orphaned_runs"]], ["r1"])
 
 
+class TestNoConsumerReadsTheKindBlindBypassMap(unittest.TestCase):
+    """`bypass_actions_by_mechanism_id` is the KIND-BLIND route and nothing may
+    read it. This is a STATIC pin, not a behavioural test, and the difference is
+    the whole point: it fails when someone WRITES a reader, whether or not any
+    test exercises the path. That is the actual historical failure mode -- the
+    kind-blind map was read where a kind-aware one was needed TWICE (the
+    completion surface's per-file step, and the suppression surface's way out),
+    and both times the surrounding tests were green.
+
+    Why a pin rather than deleting the map. Its own in-place comment states the
+    two maps exist deliberately and a caller must pick between them: `actions`
+    is the writer-STATE route, correct wherever the entry really IS a
+    bespoke-writer bypass, while `descriptions` is that same string for a real
+    bypass and the ENTRY'S OWN recorded next step for anything else sharing the
+    queue. Deleting a documented alternative is a design change; forbidding a
+    read of it is the property the two findings actually needed. The two-map
+    shape itself is the GENERATOR and is routed, undecided, to its own id --
+    fixing an instance without naming the generator is how a third arrives.
+    """
+
+    BLIND = "bypass_actions_by_mechanism_id"
+    AWARE = "bypass_descriptions_by_mechanism_id"
+
+    @staticmethod
+    def _reads_of(tree: ast.Module, name: str):
+        """Every line that READS `name`, excluding the container reference in
+        its own subscript-assignment.
+
+        `m[k] = v` puts the container Name in LOAD context, so a naive
+        Load-context count reports the population line as a read. Only a
+        Subscript in STORE context is a write to the map; everything else that
+        loads the name -- a subscript read, `.get(...)`, an alias, passing it as
+        an argument -- is a read.
+        """
+        populating = set()
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Subscript)
+                    and isinstance(node.ctx, ast.Store)
+                    and isinstance(node.value, ast.Name)
+                    and node.value.id == name):
+                populating.add(id(node.value))
+        return sorted(
+            n.lineno for n in ast.walk(tree)
+            if isinstance(n, ast.Name) and n.id == name
+            and isinstance(n.ctx, ast.Load) and id(n) not in populating)
+
+    def _tree(self):
+        src = (Path(capability_health.__file__)).read_text(encoding="utf-8")
+        return ast.parse(src)
+
+    def test_the_detector_finds_the_kind_aware_maps_real_readers(self):
+        """POSITIVE CONTROL FIRST. A zero from this detector is only meaningful
+        if the same detector finds reads where reads exist -- otherwise the pin
+        below is a dead query that passes forever."""
+        aware_reads = self._reads_of(self._tree(), self.AWARE)
+        self.assertGreaterEqual(
+            len(aware_reads), 1,
+            "the kind-aware map must have readers; if this is 0 the detector is "
+            "broken, not the module")
+
+    def test_nothing_reads_the_kind_blind_map(self):
+        blind_reads = self._reads_of(self._tree(), self.BLIND)
+        self.assertEqual(
+            blind_reads, [],
+            "a consumer reads the KIND-BLIND bypass map at these lines. Read "
+            "`bypass_descriptions_by_mechanism_id` instead: for a real bespoke-"
+            "writer bypass the two hold the SAME string, and for anything else "
+            "sharing that queue the kind-aware one carries the entry's own "
+            "recorded next step rather than telling the operator to rebuild a "
+            "bypass that does not exist.")
+
+    def test_the_kind_blind_map_is_still_populated_so_the_pin_is_not_vacuous(self):
+        """If the map were deleted outright this pin would pass trivially and
+        stop protecting anything. Assert the subject still exists."""
+        tree = self._tree()
+        populated = [
+            n.value.lineno for n in ast.walk(tree)
+            if isinstance(n, ast.Subscript) and isinstance(n.ctx, ast.Store)
+            and isinstance(n.value, ast.Name) and n.value.id == self.BLIND]
+        self.assertEqual(
+            len(populated), 1,
+            "expected exactly one population site for the kind-blind map; if it "
+            "was deleted, retire this pin deliberately rather than leaving it "
+            "green over nothing")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -265,7 +265,7 @@ class _Project:
             (self.root / "security" / "capability_descriptors.json").read_text(encoding="utf-8"))
 
     def paused_op_kinds(self):
-        return write_gate._load_paused_op_kinds(str(self.root / PAUSED_DIR_REL))
+        return write_gate._load_capability_holds(str(self.root / PAUSED_DIR_REL)).all_op_kinds
 
 
 class ScannerPremiseTests(unittest.TestCase):

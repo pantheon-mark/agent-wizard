@@ -114,7 +114,24 @@ RUN_ENVELOPE_SCHEMA = "run_envelope-v1"
 RUN_STATE_PENDING = "pending_run"
 RUN_STATE_EXECUTING = "executing"
 RUN_STATE_FINALIZED = "finalized"
-_RUN_STATES = (RUN_STATE_PENDING, RUN_STATE_EXECUTING, RUN_STATE_FINALIZED)
+# A run the operator DECIDED to stop. It is NOT "finished" -- recording an
+# abandoned run as completed would falsify the ledger, which is why the
+# existing `finalize_run` is deliberately NOT the close-out route for it.
+# Abandonment is consent WITHDRAWAL: it removes authority, the opposite
+# direction from an unpause, which is what makes it a permitted operator act
+# where an unpause is not.
+RUN_STATE_ABANDONED = "abandoned"
+_RUN_STATES = (RUN_STATE_PENDING, RUN_STATE_EXECUTING, RUN_STATE_FINALIZED,
+               RUN_STATE_ABANDONED)
+
+# Spendability is a POSITIVE allowlist over run_state, never a denylist: a
+# state absent from this set cannot authorize a write. Stated once and read by
+# `RunEnvelope.is_spendable`, so a state added later is refused by default
+# rather than permitted by omission.
+_SPENDABLE_RUN_STATES = frozenset({RUN_STATE_PENDING, RUN_STATE_EXECUTING})
+# Terminal states: a run here has stopped for good, by completion or by the
+# operator's decision. Nothing may transition out of one.
+_TERMINAL_RUN_STATES = frozenset({RUN_STATE_FINALIZED, RUN_STATE_ABANDONED})
 
 # ---------------------------------------------------------------------------
 # Honest recoverability reporting (Task D5, Cut 1.1 Cluster D — F-81)
@@ -377,6 +394,12 @@ class RunEnvelope:
     # `consent.approved_at` (the operator-utterance time). Appended LAST for
     # the same reason as `run_state` above. Never used as a consent time.
     minted_at: str = ""
+    # Set ONLY by `abandon_run`, together with RUN_STATE_ABANDONED. Both are
+    # "" on every envelope written before abandonment existed and on every
+    # run that was never abandoned -- absence is the normal case, not a
+    # defect, so neither is ever read as evidence of anything on its own.
+    abandoned_at: str = ""
+    abandonment_confirmation: str = ""
 
     @property
     def ledger_scope(self) -> LedgerScope:
@@ -432,7 +455,18 @@ class RunEnvelope:
         # spendable again, so a further run_enveloped_operation is refused by
         # this pre-check BEFORE any external write (no apply-path body change
         # needed; see also the append_tranche defense-in-depth below).
-        if self.run_state == RUN_STATE_FINALIZED:
+        #
+        # This is a POSITIVE ALLOWLIST, and the shape is the point. It read
+        # `== RUN_STATE_FINALIZED` -- a denylist -- so every state that was not
+        # literally FINALIZED fell through to spendable, and the next terminal
+        # state added would have been spendable the moment it existed, with
+        # nothing to notice. Membership is stated once, in
+        # `_SPENDABLE_RUN_STATES`, so a new state is refused by DEFAULT and has
+        # to be added deliberately to become spendable. The flip is
+        # behaviour-preserving over the three states that shipped before it
+        # (PENDING/EXECUTING spendable, FINALIZED not), which is pinned by its
+        # own test rather than asserted here.
+        if self.run_state not in _SPENDABLE_RUN_STATES:
             return False
         if not self.reviewed_set:
             return False
@@ -535,6 +569,8 @@ def _to_disk_dict(env: RunEnvelope) -> Dict[str, Any]:
         "review_artifact_digest": env.review_artifact_digest,
         "run_state": env.run_state,
         "minted_at": env.minted_at,
+        "abandoned_at": env.abandoned_at,
+        "abandonment_confirmation": env.abandonment_confirmation,
         "tranches": [
             {
                 "applied_unit_ids": list(t.applied_unit_ids),
@@ -632,6 +668,11 @@ def _from_disk_dict(raw: Dict[str, Any], run_id: str) -> RunEnvelope:
         # Task D3: machine mint-time audit metadata, distinct from
         # consent.approved_at. Absent on a pre-D3 on-disk envelope -> "".
         minted_at=str(raw.get("minted_at") or ""),
+        # Absent on any envelope written before abandonment existed, and on
+        # every run that was never abandoned -> "".
+        abandoned_at=str(raw.get("abandoned_at") or ""),
+        abandonment_confirmation=str(
+            raw.get("abandonment_confirmation") or ""),
     )
 
 
@@ -1337,6 +1378,112 @@ def finalize_run(run_id: str, *, envelope_dir: Optional[str] = None) -> RunEnvel
     updated = replace(env, run_state=RUN_STATE_FINALIZED)
     _atomic_write_json(_envelope_path(run_id, envelope_dir), _to_disk_dict(updated))
     return updated
+
+
+@dataclass(frozen=True)
+class AbandonResult:
+    accepted: bool
+    reason: Optional[str] = None
+    envelope: Optional[RunEnvelope] = None
+
+
+def abandon_run(
+    run_id: str, *, operator_confirmation: str,
+    envelope_dir: Optional[str] = None,
+) -> AbandonResult:
+    """Terminally close a run the operator has DECIDED to stop, recording that
+    decision. Consent WITHDRAWAL: it removes authority and grants none, which
+    is what makes it a permitted operator act where an unpause is not.
+
+    Why this exists rather than exposing `finalize_run`. A run that cannot be
+    finished previously had no sanctioned close-out at all -- `finalize_run`'s
+    only non-test caller sits inside `run_sanctioned_bulk` and is reached only
+    on a fully completed run -- and a pre-apply fence can hold an upgrade until
+    an open run is finished, over a population that cannot finish it. Exposing
+    `finalize_run` was the register's own named remedy and is REFUSED: it would
+    record an abandoned run as COMPLETED, making an aborted run
+    indistinguishable from a successful one in the ledger. A distinct terminal
+    state is the whole point; reusing the completion state would defeat it.
+
+    `operator_confirmation` is REQUIRED and must be non-blank. Abandonment is a
+    consent act, and a machine writing an affirmative a human owes is forged
+    consent -- so an absent or whitespace-only confirmation REFUSES rather than
+    defaulting to a machine-authored one.
+
+    Refuses, without writing anything, when: the confirmation is blank; the
+    envelope is absent or unreadable; or the run is already TERMINAL. An
+    already-abandoned run is refused rather than silently rewritten, so the
+    original decision's recorded time and words are never overwritten by a
+    second call. An already-FINALIZED run is refused because it completed --
+    there is nothing to abandon.
+
+    Deliberately does NOT require `is_spendable()`. A husk -- a run whose
+    approval or budget is gone, so it can neither be spent nor finished -- is
+    exactly the thing that needs closing, and requiring spendability would
+    leave the unfinishable population with no exit, which is the state this
+    function exists to end.
+
+    Disclosed bound, because it is a property of the state and not of this
+    function: an OLDER reader that predates `RUN_STATE_ABANDONED` does not
+    recognise the value, so `_resolve_run_state` coerces it tranche-aware to
+    EXECUTING or PENDING -- both spendable. So abandonment binds for readers
+    at or after this release, and a downgrade or a restored pre-abandonment
+    envelope copy is outside what it can hold. Mitigating that by also
+    clearing consent or zeroing the ceiling was considered and NOT taken: both
+    would make an old reader refuse, but both rewrite forensic fields to obtain
+    a side effect, and neither was ruled. Recorded rather than silently fixed.
+    """
+    if not (isinstance(operator_confirmation, str)
+            and operator_confirmation.strip()):
+        return AbandonResult(
+            accepted=False,
+            reason="abandoning a run records YOUR decision, so it needs your "
+                   "own words -- nothing was changed. Say what you decided and "
+                   "run this again.")
+    # ABSENT is checked on the PATH, not inferred from the loaded envelope.
+    # `load_run_envelope` fails closed to `_empty_envelope`, which carries the
+    # requested run_id and run_state FINALIZED -- so an absent run reaching the
+    # FINALIZED branch below would be told its run "finished", which is false
+    # and is exactly the class of operator-facing claim this cut exists to end.
+    path = _envelope_path(run_id, envelope_dir)
+    if not os.path.exists(path):
+        return AbandonResult(
+            accepted=False,
+            reason=f"there is no run on record with the id {run_id!r}, so "
+                   "there is nothing to close -- nothing was changed.")
+    env = load_run_envelope(run_id, envelope_dir=envelope_dir)
+    # PRESENT but unreadable is a third fact, and it is distinguished from a
+    # genuine completion rather than sharing its sentence: a real FINALIZED
+    # envelope always carries consent, while the fail-closed empty sentinel
+    # never does. Refusing is correct -- a record we cannot read is a record we
+    # must not overwrite.
+    if env.consent is None and not env.reviewed_set:
+        return AbandonResult(
+            accepted=False,
+            reason=f"the record for run {run_id!r} is there but cannot be "
+                   "read, so it was left exactly as it is. Nothing was "
+                   "changed.",
+            envelope=env)
+    if env.run_state == RUN_STATE_ABANDONED:
+        return AbandonResult(
+            accepted=False,
+            reason=f"run {run_id!r} was already closed as abandoned"
+                   + (f" on {env.abandoned_at}" if env.abandoned_at else "")
+                   + " -- nothing was changed, and the original decision is "
+                     "kept as it was recorded.",
+            envelope=env)
+    if env.run_state == RUN_STATE_FINALIZED:
+        return AbandonResult(
+            accepted=False,
+            reason=f"run {run_id!r} finished, so it cannot be abandoned -- "
+                   "nothing was changed.",
+            envelope=env)
+    updated = replace(
+        env, run_state=RUN_STATE_ABANDONED, abandoned_at=_now_iso_z(),
+        abandonment_confirmation=operator_confirmation)
+    _atomic_write_json(_envelope_path(run_id, envelope_dir),
+                       _to_disk_dict(updated))
+    return AbandonResult(accepted=True, envelope=updated)
 
 
 def resume_run_envelope(

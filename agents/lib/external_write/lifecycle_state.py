@@ -217,6 +217,11 @@ from external_write.operator_acceptance import (  # noqa: E402
 # the predicate to make the gate go non-done PROJECT-WIDE on any open bespoke-writer entry, and
 # reconcile_state calls the reap fail-safe -- see their uses below.
 from external_write import _ext_write_state  # noqa: E402
+# The project-scoped lock covering the four stores a lifecycle change touches. Reconciliation
+# reads ``descriptor.accepted`` and the queue and then acts on what it read, so without this a
+# concurrent revocation's hold is destroyed by a stale accepted branch -- reproduced end-to-end in
+# real processes, not inferred. Module scope is safe: that module imports only stdlib.
+from external_write import lifecycle_lock  # noqa: E402
 # The ONE renderer of every operator-facing instruction about leaving a writer or
 # trial-unit state. The completion message's per-file next step comes from here so
 # there is exactly one author of that guidance in the package; a build-time gate
@@ -225,6 +230,13 @@ from external_write import _ext_write_state  # noqa: E402
 # own layering assertion, which requires the registry's closure to stay clear of
 # this module's).
 from external_write import state_actions  # noqa: E402
+# THE canonical, gate-owned authorization-posture decision. Imported rather than
+# re-derived: this module must never re-implement the risk-class routing or inspect
+# `requires_accepted_phase` on its own, because a second implementation of an
+# authorization decision IS the defect this family keeps re-finding. Module scope is safe
+# and was measured in both directions: `write_gate`'s transitive module-scope set is
+# {contracts, operations} and does not reach this module.
+from external_write.write_gate import posture_permits_marker_release  # noqa: E402
 # The ONE spelling of the session-start health invocation, which the re-trial entry's own
 # next-step text names. It is declared in the manifest rather than in ``capability_health``
 # because that module imports THIS one at module scope; the manifest imports nothing from the
@@ -313,7 +325,14 @@ def _utcnow_iso() -> str:
 
 
 def _atomic_write(path: Path, text: str) -> None:
-    """Write ``text`` to ``path`` atomically (temp file + os.replace)."""
+    """Write ``text`` to ``path`` atomically: temp file, fsync, replace, fsync PARENT DIRECTORY.
+
+    ★ THE PARENT-DIRECTORY FSYNC WAS MISSING, and this function is the one the hold ledger's own
+    atomic writer describes when it says the parent-directory fsync is "the part the project's
+    other atomic writers omit". Without it the RENAME itself is not guaranteed durable, so a
+    committed write can vanish across a crash while its temporary file is already gone -- for a
+    pause record, that is a refusal that was reported as written and is not on disk.
+    """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=".lifecycle_state.", suffix=".tmp", dir=str(path.parent))
@@ -323,6 +342,11 @@ def _atomic_write(path: Path, text: str) -> None:
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, str(path))
+        dir_fd = os.open(str(path.parent), os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
     except Exception:
         try:
             if os.path.exists(tmp):
@@ -486,6 +510,193 @@ def _merge_marker_state(existing: Dict[str, Any], canonical_id: str,
     return merged
 
 
+def _project_root_of(root) -> str:
+    """The project root as a string, for the modules that take one."""
+    return str(root)
+
+
+def bootstrap_hold_ledger(root, migration_queue) -> Dict[str, Any]:
+    """Give a project that has only MARKERS a hold ledger derived from them. Returns a report.
+
+    WHY THIS EXISTS: without it the ledger only ever describes holds observed after it shipped, so
+    every project that already has a paused capability would have an authority that says nothing
+    about the thing actually holding it.
+
+    ★ IT REFUSES RATHER THAN UNDERSTATING. Three conditions abort it, and each is the fail-closed
+    direction:
+
+      * **a ledger already exists** in any state -- this creates, it never merges, and merging
+        into a log whose head it did not read is the lost-update it is locked against;
+      * **any marker is malformed** -- the marker loader answers ``None`` for the whole directory
+        when one file is unreadable, and a ledger built from a partial read would UNDERSTATE what
+        is held. Understating a hold set is fail-OPEN at a write-authorizing surface;
+      * **any marker cannot be attributed** -- an unattributed marker holds every capability
+        project-wide, and a hold record needs a capability to name. There is no faithful way to
+        write that as one hold, so nothing is written at all.
+
+    Nothing is lost by refusing: the gate unions the ledger WITH the markers, so a project with no
+    ledger is refused exactly as it is today. The ledger is an addition, not a replacement, which
+    is precisely what makes aborting safe.
+
+    ★ AND THE DERIVATION IS ONE TRANSACTION, so a failure partway through writes NOTHING and the
+    bootstrap can simply be run again. An earlier form appended once per capability and, on a
+    mid-way failure, left the holds it had already written -- recorded here because that outcome
+    was PERMANENT rather than merely untidy: an understating ledger is fail-open, and the first
+    refusal above means this function can never afterwards complete a log it partly wrote.
+
+    THE MARKER PARSER IS NOT RE-IMPLEMENTED. It reuses the gate's own loader, so there is one
+    answer to what a marker directory says -- including its corroborated-only rule, where a marker
+    whose declared id disagrees with its filename is corrupt and refuses everything.
+
+    A marker whose capability has NO queue entry becomes an ``unknown``-class hold, deliberately:
+    the pause is real and its cause cannot be established, and ``unknown`` is the class that
+    refuses and that no consent trial can release. Guessing ``consent`` there would invent a
+    releasable state out of missing evidence.
+    """
+    report: Dict[str, Any] = {"created": False, "holds": 0, "reason": ""}
+    try:
+        from external_write import hold_classification as _hc
+        from external_write import hold_ledger as _hl
+        from external_write import write_gate as _wg
+    except Exception as exc:  # pragma: no cover - import-shape guard
+        report["reason"] = f"the modules this needs are not importable: {exc!r}"
+        return report
+
+    view = _hl.active_holds(str(root))
+    if view.status != _hl.STATUS_ABSENT:
+        report["reason"] = (
+            f"a hold ledger already exists (status {view.status!r}); this creates one and never "
+            "merges into one")
+        return report
+
+    holds = _wg._load_capability_holds(str(root / PAUSED_MECHANISMS_DIR_REL))
+    if holds is None:
+        report["reason"] = (
+            "the pause markers could not be read as a whole, so a ledger built from them would "
+            "understate what is held. Nothing was written")
+        return report
+    if holds.unattributed:
+        report["reason"] = (
+            "at least one pause marker declares no capability it belongs to. Such a marker holds "
+            "every capability, and a hold record has to name one, so there is no faithful way to "
+            "write it. Nothing was written")
+        return report
+    if not holds.scoped:
+        report["reason"] = "no pause markers to derive holds from"
+        return report
+
+    transitions = []
+    for capability_id in sorted(holds.scoped):
+        op_kinds = sorted(holds.scoped[capability_id])
+        if not op_kinds:
+            continue
+        facts = _hc.capability_hold_facts(migration_queue, capability_id)
+        hold_class = facts.hold_class or _hl.HOLD_UNKNOWN
+        evidence = list(facts.evidence) if facts.evidence else [
+            {"derived_from": "pause_marker", "capability_id": capability_id,
+             "op_kinds": op_kinds}]
+        cycle_id = _hl.derive_cycle_id(evidence)
+        transitions.append({
+            "kind": _hl.EVENT_HOLD_OPENED,
+            "hold_id": _hl.derive_hold_id(capability_id, cycle_id, hold_class, op_kinds),
+            "capability_id": capability_id, "hold_class": hold_class,
+            "op_kinds": op_kinds, "cycle_id": cycle_id, "cause_evidence": evidence})
+    if not transitions:
+        report["reason"] = (
+            "the pause markers name no operation kind, so there is no hold to derive")
+        return report
+    try:
+        _hl.append_events(str(root), transitions=transitions, expected_head_event_id=None)
+    except Exception as exc:
+        report["reason"] = (
+            f"deriving the holds failed: {exc!r}. NOTHING was written -- the whole derivation is "
+            "ONE transaction, so this bootstrap can simply be run again")
+        return report
+    report["created"] = True
+    report["holds"] = len(transitions)
+    return report
+
+
+def _record_hold_in_ledger(root, canonical_id: str, migration_queue, paused_op_kinds) -> None:
+    """PROJECT the pause into the hold ledger, which is becoming the one authority for it.
+
+    Best-effort and NEVER raising into reconcile: today the ledger is ADDITIVE at the gate (a
+    hold recorded in either the ledger or a marker holds), so a ledger this cannot write is a
+    ledger that contributes nothing -- exactly the marker behaviour that already exists. Raising
+    here would make a brand-new store able to break a reconcile that has always worked, which is
+    the check-that-bricks-everything trap.
+
+    That posture is a STAGE, not a permanent one, and it inverts when the ledger becomes
+    authoritative: at that point a ledger that cannot be written must refuse, because the marker
+    will no longer be a second source to fall back on.
+
+    IDEMPOTENT BY DERIVATION, not by a flag: the hold's id is a digest of its capability and its
+    cause, so a reconcile that runs on every status read recomputes the SAME id and recognises it
+    as already open. A random id here would append a hold per read and the reducer would then
+    refuse the log for opening one hold twice -- a self-inflicted brick.
+    """
+    try:
+        from external_write import hold_classification as _hc
+        from external_write import hold_ledger as _hl
+        facts = _hc.capability_hold_facts(migration_queue, canonical_id)
+        if facts.hold_class is None:
+            return
+        view = _hl.active_holds(_project_root_of(root))
+        if view.status in (_hl.STATUS_UNREADABLE, _hl.STATUS_MALFORMED):
+            return
+        cycle_id = _hl.derive_cycle_id(list(facts.evidence))
+        hold_id = _hl.derive_hold_id(canonical_id, cycle_id, facts.hold_class,
+                                     list(paused_op_kinds))
+        if any(h.hold_id == hold_id for h in view.holds):
+            return
+        existing_holds = _hl.active_holds_for(view, canonical_id)
+        transitions = []
+        for existing in existing_holds:
+            # The cause MOVED: a fresh revocation or a new violation produces a new cycle, so the
+            # prior hold is resolved and a new one opened rather than the old one edited. An
+            # append-only log records the transition; it does not rewrite the past.
+            #
+            # ONE TRANSACTION, NOT TWO. Committed separately, a crash or a competing writer
+            # between the resolve and the open leaves the prior hold resolved and the replacement
+            # never opened -- so the ledger reports NO active hold for a capability that is still
+            # held. The marker union masks that today; it is a fail-open the moment this log is
+            # the authority. The window is BETWEEN the two commits, so no care at this call site
+            # can close it: they have to be one commit.
+            transitions.append({"kind": _hl.EVENT_HOLD_RESOLVED, "hold_id": existing.hold_id})
+        transitions.append({
+            "kind": _hl.EVENT_HOLD_OPENED, "hold_id": hold_id,
+            "capability_id": canonical_id, "hold_class": facts.hold_class,
+            "op_kinds": list(paused_op_kinds), "cycle_id": cycle_id,
+            "cause_evidence": list(facts.evidence)})
+        _hl.append_events(_project_root_of(root), transitions=transitions,
+                          expected_head_event_id=view.head_event_id)
+    except Exception:
+        return
+
+
+def _resolve_hold_in_ledger(root, canonical_id: str) -> None:
+    """Resolve this capability's active ledger hold, if it has one. Same best-effort posture and
+    the same reason as the recorder above."""
+    try:
+        from external_write import hold_ledger as _hl
+        view = _hl.active_holds(_project_root_of(root))
+        if view.status != _hl.STATUS_OK:
+            return
+        existing_holds = _hl.active_holds_for(view, canonical_id)
+        if not existing_holds:
+            return
+        # EVERY hold this capability has, in ONE transaction. Resolving only the first left the
+        # rest open while the marker was cleared -- the log holding a capability with no marker
+        # left to explain it.
+        _hl.append_events(
+            _project_root_of(root),
+            transitions=[{"kind": _hl.EVENT_HOLD_RESOLVED, "hold_id": h.hold_id}
+                         for h in existing_holds],
+            expected_head_event_id=view.head_event_id)
+    except Exception:
+        return
+
+
 def _ensure_paused_marker(root: Path, canonical_id: str, paused_op_kinds: List[str]) -> bool:
     """Ensure a pause marker exists for ``canonical_id`` with the given ``paused_op_kinds`` AND
     the resolved ``canonical_id`` recorded alongside it (Task B1's A4-fold requirement).
@@ -503,12 +714,15 @@ def _ensure_paused_marker(root: Path, canonical_id: str, paused_op_kinds: List[s
     changed = False
     marker_dir = root / PAUSED_MECHANISMS_DIR_REL
     pause_path = _pause_marker_path(root, canonical_id)
-    if not pause_path.exists():
-        marker_dir.mkdir(parents=True, exist_ok=True)
-        pause_path.write_text("", encoding="utf-8")
-        changed = True
 
-    desired_op_kinds = list(paused_op_kinds)
+    # ★ CANONICAL ORDER, so the caller's order cannot decide whether a rewrite happens. The
+    # comparison below is a list equality, and this function runs on EVERY status read via
+    # reconcile -- so with the caller's raw order, the same op_kinds arriving as ["b","a"] instead
+    # of ["a","b"] rewrote the marker and reported `changed` on a read path, indefinitely.
+    # Sorting the DESIRED value (rather than loosening the comparison to a set) also makes an
+    # existing non-canonical marker converge: it is rewritten once, and then matches forever.
+    # Operation kinds are a set semantically; nothing downstream reads their order.
+    desired_op_kinds = sorted(set(paused_op_kinds))
     existing = _read_existing_marker_state(root, canonical_id)
 
     if existing is None:
@@ -520,13 +734,39 @@ def _ensure_paused_marker(root: Path, canonical_id: str, paused_op_kinds: List[s
             and existing.get("paused_op_kinds") == desired_op_kinds
         )
         if already_correct:
+            # The state record is right. The SENTINEL may still be missing -- either because a
+            # crash landed between the two writes below, or because something removed it -- and
+            # the entrypoint guard reads that file alone, so a missing one silently un-gates the
+            # wrapper while everything else still reports paused. Restore it here rather than
+            # waiting for the state record to change, which it may never do.
+            if not pause_path.exists():
+                marker_dir.mkdir(parents=True, exist_ok=True)
+                pause_path.write_text("", encoding="utf-8")
+                changed = True
             return changed
         state = _merge_marker_state(existing, canonical_id, desired_op_kinds)
 
+    # ★ THE ENFORCING ARTIFACT IS WRITTEN FIRST, AND THE SENTINEL SECOND. The order used to be
+    # the other way round, and the two artifacts are read by DIFFERENT consumers: the write gate
+    # reads the ``.json`` pause-state record ONLY (it contains no reference to the sentinel at
+    # all), while the health surface answers "paused" on EITHER file and the inserted entrypoint
+    # guard's own existence test reads the SENTINEL alone.
+    #
+    # So a crash between the two used to be able to leave the sentinel with no state record --
+    # and for a capability shape that has no entrypoint wrapper to gate, that is the worst
+    # available combination: the status surface REPORTS the capability as switched off while the
+    # write gate refuses nothing. A claim with no enforcement behind it.
+    #
+    # Written in this order, a crash leaves either nothing at all, or the enforcing record with
+    # no sentinel -- refused at the write gate rather than merely described as paused. The
+    # sentinel is then restored by the next reconcile, which runs on every status read.
     _atomic_write(
         _pause_state_path(root, canonical_id),
         json.dumps(state, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
     )
+    if not pause_path.exists():
+        marker_dir.mkdir(parents=True, exist_ok=True)
+        pause_path.write_text("", encoding="utf-8")
     return True
 
 
@@ -681,8 +921,145 @@ def _pause_release_is_proven(root: Path, canonical_id: str) -> bool:
     return True
 
 
+# ★ ``_consent_release_is_authorized`` WAS DELETED HERE (2026-08-21), with its caller.
+#
+# It decided whether an operator's REQUEST to earn approval back authorized clearing the pause
+# marker. It does not, and the mechanism is refuted: a request is not a trial, and the marker is
+# what the trial removes. It also read only the reapproval store, never the keep-disabled store,
+# so both operator decisions could bind at once and each surface answered from its own half.
+#
+# Deleted rather than left unreachable. Dead code implementing a rejected authorization is a
+# re-wiring hazard, and both independent reviewers said remove rather than gate.
+#
+# THE TWO SYMBOLS THIS ORPHANS ARE RECORDED RATHER THAN HIDDEN, because a mechanism nothing calls
+# is a defect by this project's own rules and pretending otherwise is how one gets believed:
+#   * ``write_gate.posture_permits_marker_release`` -- its ONLY production caller was in here.
+#     Retained: its question (does every affected ordinary-live op require acceptance?) is
+#     exactly what the bounded-sample work needs, and it is mutation-proven. It enforces NOTHING
+#     today.
+#   * ``capability_reapproval.reapproval_requests`` -- its only production reader was in here, so
+#     the operator's request record is now WRITE-ONLY until the trial-permit work consumes it.
+#     That is the intended interim state: the record survives, the release mechanism does not.
+
+
 def reconcile_state(project_root: str, canonical_id: str) -> ReconcileResult:
-    """Read the SSOT (``descriptor.accepted`` for ``canonical_id``, resolved via
+    """Reconcile one capability's materialized views against the SSOT, HOLDING THE PROJECT
+    LIFECYCLE LOCK across the whole read-decide-act sequence.
+
+    See ``_reconcile_state_unlocked`` below for what the reconciliation itself does; this wrapper
+    exists only to hold the lock, and it is deliberately a separate function so that the locked
+    boundary is visible at the call site rather than buried in a 150-line body.
+
+    WHY THE LOCK IS TAKEN UNCONDITIONALLY RATHER THAN ONLY ON THE MUTATING BRANCHES. The cheap
+    version -- a read-only probe deciding whether a mutation is needed, then locking only if so --
+    requires a SECOND implementation of the decision this function already makes, and "two paths
+    that must agree" is the shape of this family's worst defects. The legitimate form is one
+    decision function evaluated twice against two snapshots, which is a real restructuring of the
+    body below and is deliberately NOT attempted here: this change must not alter what
+    reconciliation decides, only who may be deciding it at the same time.
+
+    The cost that buys is that a reconcile serializes against other reconciles. It is paid down at
+    the place it actually accumulates -- see ``reconcile_project``, which holds the lock ONCE for a
+    whole project instead of once per capability, so the common read path takes strictly FEWER
+    locks than the per-capability loop it replaces.
+
+    Raises ``lifecycle_lock.LifecycleBusy`` when another process holds the lock, and
+    ``lifecycle_lock.LifecycleIndeterminate`` when locking is unavailable. Both are FAIL-CLOSED:
+    nothing was written. A caller on a status path should catch them and report WITHOUT
+    reconciling -- ``reconcile_project`` does exactly that -- because a status read that refuses to
+    report is worse than one that says it could not self-heal this time.
+    """
+    with lifecycle_lock.exclusive(project_root):
+        return _reconcile_state_unlocked(project_root, canonical_id)
+
+
+#: The typed result of a whole-project reconciliation. ``status`` is the whole answer to whether
+#: reconciliation actually happened: a caller that reads ``results`` without checking it would
+#: treat "nobody could reconcile" as "nothing needed reconciling", which is the inversion this
+#: type exists to make hard to write by accident.
+PROJECT_RECONCILE_OK = "ok"
+PROJECT_RECONCILE_BUSY = "busy"
+PROJECT_RECONCILE_INDETERMINATE = "indeterminate"
+
+
+@dataclass(frozen=True)
+class ProjectReconcileResult:
+    """What one whole-project reconciliation pass did, and whether it ran at all."""
+    status: str
+    results: Tuple[ReconcileResult, ...]
+    #: capability_id -> the plain-language reason its own reconcile did not complete. Present
+    #: even on an ``ok`` pass: one capability failing to resolve must not silence the rest.
+    skipped: Dict[str, str]
+    #: Why the whole pass did not run, when ``status`` is not ``ok``. Empty otherwise.
+    reason: str
+
+    @property
+    def ran(self) -> bool:
+        return self.status == PROJECT_RECONCILE_OK
+
+
+def reconcile_project(
+    project_root: str, capability_ids, *,
+    timeout_s: float = 2.0,
+) -> ProjectReconcileResult:
+    """Reconcile EVERY named capability under ONE held lock and one pass.
+
+    Replaces the per-capability loop the read path used to run, and the difference is not
+    cosmetic. That loop called the reconciler once per capability, so each iteration performed its
+    own reap, its own index build, its own descriptor-set read and its own whole-file queue
+    read-modify-write: N independent read-modify-writes of the same two PROJECT-WIDE files, none
+    of them serialized against any other, including against the other iterations of its own loop.
+    One held region makes the whole pass atomic with respect to any other lock-aware process.
+
+    ``capability_ids`` IS SUPPLIED BY THE CALLER AND IS NOT DERIVED HERE, on purpose. The
+    enumeration of "which capabilities exist" already has exactly one owner; deriving it a second
+    time in this module would be a second answer to a question already answered, and would import
+    a module that imports this one. The population is therefore explicit at the call site.
+
+    THE SHORT DEFAULT TIMEOUT IS THE POINT. This runs on status reads, where the honest behaviour
+    when another process is mid-change is to stop trying and report what is on disk -- so the wait
+    is brief and the refusal is TYPED, never an exception the caller has to guess at and never a
+    hang. Reconciliation here has always been best-effort; this makes "it did not run" a fact the
+    caller can read rather than one it has to infer from an absence.
+
+    Never raises. A per-capability failure is recorded in ``skipped`` and the pass continues --
+    one capability whose module no longer resolves must not stop every other capability from
+    converging.
+    """
+    ids = [c for c in capability_ids]
+    try:
+        with lifecycle_lock.exclusive(project_root, timeout_s=timeout_s):
+            results: List[ReconcileResult] = []
+            skipped: Dict[str, str] = {}
+            for cap_id in ids:
+                try:
+                    # The nested acquisition inside this call is re-entrant and takes no second
+                    # lock -- see lifecycle_lock's own re-entrancy note. Calling the PUBLIC
+                    # reconciler rather than the unlocked body is deliberate: it keeps exactly one
+                    # reconciliation entry point, so this coordinator cannot drift from what a
+                    # single-capability caller gets.
+                    results.append(reconcile_state(project_root, cap_id))
+                except Exception as exc:  # noqa: BLE001 - one capability must not stop the pass
+                    skipped[cap_id] = f"{type(exc).__name__}: {exc}"
+            return ProjectReconcileResult(
+                status=PROJECT_RECONCILE_OK, results=tuple(results), skipped=skipped, reason="")
+    except lifecycle_lock.LifecycleBusy as exc:
+        return ProjectReconcileResult(
+            status=PROJECT_RECONCILE_BUSY, results=(), skipped={}, reason=str(exc))
+    except lifecycle_lock.LifecycleIndeterminate as exc:
+        return ProjectReconcileResult(
+            status=PROJECT_RECONCILE_INDETERMINATE, results=(), skipped={}, reason=str(exc))
+
+
+def _reconcile_state_unlocked(project_root: str, canonical_id: str) -> ReconcileResult:
+    """THE reconciliation itself. Callers use ``reconcile_state``, which holds the lock.
+
+    NOT PUBLIC, and the name says why: every source record this reads is read INSIDE the caller's
+    held region, so the decision it computes cannot have been invalidated between the read and the
+    act. Calling this directly reintroduces exactly the defect the lock exists to close -- a
+    destructive branch acting on a snapshot another process has already replaced.
+
+    Read the SSOT (``descriptor.accepted`` for ``canonical_id``, resolved via
     ``capability_identity``) and make the materialized views (the pause marker, the
     pending-migration queue) MATCH it:
 
@@ -750,6 +1127,7 @@ def reconcile_state(project_root: str, canonical_id: str) -> ReconcileResult:
 
     if accepted:
         marker_changed = _clear_paused_marker(root, identity.canonical_id)
+        _resolve_hold_in_ledger(root, identity.canonical_id)
         migration_queue_path = str(root / MIGRATION_QUEUE_REL)
         close_result = close_pending_migration_if_matched(
             identity.canonical_id, migration_queue_path, project_root=str(root),
@@ -766,7 +1144,48 @@ def reconcile_state(project_root: str, canonical_id: str) -> ReconcileResult:
 
     if migration_open_before:
         paused_op_kinds = _resolve_op_kinds(root, identity.canonical_id)
-        marker_changed = _ensure_paused_marker(root, identity.canonical_id, paused_op_kinds)
+        # ★ WORK BEING OPEN AND A PAUSE BEING REQUIRED ARE NOW TWO FACTS, NOT ONE.
+        # This branch used to re-assert the marker unconditionally, which made
+        # `migration_open` imply `pause_required` -- and because this runs on every status
+        # read (the reconcile-on-read self-heal), it also meant a marker cleared anywhere
+        # else was put straight back on the next read. A release that a subsequent read
+        # undoes is not a release, so the re-assertion consults the same composed decision
+        # the release does.
+        #
+        # THE RESTORE REQUIREMENT IS SATISFIED BY THIS SHAPE RATHER THAN BY A WATCHER: the
+        # decision is recomputed on every pass, so a contract change, a descriptor edit or a
+        # fresh revocation voids it and the marker is re-asserted on the very next read.
+        # Nothing has to notice; the fall-through IS the restore.
+        # ★ THE REAPPROVAL-DRIVEN MARKER RELEASE IS REMOVED (2026-08-21), and the reason is
+        # recorded here because the branch that stood here read as the exit and was not one.
+        #
+        # It cleared the pause marker on the strength of the operator having REQUESTED
+        # re-approval. Recording a request is not a release: the supervised trial the request
+        # asks for had not run, so the capability was un-paused BEFORE the thing that earns
+        # the pause's removal. It also consulted only the reapproval store and never the
+        # keep-disabled store, so both decisions could bind at once and each surface answered
+        # from its own half -- the machine reported a capability switched off and the project
+        # running normally, in one breath, with both deny markers gone.
+        #
+        # Two independent reviewers said remove it rather than gate it: putting a coherent
+        # reader in front of a mechanism that should not exist would authorize the mechanism.
+        # The marker now stands until a trial succeeds and acceptance clears it, which is what
+        # the marker is for.
+        #
+        # Pinned by the reconcile x decision cross-product -- the test set whose absence let
+        # this ship, since each decision module tested only its own record in isolation.
+        marker_changed = _ensure_paused_marker(root, identity.canonical_id,
+                                               paused_op_kinds)
+        # A project that predates the ledger gets one derived from its markers FIRST, so the
+        # authority describes the hold that is actually in force rather than only holds seen
+        # after this shipped. It aborts rather than understating (see its own docstring), and it
+        # is safe to attempt on every pass because it refuses outright once a ledger exists.
+        try:
+            bootstrap_hold_ledger(root, migration_queue)
+        except Exception:
+            pass
+        _record_hold_in_ledger(root, identity.canonical_id, migration_queue,
+                               paused_op_kinds)
         return ReconcileResult(
             canonical_id=identity.canonical_id, accepted=False,
             marker_present=True, migration_open=True, changed=marker_changed,
@@ -791,6 +1210,7 @@ def reconcile_state(project_root: str, canonical_id: str) -> ReconcileResult:
     released = False
     if _pause_release_is_proven(root, identity.canonical_id):
         released = _clear_paused_marker(root, identity.canonical_id)
+        _resolve_hold_in_ledger(root, identity.canonical_id)
 
     marker_present = _pause_marker_path(root, identity.canonical_id).exists() or (
         _pause_state_path(root, identity.canonical_id).exists()
@@ -1319,22 +1739,34 @@ def revoke_stale_acceptance(
     state.
     """
     root = Path(project_root).resolve()
-    stale = acceptance_hash_is_stale(
-        str(root), canonical_id, lib_dir=lib_dir, audit_log_path=audit_log_path)
+    # THE STALENESS CHECK, THE FLIP AND THE RECONCILE ARE ONE HELD REGION, and the reason is
+    # that a lock only serializes the writers that take it. This function's flip used to land
+    # OUTSIDE any lock, so a reconcile in another process could hold the lock, read
+    # ``accepted: true``, watch this flip happen underneath it, and then act on its stale read --
+    # clearing the marker, resolving the ledger hold and closing the very queue entry this flip
+    # just created. Locking only the reconcile below would have closed nothing.
+    #
+    # The staleness verdict is INSIDE the region as well, deliberately: it is read-then-act on the
+    # same descriptor the flip writes, so computing it outside would reintroduce a smaller copy of
+    # the same stale-snapshot defect. The nested ``reconcile_state`` re-enters and takes no second
+    # lock.
+    with lifecycle_lock.exclusive(str(root)):
+        stale = acceptance_hash_is_stale(
+            str(root), canonical_id, lib_dir=lib_dir, audit_log_path=audit_log_path)
 
-    note: Optional[str] = None
-    if stale:
-        index = build_capability_index(str(root))
-        identity: CapabilityIdentity = index.resolve(canonical_id, "module_stem")
-        _revoke_and_queue_retrial(
-            root, identity.aliases, identity.canonical_id, kind=RETRIAL_KIND_STALE)
-        note = STALE_ACCEPTANCE_NOTE
+        note: Optional[str] = None
+        if stale:
+            index = build_capability_index(str(root))
+            identity: CapabilityIdentity = index.resolve(canonical_id, "module_stem")
+            _revoke_and_queue_retrial(
+                root, identity.aliases, identity.canonical_id, kind=RETRIAL_KIND_STALE)
+            note = STALE_ACCEPTANCE_NOTE
 
-    reconcile = reconcile_state(str(root), canonical_id)
-    return RevocationResult(
-        canonical_id=reconcile.canonical_id, stale=stale, revoked=stale,
-        note=note, reconcile=reconcile,
-    )
+        reconcile = reconcile_state(str(root), canonical_id)
+        return RevocationResult(
+            canonical_id=reconcile.canonical_id, stale=stale, revoked=stale,
+            note=note, reconcile=reconcile,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1413,6 +1845,35 @@ class RepudiationResult:
 
 
 def repudiate_acceptance(
+    project_root: str, canonical_id: str, *,
+    operator_confirmation: Optional[str],
+    audit_log_path: Optional[str] = None,
+) -> RepudiationResult:
+    """Take an approval back, HOLDING THE PROJECT LIFECYCLE LOCK across the whole sequence.
+
+    See ``_repudiate_acceptance_unlocked`` for what it does. This wrapper exists only to hold the
+    lock, and it is a wrapper rather than an indented body so that the change adds a boundary
+    without touching a single line of the logic underneath it -- a re-indentation of a
+    hundred-line safety-critical function is a large edit dressed as a small one.
+
+    The region spans the read, the revocation, the appended event AND the reconcile, because a
+    lock that covered only the last of those would serialize nothing that matters: another
+    process's reconcile could still read ``accepted: true``, watch the revocation land, and then
+    act on its stale read.
+
+    Raises ``lifecycle_lock.LifecycleBusy`` / ``LifecycleIndeterminate``, both FAIL-CLOSED with
+    nothing written -- deliberately propagated rather than swallowed, because a withdrawal that
+    silently did not happen is the worst outcome available here.
+    """
+    with lifecycle_lock.exclusive(project_root):
+        return _repudiate_acceptance_unlocked(
+            project_root, canonical_id,
+            operator_confirmation=operator_confirmation,
+            audit_log_path=audit_log_path,
+        )
+
+
+def _repudiate_acceptance_unlocked(
     project_root: str, canonical_id: str, *,
     operator_confirmation: Optional[str],
     audit_log_path: Optional[str] = None,
@@ -1703,6 +2164,41 @@ class CompleteResult:
 
 
 def complete_migration(
+    project_root: str,
+    canonical_id: str,
+    copy_run_proof_ref: str,
+    operator_receipt_ref: str,
+    *,
+    descriptor_set_path: Optional[str] = None,
+    lib_dir: Optional[Path] = None,
+    audit_log_path: Optional[str] = None,
+    capability_module_path: Optional[str] = None,
+) -> CompleteResult:
+    """Accept a capability for live use and make its views coherent, HOLDING THE PROJECT
+    LIFECYCLE LOCK across the whole sequence.
+
+    See ``_complete_migration_unlocked`` for what it does. A wrapper rather than an indented body
+    for the same reason as the two above: it adds a boundary without editing a line of the logic.
+
+    This is the direction that matters most of the three. It moves a capability INTO live
+    authorization, so a concurrent revocation landing between its evidence check and its flip
+    would leave the flip standing on a verdict that is no longer true -- authorization granted
+    against state that had already been withdrawn.
+
+    Raises ``lifecycle_lock.LifecycleBusy`` / ``LifecycleIndeterminate``, both FAIL-CLOSED with
+    nothing written. Refusing to grant is the safe direction, so these propagate.
+    """
+    with lifecycle_lock.exclusive(project_root):
+        return _complete_migration_unlocked(
+            project_root, canonical_id, copy_run_proof_ref, operator_receipt_ref,
+            descriptor_set_path=descriptor_set_path,
+            lib_dir=lib_dir,
+            audit_log_path=audit_log_path,
+            capability_module_path=capability_module_path,
+        )
+
+
+def _complete_migration_unlocked(
     project_root: str,
     canonical_id: str,
     copy_run_proof_ref: str,
@@ -2337,9 +2833,37 @@ def check_completion(project_root: str, canonical_id: str) -> CompletionResult:
         if _entry is None:
             continue
         try:
-            _state = _ext_write_state.classify_bespoke_writer_entry(str(root), _entry)
-            bypass_next_step_by_relpath[_relpath] = state_actions.instruction_for_state(
-                state_actions.writer_state_key(_state), _relpath)
+            # KIND FIRST, THEN STATE -- and the order is the whole correction.
+            #
+            # This queue is shared by every remediation this package records, not only
+            # bespoke writers. `is_bypass_writer_entry`'s own docstring states the rule:
+            # it is "what every caller must consult BEFORE asking the registry for a way
+            # out -- the registry answers for a writer's STATE, and an entry that is not a
+            # writer at all has no writer state to answer for." This loop asked the
+            # registry first, so an entry recording that the upgrade safety check itself
+            # could not finish -- whose `writer_relpath` deliberately points at the queue
+            # FILE, to trip the blocking predicate -- was handed the bypass rebuild route:
+            # rebuild `agents/handoffs/pending_migrations.json` "so it routes through the
+            # sanctioned bulk path", and scan it. Meaningless, and addressed to the queue
+            # rather than to a writer.
+            #
+            # A non-writer entry gets its OWN recorded next step, authored where the entry
+            # is written, which is the one thing the registry cannot know. This is the
+            # SAME branch the health surface's `descriptions` view already takes, reached
+            # through the same two shared predicates -- not a second copy of the rule.
+            #
+            # BLOCKING IS UNTOUCHED. `bypass_writer_relpaths` and `bypass_read_error` are
+            # already fixed above and nothing here may reach them, so what an entry blocks
+            # is still decided without consulting its kind. Only what the operator READS
+            # is chosen here -- precision about kind is a presentation affordance, never a
+            # safety input.
+            if _ext_write_state.is_bypass_writer_entry(_entry):
+                _state = _ext_write_state.classify_bespoke_writer_entry(str(root), _entry)
+                bypass_next_step_by_relpath[_relpath] = state_actions.instruction_for_state(
+                    state_actions.writer_state_key(_state), _relpath)
+            else:
+                bypass_next_step_by_relpath[_relpath] = \
+                    _ext_write_state.describe_blocking_entry(_entry)
         except Exception:  # noqa: BLE001 -- fail-closed to a person, never a repair.
             bypass_next_step_by_relpath[_relpath] = \
                 state_actions.route_for_unclassified_state(_relpath)

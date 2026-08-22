@@ -239,8 +239,25 @@ from uuid import uuid4
 from external_write import trial_eligibility
 from external_write.adapter_registry import get_dispatch
 from external_write.operations import Operation, Result
+# `proof_hash` and `run_envelope` are imported at MODULE SCOPE deliberately, and
+# it was verified rather than assumed that neither closes an import cycle back to
+# this module: measured over TOP-LEVEL import statements only, neither reaches
+# this module by any path, against non-empty controls in the same run (`adapters`
+# and `trial_journal` both do reach it). An earlier graph that counted
+# function-local imports too reported a cycle for `run_envelope` -- that route is
+# a deferred import inside a function and does not exist at package load.
+#
+# The three names taken from them are the package's ONE derivation of each
+# digest. The window identity built below must come from the same functions the
+# trial's own proof artifact and the sanctioned run path already use: a second
+# implementation of a digest is two things that can drift apart.
+from external_write.proof_hash import (
+    ProofHashError, compute_contract_hash, compute_implementation_hash,
+)
+from external_write.run_envelope import compute_reviewed_set_digest
 from external_write.write_gate import (
-    DRY_RUN_TARGET, LIVE_BOUNDED_TEST_TARGETS, TRIAL_TARGET, InvocationLedger,
+    DEFAULT_LEDGER_DIR, DRY_RUN_TARGET, LIVE_BOUNDED_TEST_TARGETS, TRIAL_TARGET,
+    InvocationLedger, LedgerScope, PersistentInvocationLedger,
     evaluate_write_gate, resolve_effective_target,
 )
 
@@ -258,6 +275,18 @@ EXECUTION_INTENTS: Tuple[str, ...] = (EXECUTION_INTENT_ORDINARY,
 # The machine-readable name this module stamps into its own refusal details, in
 # the convention `write_gate` already established with "write_gate_v1".
 AUTHORIZATION_GATE_NAME = "write_authorization_v1"
+
+# Typed conditions for the three refusals this layer owns over the trial's
+# blast-radius counter store. Named constants rather than sentences, for the
+# reason every other refusal in this package carries one: a caller must not have
+# to parse prose to learn which check refused.
+CONDITION_TRIAL_LEDGER_INJECTED = "trial_counter_store_injected"
+CONDITION_TRIAL_CAPABILITY_ID_ABSENT = "trial_capability_identity_absent"
+CONDITION_TRIAL_WINDOW_IDENTITY_UNDERIVABLE = "trial_window_identity_underivable"
+# The typed hold policy's refusal. One condition, not one per cause: the causes are
+# named in the sentence, and a caller deciding what to do next needs only to know that
+# something on record forbids the trial.
+CONDITION_TRIAL_HOLD_FORBIDS = "trial_forbidden_by_recorded_hold"
 
 # `TRIAL_TARGET` — the ONE target a trial may run against — is deliberately narrower
 # than the gate's `LIVE_BOUNDED_TEST_TARGETS`, which this does NOT redefine.
@@ -413,6 +442,12 @@ class AuthorizedPlan:
     trial_verdict: Any = None
     recovery_capsules: Any = None
     attempt_id: Optional[str] = None
+    # The window identity this authorization's counter store is filed under --
+    # the SAME `LedgerScope` object, not a copy of its parts. Carried so the
+    # write-ahead journal can state it without deriving anything: two
+    # representations, one constructor. `None` for the ordinary intent, which
+    # constructs no store.
+    ledger_scope: Any = None
     issued_by: InitVar[Any] = None
 
     def __post_init__(self, issued_by: Any) -> None:
@@ -669,7 +704,9 @@ def authorize_operation(op: Operation, receipt: Any, *,
                         paused_root: Optional[str] = None,
                         capability_id: Optional[str] = None,
                         bound_surface: Optional[str] = None,
-                        run_ceiling: Optional[int] = None) -> Authorization:
+                        run_ceiling: Optional[int] = None,
+                        ledger_dir: Optional[str] = None,
+                        project_root: Optional[str] = None) -> Authorization:
     """Decide whether `op` may execute, and under what plan. The ONE
     authorization implementation in this package; a second copy of any part of
     it is the defect, not a convenience.
@@ -710,7 +747,31 @@ def authorize_operation(op: Operation, receipt: Any, *,
     ----------
     op / receipt / target / descriptor_set / cap_ledger / clock:
         exactly as `adapters.run_operation` documents them — this function is
-        where those arguments were always consumed.
+        where those arguments were always consumed. ONE EXCEPTION, and it is a
+        contract change rather than a nuance: **under the TRIAL intent a
+        supplied `cap_ledger` is REFUSED.** The trial's blast-radius counter
+        store is CONSTRUCTED here, from a window identity derived here,
+        because a caller that brings its own store can bring one that starts
+        from nothing — and a limit that restarts on every invocation is the
+        same as no limit. A type check would not hold the property: a
+        conforming persistent store pointed at a FRESH DIRECTORY resets the
+        count just as completely, so what is required is construction
+        authority, not class membership. Refused rather than silently
+        ignored — an argument quietly discarded leaves its caller believing it
+        controls the window. The ORDINARY intent is unchanged: its store is
+        still the caller's, because the gate's own live-target durability
+        check already refuses a process-local one there, and a trial never
+        reaches that check.
+    ledger_dir:
+        where the trial's durable counter record is kept. DATA, never
+        authority — the same distinction, and the same reason, as
+        `paused_root` below: a caller (a test, above all) must be able to
+        avoid ambient project state without being handed the count itself.
+        `None` — the default and what every production caller passes —
+        resolves to the package's own `DEFAULT_LEDGER_DIR`, exactly as the
+        sanctioned run path resolves it, so there is one answer to where these
+        records live rather than two. Nothing is constructed for the ordinary
+        intent, so it is unused there.
     intent:
         `EXECUTION_INTENT_ORDINARY` (the default, and every pre-existing
         behavior) or `EXECUTION_INTENT_TRIAL`.
@@ -833,7 +894,44 @@ def authorize_operation(op: Operation, receipt: Any, *,
     # the trial TARGET and any other intent.
     verdict = None
     attempt_id = None
+    trial_ledger_scope = None
     if intent == EXECUTION_INTENT_TRIAL:
+        # CONSTRUCTION AUTHORITY over the blast-radius counter store, and the
+        # refusal comes FIRST in this branch because it depends on nothing else
+        # being right and it consumes nothing.
+        #
+        # WHY THIS IS NOT A TYPE CHECK. Requiring a disk-backed CLASS would leave
+        # the property unheld: a caller can construct a perfectly conforming
+        # persistent store against a FRESH DIRECTORY, which resets the count as
+        # completely as an in-memory one. So the property required is
+        # construction authority, not class membership -- this function builds
+        # the store, from an identity it derives itself, below.
+        #
+        # WHY REFUSE RATHER THAN IGNORE. Silently discarding the argument would
+        # leave the caller believing it controls the window when it does not,
+        # which is a surface asserting more than its inputs support -- the defect
+        # class this whole family is about. A caller may still say WHERE the
+        # record lives (`ledger_dir`), for exactly the reason `paused_root`
+        # exists; it may never say what the count is.
+        #
+        # WHY THE TRIAL BRANCH ONLY. The ordinary path is untouched: the gate's
+        # own live-target durability check already refuses a process-local store
+        # there. A trial never reaches that check, because its effective target
+        # is not the live one and the gate cannot tell a journaled trial from a
+        # direct call naming the same target -- execution intent is deliberately
+        # not a parameter of the gate, and this is the one-layer-up move that
+        # keeps it that way.
+        if cap_ledger is not None:
+            return _refuse(
+                "trial refused: this trial supplied its own record of how much "
+                "of the capability's limit has been used, and that record has to "
+                "be the one the system keeps rather than one the caller brings. "
+                "A supplied record can start from nothing -- and a limit that "
+                "starts again on every run is the same as having no limit. "
+                "Nothing was written. Fix step: run the trial through its own "
+                "entrypoint without supplying a usage record; if the record has "
+                "to be kept somewhere specific, name the DIRECTORY instead.",
+                condition=CONDITION_TRIAL_LEDGER_INJECTED, op_kind=op.op_kind)
         if resolved != TRIAL_TARGET:
             # Refused immediately rather than reported alongside the preflight's
             # own grounds: the target is chosen by the kernel-driven trial
@@ -855,6 +953,70 @@ def authorize_operation(op: Operation, receipt: Any, *,
                 op_kind=op.op_kind, requested_target=target,
                 resolved_target=resolved, trial_target=TRIAL_TARGET)
 
+        # `capability_id` is REQUIRED here rather than at the gate, and the
+        # difference is real: the gate refuses an absent one at the point a
+        # descriptor would be selected, which is downstream of everything below.
+        # A window identity with a blank part still hashes to a perfectly
+        # plausible digest, so it is refused before anything is filed under it --
+        # and it is refused BEFORE the hold policy below, because that policy's
+        # per-capability half needs a real identity to join on. With a blank one
+        # every entry reads as somebody else's and only the project-wide half
+        # could fire, which is an arm that establishes less than it appears to.
+        if not (isinstance(capability_id, str) and capability_id.strip()):
+            return _refuse(
+                "trial refused: the trial did not say which capability it is "
+                "running for, and the record of how much of that capability's "
+                "limit has been used is filed under that name. Nothing was "
+                "written. Fix step: run the trial through its own entrypoint, "
+                "which supplies the capability's identity from the capability's "
+                "own module.",
+                condition=CONDITION_TRIAL_CAPABILITY_ID_ABSENT,
+                op_kind=op.op_kind)
+
+        # THE TYPED HOLD POLICY, consulted HERE: above the gate, at the layer where
+        # `intent` lives and is already validated.
+        #
+        # PLACEMENT. Not at the gate -- `evaluate_write_gate` takes no `intent`, and
+        # adding one is a standing prohibition the design review upheld; a gate-resident
+        # rule could only key on the TARGET, which is the exact shape a prior
+        # refutation killed. And not in the trial driver either, even though that is
+        # today the only production caller carrying this intent: the gate's own comment
+        # states the rule against itself -- "'No production caller today' is not a
+        # durable safety argument" -- so the check belongs where the intent is, not
+        # where the intent currently comes from.
+        #
+        # ORDER. After the caller-contract refusals above (an injected store, a target
+        # this protocol does not own) and BEFORE the eligibility preflight and the
+        # gate, so a project-state refusal never arrives dressed as an adapter problem
+        # and never consumes a blast-radius slot.
+        #
+        # THE REFUSAL ANSWER, NEVER THE ADMISSION ANSWER. `refused` asks *is anything
+        # on record forbidding a trial here?*; `admitted` asks *is there a lapsed
+        # approval to re-earn?*. They are not complements. A brand-new capability
+        # seeking its FIRST acceptance has nothing queued, so it is not admitted and is
+        # not forbidden -- and keying this on `admitted` would refuse the one trial a
+        # new capability cannot become acceptable without. `reason` is relayed, never
+        # parsed: the boolean is the decision.
+        #
+        # LOCAL IMPORT, and it is the package's own idiom for exactly this cycle rather
+        # than an evasion. Measured over top-level imports only, `hold_classification`
+        # reaches this module through `lifecycle_state -> operator_acceptance ->
+        # state_actions -> trial_journal`, so a module-scope import here would close a
+        # cycle at package load. Two siblings already break the same kind of cycle the
+        # same way (`lifecycle_state`'s deferred `capability_health`; `run_envelope`'s
+        # deferred `adapters`). An ImportError here PROPAGATES rather than refusing --
+        # a gate that cannot load is not a refusable input, which is the distinction
+        # this function's own docstring already draws for the preflight.
+        from external_write import hold_classification
+
+        holds = hold_classification.trial_admission(
+            project_root if project_root is not None else ".", capability_id)
+        if holds.refused:
+            return _refuse(
+                f"trial refused: {holds.reason}",
+                condition=CONDITION_TRIAL_HOLD_FORBIDS, op_kind=op.op_kind,
+                hold=holds.hold)
+
         verdict = trial_eligibility.check_trial_eligibility(
             op.op_kind, planned_units or (), recovery_capsules)
         if not verdict.eligible:
@@ -872,6 +1034,54 @@ def authorize_operation(op: Operation, receipt: Any, *,
         # else. It is what the write-ahead journal is named for, so spending
         # this authorization becomes a durable fact rather than an in-memory one.
         attempt_id = _mint_attempt_id()
+
+        # THE WINDOW IDENTITY, DERIVED HERE. Six parts, all of them either
+        # kernel-minted or read off a declaration; none of them supplied by the
+        # operation.
+        #
+        # `run_id` carries the ATTEMPT. The window IS this attempt, and the
+        # minted value already reads `trial-<stamp>-<hex>`, so the record on disk
+        # says on its face that it belongs to a trial rather than to a run --
+        # without inventing a prefix convention a reader would then have to
+        # parse. Verified before choosing it: nothing joins a ledger record's own
+        # `run_id` back to a run envelope for any safety decision, and the health
+        # reader names a record's owner from the payload with no run record in
+        # hand, which is exactly what makes this record the durable statement of
+        # which capability a completed trial ran for.
+        #
+        # A ProofHashError here is a REFUSAL, not a propagated exception, and the
+        # distinction is deliberate. These digests are taken over the operator's
+        # own files and registrations, so a missing dependency module or an
+        # unregistered verifier is an ordinary project state -- a refusable input
+        # -- rather than this gate failing to run. What must never happen is the
+        # identity resolving to a blank or partial value, and it cannot: the
+        # scope refuses to exist that way and this arm refuses before it is asked
+        # to.
+        try:
+            trial_ledger_scope = LedgerScope(
+                run_id=attempt_id,
+                capability_id=capability_id,
+                op_kind=op.op_kind,
+                contract_hash=compute_contract_hash(op.op_kind),
+                implementation_hash=compute_implementation_hash(op.op_kind),
+                reviewed_set_digest=compute_reviewed_set_digest(
+                    [{"unit_id": unit.unit_id} for unit in planned_units]),
+            )
+        except (ProofHashError, ValueError, TypeError, OSError) as exc:
+            return _refuse(
+                "trial refused: the system could not build a complete "
+                "description of what this trial is allowed to spend against, so "
+                "its usage could not be tracked and nothing was written. Fix "
+                "step: rebuild this capability, then run the trial again.",
+                condition=CONDITION_TRIAL_WINDOW_IDENTITY_UNDERIVABLE,
+                op_kind=op.op_kind, cause=repr(exc))
+
+        # ONE constructor, the same one the sanctioned run path uses. `ledger_dir`
+        # is resolved exactly as the run path resolves it, so there is one answer
+        # to where these records live and not two.
+        cap_ledger = PersistentInvocationLedger(
+            trial_ledger_scope,
+            ledger_dir=ledger_dir if ledger_dir is not None else DEFAULT_LEDGER_DIR)
 
     elif resolved == TRIAL_TARGET:
         # THE CONVERSE of the check directly above, and it is a different rule
@@ -939,8 +1149,20 @@ def authorize_operation(op: Operation, receipt: Any, *,
     # GATED OPERATIONS ONLY. `evaluate_write_gate` permits an ungated op BEFORE
     # target resolution, the cap and the ledger, so for the five of ten shipped
     # `op_kind`s whose contract is `reversible_external` without
-    # `requires_accepted_phase` the live-bounded branch is never reached and a
-    # trial of one enforces no limit at all. See this module's docstring.
+    # `requires_accepted_phase` the live-bounded branch is never reached.
+    #
+    # ~~and a trial of one enforces no limit at all.~~ **THAT HALF IS NO LONGER
+    # TRUE and is struck rather than deleted**, because a comment that describes a
+    # mechanism after the mechanism changed is a defect this package has shipped
+    # before. The gate now decides accounting separately from authority: any
+    # operation whose effective target reaches the real outside resource --
+    # which every trial target does -- must arrive at a ceiling, and one that
+    # reaches the reserve transition with no ceiling of any kind is REFUSED
+    # rather than permitted uncounted. So a trial of a reversible op_kind with no
+    # declared cap now refuses instead of running unbounded. The first clause
+    # above still holds: the live-bounded FUNNEL is still not reached, so no
+    # descriptor is selected and no acceptance is required -- only the count is
+    # now mandatory. See this module's docstring and the gate's own step 3.
     # `run_ceiling` is a PASS-THROUGH and nothing here reads it. It is the units
     # the operator's approval granted for this run, named by the sanctioned run
     # path off its own disk-authoritative envelope; the gate's one reserve
@@ -952,7 +1174,8 @@ def authorize_operation(op: Operation, receipt: Any, *,
         op, target=target, descriptor_set=descriptor_set,
         cap_ledger=cap_ledger, clock=clock, n_units=n_units,
         paused_root=paused_root, capability_id=capability_id,
-        bound_surface=bound_surface, run_ceiling=run_ceiling)
+        bound_surface=bound_surface, run_ceiling=run_ceiling,
+        project_root=project_root)
     if not decision.permitted:
         return Authorization(authorized=False, refusal=decision.refusal)
 
@@ -977,5 +1200,6 @@ def authorize_operation(op: Operation, receipt: Any, *,
             recovery_capsules=(recovery_capsules
                                if intent == EXECUTION_INTENT_TRIAL else None),
             attempt_id=attempt_id,
+            ledger_scope=trial_ledger_scope,
             issued_by=_ISSUED_BY_AUTHORIZE,
         ))

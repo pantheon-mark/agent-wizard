@@ -255,6 +255,12 @@ class TheGateNamesTheConditionAndNotARepair(unittest.TestCase):
                     write_gate.Operation(surface="demo", op_kind=OP_KIND,
                                          batch_id="b1"),
                     descriptor_set=_descriptor(), target="live",
+                    # The RUNNING capability's identity, which the one production caller
+                    # always supplies. A hold is now the held capability's rather than the
+                    # op_kind's, so a gate call that names nobody is refused for a
+                    # DIFFERENT reason (`hold_identity_absent`) and would never reach the
+                    # paused sentence this test is about.
+                    capability_id=CAP_ID,
                     paused_root=str(root / PAUSED_DIR_REL))
                 self.assertFalse(decision.permitted)
                 # WHICH refusal — see the helper above for why this is load-bearing

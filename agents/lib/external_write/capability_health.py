@@ -309,6 +309,7 @@ from external_write.capability_identity import (  # noqa: E402
 from external_write.lifecycle_state import (  # noqa: E402
     acceptance_hash_is_stale,
     is_retrial_family_entry,
+    reconcile_project,
     reconcile_state,
     ReconcileStateError,
 )
@@ -353,6 +354,29 @@ HEALTH_OPERATOR_DISABLED = "operator_disabled"
 # scripts/lib/test_external_write_write_gate.py
 # (TestPausedMechanismsDirAntiDrift).
 # ---------------------------------------------------------------------------
+
+# Reserved base-descriptor id prefix — DUPLICATED from
+# capability_descriptor_registry.BASE_DESCRIPTOR_ID_PREFIX (not importable here) and pinned equal
+# by test, exactly as `capability_registration` and `acceptance_ceremony` already do. A base entry
+# is a placeholder recording that a built-in op EXISTS and is unaccepted; it is NEVER a real
+# capability.
+#
+# WHY THIS MODULE NEEDED IT, and it is the whole reason the constant is here rather than assumed:
+# this was the ONE module in the package without it. It therefore enumerated the three base
+# sentinels a fresh writes-back emit writes, found each had no source file, and reported them as
+# RED capabilities — so every freshly emitted project read `overall: red` /
+# `normal_status_allowed: False` from its first health check. That was not a withheld all-clear
+# pending acceptance (`accepted` is never consulted on that branch); it was PERMANENT, because
+# `capability_registration` and `acceptance_ceremony` both refuse `__builtin__:` ids BY NAME, so
+# no rebuild, trial or acceptance could ever clear it. An operator taught on day one that `red`
+# is unactionable is the enabling condition for every narration failure recorded against this
+# project — softening a status nobody can act on is a rational response to it.
+#
+# THE EXEMPTION IS NARROW AND ITS BOUND IS TESTED IN BOTH DIRECTIONS: a base sentinel produces no
+# capability record; a REAL declared capability with no source file still reads red. It also does
+# NOT touch the coverage gate these sentinels exist to satisfy — that gate reads the descriptor
+# file directly and is unaffected by what health enumerates.
+BASE_DESCRIPTOR_ID_PREFIX = "__builtin__:"
 
 CAPABILITIES_DIR_REL = "agents/capabilities"
 CAPABILITY_FILE_SUFFIX = "_capability.py"
@@ -1011,10 +1035,21 @@ def _is_paused(project_root: Path, capability_id: str,
 def _settled_keep_disabled_ids(project_root: Path) -> Set[str]:
     """The capability ids whose waiting decision the operator has terminally settled.
 
-    FAIL-CLOSED BY EMPTINESS, and that is the whole of it. This set can only ever REMOVE a red
-    verdict — never add a green one — so an existing-but-unreadable decision store resolving to
-    the EMPTY set leaves every capability exactly as red as it was before this existed. There
-    is no direction in which an unreadable store makes something wrongly green.
+    FAIL-CLOSED BY EMPTINESS, and that is the whole of it. An existing-but-unreadable decision
+    store resolving to the EMPTY set leaves every capability exactly as red as it was before
+    this existed. There is no direction in which an unreadable store makes something wrongly
+    green.
+
+    ★ THE SENTENCE THAT USED TO BE HERE IS CORRECTED RATHER THAN DELETED. It read: *"This set
+    can only ever REMOVE a red verdict — never add a green one."* The first half no longer
+    holds. This set now also turns a **green** verdict into ``operator_disabled``, for a
+    capability the operator settled off whose pause marker is absent — previously that
+    capability read green, because the verdict arm required marker presence as well as the
+    decision. The direction is CONSERVATIVE (nothing becomes green that was not; something
+    stops being green that should not have been), and the emptiness guarantee above is
+    unchanged: an unreadable store still yields the empty set and still cannot green anything.
+    Corrected in place because the next reader, finding the comment and the code disagreeing,
+    would otherwise restore the marker conjunct to make the comment true again.
 
     ★ IT DELIBERATELY DOES NOT RAISE A read_error, AND THAT IS A CORRECTION MEASURED RATHER
     THAN ASSUMED. It did, at first, folded into every capability's ``state_read_error``. A
@@ -1296,7 +1331,14 @@ def check_capabilities(project_root: Any) -> List[Dict[str, Any]]:
             continue
         resolved_descriptor_ids.add(identity.canonical_id)
 
-    all_ids = sorted(resolved_descriptor_ids | set(source_files))
+    # Base sentinels are filtered HERE, at the one place the id set is built, rather than
+    # skipped inside each consumer loop — a second copy of this rule would be the defect this
+    # package keeps re-finding. See BASE_DESCRIPTOR_ID_PREFIX above for why they must not be
+    # enumerated as capabilities.
+    all_ids = sorted(
+        cap_id for cap_id in (resolved_descriptor_ids | set(source_files))
+        if not cap_id.startswith(BASE_DESCRIPTOR_ID_PREFIX)
+    )
 
     records: List[Dict[str, Any]] = []
     if descriptor_enumeration_degraded:
@@ -1415,7 +1457,20 @@ def check_capabilities(project_root: Any) -> List[Dict[str, Any]]:
                           or acceptance_stale)
             if red_causes or pending_migration:
                 health = "red"
-            elif paused and cap_id in settled_ids:
+            # ★ THE OPERATOR'S DECISION IS THE AUTHORITY, AND A MARKER FILE IS NOT ITS
+            # CO-AUTHOR. This arm required BOTH a settled decision and a pause marker on
+            # disk. `settled_ids` already comes from the operator's own decision store, so
+            # conjoining it with marker presence let a file decide a fact it does not own --
+            # and the fall-through arm below reads `green` when nothing is paused, so a
+            # capability the operator had switched off could read GREEN the moment its
+            # marker was absent. Measured, not theorised: with a settled decision and the
+            # markers removed, this reported `green` while a still-paused sibling in the
+            # same run reported `red`.
+            #
+            # It is latent rather than live TODAY only because the status surface re-creates
+            # the marker it reads; a test pins that self-heal, because a design that clears
+            # a consent marker has to survive it.
+            elif cap_id in settled_ids:
                 health = HEALTH_OPERATOR_DISABLED
                 operator_message = _operator_disabled_message(cap_id)
             else:
@@ -1471,8 +1526,24 @@ def check_capabilities_with_self_heal(project_root: Any) -> List[Dict[str, Any]]
     ``check_capabilities`` returns, computed AFTER every self-heal attempt has already run (or
     been silently skipped, on a filesystem/state that would not permit it)."""
     root = Path(project_root)
-    for cap_id in _capability_source_files(root):
-        _attempt_self_heal(root, cap_id)
+    # ONE held region for the whole project, not one per capability.
+    #
+    # This used to call the reconciler once per capability. Each of those calls performed its own
+    # reap, its own index build, its own descriptor-set read and its own whole-file rewrite of the
+    # PROJECT-WIDE migration queue -- so N capabilities meant N independent read-modify-writes of
+    # the same two shared files, unserialized against each other and against every other process.
+    # ``reconcile_project`` holds the lifecycle lock once and runs the same per-capability
+    # reconciliation inside it, which is strictly FEWER lock acquisitions than the loop it
+    # replaces, not more.
+    #
+    # Still fail-safe, and now fail-safe with a REASON. A busy or unavailable lock returns a typed
+    # status instead of raising, and this read reports what is on disk rather than refusing to
+    # report -- the same posture ``_attempt_self_heal`` had, except that "it did not run" is now a
+    # fact the caller could read instead of one indistinguishable from "nothing needed doing".
+    try:
+        reconcile_project(str(root), list(_capability_source_files(root)))
+    except Exception:  # noqa: BLE001 - fail-safe; a read must never hard-error over an attempted write
+        pass
     return check_capabilities(root)
 
 
@@ -1882,7 +1953,19 @@ def overall_status(project_root: Any = ".") -> Dict[str, Any]:
             # (`.wizard/paused-mechanisms/<id>`) does not exist on disk, and naming
             # one half of the pair meant an operator who did exactly what it said
             # was left with the block still in place.
-            _entry["action"] = bypass_actions_by_mechanism_id.get(
+            #
+            # THE KIND-AWARE MAP, not the blind one. `actions` answers "the way out of
+            # this WRITER's state" and is correct wherever the entry really is a
+            # bespoke-writer bypass -- where the two maps hold the SAME string, so this
+            # surface is byte-unchanged for that case. For anything else sharing this
+            # queue there is no writer state to answer for, and the blind map handed a
+            # suppression the bypass rebuild route: rebuild
+            # `agents/handoffs/pending_migrations.json` "so it routes through the
+            # sanctioned bulk path". That is the queue, not a writer.
+            #
+            # The relpath-keyed pair above already drew this distinction; the
+            # mechanism_id-keyed side had only the blind half wired to a consumer.
+            _entry["action"] = bypass_descriptions_by_mechanism_id.get(
                 _mech_id,
                 state_actions.route_for_stale_pause_record(
                     str(_ev["entrypoint_relpath"]),

@@ -67,9 +67,11 @@ from external_write.run_envelope import (  # noqa: E402
     RUN_STATE_PENDING,
     RUN_STATE_EXECUTING,
     RUN_STATE_FINALIZED,
+    RUN_STATE_ABANDONED,
     RECOVERABLE_BY_SYSTEM,
     NOT_RECOVERABLE_BY_SYSTEM,
     ResumeAuthorization,
+    abandon_run,
     append_tranche,
     authorize_resume,
     compute_reviewed_set_digest,
@@ -2887,6 +2889,226 @@ class TestTheEnvelopesIdentityIsBoundToTheOperationItRuns(unittest.TestCase):
                 [self._entry("absent_from_this_project")])
             self.assertEqual(control.status, "written", control.detail)
             self.assertEqual(len(client2.write_calls), 2)
+
+
+class TestRunStateSpendabilityIsAPositiveAllowlist(unittest.TestCase):
+    """`is_spendable`'s run_state test must be a POSITIVE allowlist, not a
+    denylist on FINALIZED.
+
+    Its docstring says "Every check defaults to refuse", and that is true of
+    every field it reads EXCEPT run_state: the shipped form is
+    ``if self.run_state == RUN_STATE_FINALIZED: return False``, so any state
+    that is not literally FINALIZED falls through to spendable. A terminal
+    state added later is therefore spendable the moment it exists, silently --
+    which is why both vendors made the allowlist a condition of adding one, and
+    not a tidy-up to follow it.
+
+    The flip is BEHAVIOUR-PRESERVING over the three shipped states, and the
+    first test pins that so the change cannot be mistaken for a narrowing.
+    """
+
+    def setUp(self):
+        _register_field_contract()
+
+    def tearDown(self):
+        _unregister_field_contract()
+
+    def _spendable(self, d):
+        res = mint_run_envelope(
+            run_id="run-allowlist", capability_id="cap:test", op_kind=FIELD_OP,
+            contract_hash="ch-abc", implementation_hash="ih-abc",
+            reviewed_set=_reviewed_set(3), population_count=15000,
+            stratification_summary={"status_change": 3},
+            operator_approval_verbatim="yes, apply these three changes",
+            consent_sentence_shown="Apply 3 reversible status changes.",
+            approved_at="2026-07-19T22:45:48Z", envelope_dir=d)
+        self.assertTrue(res.accepted, res.reason)
+        return res.envelope
+
+    def test_the_three_shipped_states_keep_their_current_verdicts(self):
+        """Behaviour-preserving control. If any of these three moves, the
+        allowlist was written with the wrong membership."""
+        with tempfile.TemporaryDirectory() as d:
+            env = self._spendable(d)
+            for state, expected in ((RUN_STATE_PENDING, True),
+                                    (RUN_STATE_EXECUTING, True),
+                                    (RUN_STATE_FINALIZED, False)):
+                with self.subTest(run_state=state):
+                    self.assertIs(
+                        dataclasses.replace(env, run_state=state).is_spendable(),
+                        expected)
+
+    def test_an_unrecognised_run_state_is_NOT_spendable(self):
+        """The property the denylist cannot hold. Constructed by `replace` on
+        purpose: `_from_disk_dict` would coerce an unknown value through
+        `_resolve_run_state`, so going through disk would test the coercion
+        rather than `is_spendable`'s own default."""
+        with tempfile.TemporaryDirectory() as d:
+            env = self._spendable(d)
+            self.assertTrue(env.is_spendable(), "fixture premise")
+            unknown = dataclasses.replace(
+                env, run_state="a_state_this_release_does_not_know")
+            self.assertFalse(
+                unknown.is_spendable(),
+                "an unrecognised run_state must default to NOT spendable -- "
+                "otherwise every future terminal state is spendable on arrival")
+
+
+class TestAbandonRunIsATerminalConsentWithdrawal(unittest.TestCase):
+    """A run that cannot be finished must have a sanctioned close-out, and it
+    must NOT be `finalize_run`.
+
+    `finalize_run`'s only non-test caller sits inside `run_sanctioned_bulk` and
+    is reached only on a fully completed run, so an unfinishable run previously
+    had no exit at all -- while a pre-apply fence can hold an upgrade until an
+    open run is finished. Exposing `finalize_run` was the register's own named
+    remedy and is refused: it would record an abandoned run as COMPLETED,
+    making an aborted run indistinguishable from a successful one.
+    """
+
+    def setUp(self):
+        _register_field_contract()
+
+    def tearDown(self):
+        _unregister_field_contract()
+
+    def _mint(self, d, run_id="run-ab"):
+        res = mint_run_envelope(
+            run_id=run_id, capability_id="cap:test", op_kind=FIELD_OP,
+            contract_hash="ch-abc", implementation_hash="ih-abc",
+            reviewed_set=_reviewed_set(3), population_count=15000,
+            stratification_summary={"status_change": 3},
+            operator_approval_verbatim="yes, apply these three changes",
+            consent_sentence_shown="Apply 3 reversible status changes.",
+            approved_at="2026-07-19T22:45:48Z", envelope_dir=d)
+        self.assertTrue(res.accepted, res.reason)
+        return res.envelope
+
+    def test_an_abandoned_run_is_not_spendable(self):
+        """The property the positive allowlist exists to guarantee. If
+        `is_spendable` were still a denylist on FINALIZED this would pass as
+        spendable, which is why the allowlist landed first."""
+        with tempfile.TemporaryDirectory() as d:
+            env = self._mint(d)
+            self.assertFalse(
+                dataclasses.replace(env, run_state=RUN_STATE_ABANDONED)
+                .is_spendable())
+
+    def test_abandoning_records_the_operators_own_words_and_a_time(self):
+        with tempfile.TemporaryDirectory() as d:
+            self._mint(d)
+            res = abandon_run(
+                "run-ab", operator_confirmation="I'm stopping this one.",
+                envelope_dir=d)
+            self.assertTrue(res.accepted, res.reason)
+            reloaded = load_run_envelope("run-ab", envelope_dir=d)
+            self.assertEqual(reloaded.run_state, RUN_STATE_ABANDONED)
+            self.assertEqual(reloaded.abandonment_confirmation,
+                             "I'm stopping this one.")
+            self.assertTrue(reloaded.abandoned_at, "must record WHEN")
+            self.assertFalse(reloaded.is_spendable())
+
+    def test_an_abandoned_run_can_never_be_finalized(self):
+        """`finalize_run` requires `is_spendable()`, so the allowlist makes this
+        hold without a second check -- an abandoned run can never be recorded
+        as completed."""
+        with tempfile.TemporaryDirectory() as d:
+            self._mint(d)
+            abandon_run("run-ab", operator_confirmation="stop", envelope_dir=d)
+            finalize_run("run-ab", envelope_dir=d)
+            self.assertEqual(
+                load_run_envelope("run-ab", envelope_dir=d).run_state,
+                RUN_STATE_ABANDONED,
+                "finalize_run must not be able to overwrite an abandonment")
+
+    def test_a_blank_confirmation_refuses_and_writes_nothing(self):
+        """A machine must never write an affirmative a human owes."""
+        with tempfile.TemporaryDirectory() as d:
+            self._mint(d)
+            for blank in ("", "   ", None):
+                with self.subTest(confirmation=blank):
+                    res = abandon_run("run-ab", operator_confirmation=blank,
+                                      envelope_dir=d)
+                    self.assertFalse(res.accepted)
+                    self.assertEqual(
+                        load_run_envelope("run-ab", envelope_dir=d).run_state,
+                        RUN_STATE_PENDING, "nothing may be written")
+
+    def test_an_absent_run_is_told_it_does_not_EXIST_not_that_it_FINISHED(self):
+        """`load_run_envelope` fails closed to an empty envelope carrying
+        run_state FINALIZED, so an absence checked on the loaded state would
+        tell the operator their nonexistent run 'finished'."""
+        with tempfile.TemporaryDirectory() as d:
+            res = abandon_run("no-such-run", operator_confirmation="stop",
+                              envelope_dir=d)
+            self.assertFalse(res.accepted)
+            self.assertIn("no run on record", res.reason)
+            self.assertNotIn("finished", res.reason)
+
+    def test_an_unreadable_record_refuses_and_is_not_overwritten(self):
+        """PRESENT-but-unreadable is a third fact, distinct from absent and from
+        finished, and it must not share their sentences. A record we cannot read
+        is a record we must not overwrite."""
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "run-ab.json")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("{not json at all")
+            before = open(path, encoding="utf-8").read()
+            res = abandon_run("run-ab", operator_confirmation="stop",
+                              envelope_dir=d)
+            self.assertFalse(res.accepted)
+            self.assertIn("cannot be read", res.reason)
+            self.assertNotIn("no run on record", res.reason)
+            self.assertEqual(open(path, encoding="utf-8").read(), before,
+                             "the unreadable record must be left untouched")
+
+    def test_a_second_abandon_refuses_and_preserves_the_first_record(self):
+        with tempfile.TemporaryDirectory() as d:
+            self._mint(d)
+            first = abandon_run("run-ab", operator_confirmation="first words",
+                                envelope_dir=d)
+            self.assertTrue(first.accepted)
+            stamped = load_run_envelope("run-ab", envelope_dir=d).abandoned_at
+            second = abandon_run("run-ab", operator_confirmation="second words",
+                                 envelope_dir=d)
+            self.assertFalse(second.accepted)
+            reloaded = load_run_envelope("run-ab", envelope_dir=d)
+            self.assertEqual(reloaded.abandonment_confirmation, "first words")
+            self.assertEqual(reloaded.abandoned_at, stamped)
+
+    def test_a_finished_run_cannot_be_abandoned(self):
+        with tempfile.TemporaryDirectory() as d:
+            self._mint(d)
+            finalize_run("run-ab", envelope_dir=d)
+            res = abandon_run("run-ab", operator_confirmation="stop",
+                              envelope_dir=d)
+            self.assertFalse(res.accepted)
+            self.assertEqual(
+                load_run_envelope("run-ab", envelope_dir=d).run_state,
+                RUN_STATE_FINALIZED)
+
+    def test_a_HUSK_can_be_abandoned_which_is_the_whole_point(self):
+        """The population this exit exists for: a run that can neither be spent
+        nor finished. Requiring `is_spendable()` here would leave exactly that
+        population with no exit."""
+        with tempfile.TemporaryDirectory() as d:
+            env = self._mint(d)
+            # Zero the granted budget on disk -> unspendable, unfinishable.
+            husk = dataclasses.replace(
+                env, ceiling=Ceiling(0, 0, env.ceiling.absolute_cap,
+                                     env.ceiling.recovery_tier))
+            path = os.path.join(d, "run-ab.json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(run_envelope._to_disk_dict(husk), f)
+            self.assertFalse(
+                load_run_envelope("run-ab", envelope_dir=d).is_spendable(),
+                "fixture premise: the husk must be unspendable")
+            res = abandon_run("run-ab", operator_confirmation="giving up on it",
+                              envelope_dir=d)
+            self.assertTrue(res.accepted, res.reason)
+            self.assertEqual(
+                load_run_envelope("run-ab", envelope_dir=d).run_state,
+                RUN_STATE_ABANDONED)
 
 
 if __name__ == "__main__":

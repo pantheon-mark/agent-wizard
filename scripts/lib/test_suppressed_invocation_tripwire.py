@@ -3083,5 +3083,101 @@ class TestStructuralDiscipline(unittest.TestCase):
                           "the docstring must state the honest scope and ceiling")
 
 
+class TestTheSuppressionActionIsKindAwareNotWriterStateBlind(unittest.TestCase):
+    """The suppression surface rendered its way-out from the KIND-BLIND
+    mechanism_id map.
+
+    Two mechanism_id-keyed maps are built side by side: ``actions`` (the writer-STATE
+    route, correct wherever the entry really is a bespoke-writer bypass) and
+    ``descriptions`` (that same string for a real bypass, and the ENTRY'S OWN recorded
+    next step for anything else sharing this queue). The relpath-keyed pair already
+    drew that distinction; the suppression surface read the blind half.
+
+    So a suppression whose mechanism_id matches a queue entry that is NOT a bypass
+    writer was handed "rebuild it so it routes through the sanctioned bulk path" for a
+    file that is not a writer at all.
+
+    Blocking is untouched: only what the operator READS is chosen by kind.
+    """
+
+    _NON_BYPASS_STEP = ("Ask your assistant to run `wizard reconcile`. This entry "
+                        "clears by itself once the check completes.")
+
+    def _project_with_a_suppression_and_a_non_bypass_entry(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        p = _Project(tmp.name)
+        p.historical_wrapper(MECH)
+        p.pause_marker(MECH)
+        p.pause_state(MECH)
+        # WITHOUT this the record lands under a legacy id whose marker does not
+        # exist, and the surface reports no suppression at all -- a false absence.
+        self.assertEqual(upgrade_paused_entrypoint_guards(p.root)["upgraded"], [MECH])
+        p.install_recorder()
+        self.assertEqual(p.run_wrapper().returncode, 0)
+        # The guard fired and a record exists -- assert it before reading anything
+        # downstream, so a later absence is unmistakable.
+        self.assertEqual(p.event(MECH)["suppressed_count"], 1)
+
+        # A NON-bypass entry sharing that mechanism_id. `writer_relpath` points at the
+        # queue file itself, exactly as the reconcile-incomplete recorder writes it, so
+        # it trips the non-empty-relpath open predicate without being a writer.
+        p.write(MIGRATION_QUEUE_REL, json.dumps([{
+            "mechanism_id": MECH,
+            "writer_relpath": MIGRATION_QUEUE_REL,
+            "entrypoint_relpath": None,
+            "kind": "reconcile_incomplete",
+            "reason": "the upgrade safety check could not finish",
+            "suggested_next_step": self._NON_BYPASS_STEP,
+            "status": "pending",
+        }], indent=2) + "\n")
+        return p
+
+    def _active_suppression(self, p, mechanism_id):
+        """`active` is a BOOLEAN; the rows are under `mechanisms`. A first version of
+        this helper iterated `active` and reported "no active suppression" for a
+        project that had one -- a false absence produced by assuming a shape instead
+        of reading it."""
+        sup = capability_health.overall_status(str(p.root))["suppressed_invocations"]
+        self.assertTrue(sup["active"], f"expected an active suppression; got {sup}")
+        rows = [r for r in sup["mechanisms"] if r.get("mechanism_id") == mechanism_id]
+        self.assertEqual(len(rows), 1,
+                         f"expected exactly one row for {mechanism_id}; got {sup['mechanisms']}")
+        return rows[0]
+
+    def test_the_action_is_the_entrys_own_step_not_the_bypass_rebuild_route(self):
+        p = self._project_with_a_suppression_and_a_non_bypass_entry()
+        row = self._active_suppression(p, MECH)
+        self.assertIn("wizard reconcile", row["action"])
+        self.assertNotIn("routes through the sanctioned bulk path", row["action"])
+        self.assertNotIn("an external-write bypass is unrepaired", row["action"])
+
+    def test_a_REAL_bypass_entry_still_gets_the_writer_state_route(self):
+        """The other arm, so the fix is a redirect and not a weakening: for a genuine
+        bespoke-writer bypass the two maps hold the SAME string, so this surface is
+        byte-unchanged."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        p = _Project(tmp.name)
+        p.historical_wrapper(MECH)
+        p.pause_marker(MECH)
+        p.pause_state(MECH)
+        self.assertEqual(upgrade_paused_entrypoint_guards(p.root)["upgraded"], [MECH])
+        p.install_recorder()
+        self.assertEqual(p.run_wrapper().returncode, 0)
+        writer_rel = "agents/upkeep/handrolled.py"
+        p.write(writer_rel, "import urllib.request\n")
+        p.write(MIGRATION_QUEUE_REL, json.dumps([{
+            "mechanism_id": MECH,
+            "writer_relpath": writer_rel,
+            "entrypoint_relpath": None,
+            "kind": "external_write_gate_violation",
+            "status": "pending",
+            "violations": [{"kind": "forbidden_import", "line": 1, "path": writer_rel}],
+        }], indent=2) + "\n")
+        row = self._active_suppression(p, MECH)
+        self.assertIn(writer_rel, row["action"])
+
+
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()

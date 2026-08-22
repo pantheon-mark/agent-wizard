@@ -413,7 +413,7 @@ def is_valid_acceptance_record(rec: Any, capability_id: str, phase_id: str) -> b
       * ``_acceptance_record_exists`` -- this module's own presence predicate;
       * ``_read_latest_acceptance_record`` -- ``lifecycle_state``'s staleness reader;
       * ``check_completion`` -- ``lifecycle_state``'s audit conjunct;
-      * ``repudiate_acceptance`` -- ``lifecycle_state``'s is-there-anything-live-to-take-back
+      * ``_repudiate_acceptance_unlocked`` -- ``lifecycle_state``'s is-there-anything-live-to-take-back
         guard;
       * ``check_capability_invariants`` -- the emitted self-QA battery's audit check;
       * ``authorization_snapshot`` -- ``capability_keep_disabled``'s record of the causal

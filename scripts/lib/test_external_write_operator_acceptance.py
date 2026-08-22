@@ -151,11 +151,17 @@ class OperatorAcceptanceE2ETest(unittest.TestCase):
 
     def _call(self, *, capability_id="google_sheets", phase_id=PHASE,
               operator_confirmation="Yes — I accept this capability for live use.", **kw):
+            # ``project_root`` is passed explicitly rather than left to default to ``"."``.
+            # Omitted, it resolves to the process cwd -- the AWB repo -- while every other path
+            # here points inside this test's temp dir. Harmless until something WROTE a file
+            # derived from the root; the project lifecycle lock does, so the omission began
+            # leaving a file in the repo and breaking the clean-working-tree gate.
         return record_operator_acceptance(
             capability_id, phase_id, str(self.proof_path), operator_confirmation,
             receipt_path=str(self.receipt_path),
             descriptor_set_path=str(self.set_path),
-            audit_log_path=str(self.audit_path), **kw)
+            audit_log_path=str(self.audit_path), **kw,
+            project_root=str(self.tmp))
 
     def _accepted_flag(self, id):
         for e in json.loads(self.set_path.read_text(encoding="utf-8")):
@@ -452,11 +458,17 @@ class PendingMigrationAutoCloseTest(unittest.TestCase):
         self._write_set([_descriptor(id="google_sheets")])
         self._write_proof()
 
+            # ``project_root`` is passed explicitly rather than left to default to ``"."``.
+            # Omitted, it resolves to the process cwd -- the AWB repo -- while every other path
+            # here points inside this test's temp dir. Harmless until something WROTE a file
+            # derived from the root; the project lifecycle lock does, so the omission began
+            # leaving a file in the repo and breaking the clean-working-tree gate.
         res = record_operator_acceptance(
             "google_sheets", PHASE, str(self.proof_path),
             "Yes — I accept this capability for live use.",
             receipt_path=str(self.receipt_path), descriptor_set_path=str(self.set_path),
-            audit_log_path=str(self.audit_path), pending_migrations_path=str(pm_path))
+            audit_log_path=str(self.audit_path), pending_migrations_path=str(pm_path),
+            project_root=str(self.tmp))
         self.assertTrue(res.accepted, res.reason)
 
         remaining = json.loads(pm_path.read_text(encoding="utf-8"))
@@ -471,11 +483,17 @@ class PendingMigrationAutoCloseTest(unittest.TestCase):
         self._write_set([_descriptor(id="google_sheets")])
         self._write_proof()
 
+            # ``project_root`` is passed explicitly rather than left to default to ``"."``.
+            # Omitted, it resolves to the process cwd -- the AWB repo -- while every other path
+            # here points inside this test's temp dir. Harmless until something WROTE a file
+            # derived from the root; the project lifecycle lock does, so the omission began
+            # leaving a file in the repo and breaking the clean-working-tree gate.
         res = record_operator_acceptance(
             "google_sheets", PHASE, str(self.proof_path),
             "Yes — I accept this capability for live use.",
             receipt_path=str(self.receipt_path), descriptor_set_path=str(self.set_path),
-            audit_log_path=str(self.audit_path), pending_migrations_path=str(pm_path))
+            audit_log_path=str(self.audit_path), pending_migrations_path=str(pm_path),
+            project_root=str(self.tmp))
         self.assertTrue(res.accepted, res.reason)
 
         remaining = json.loads(pm_path.read_text(encoding="utf-8"))
@@ -487,11 +505,17 @@ class PendingMigrationAutoCloseTest(unittest.TestCase):
         self._write_proof()
         missing_path = str(self.tmp / "does_not_exist" / "pending_migrations.json")
 
+            # ``project_root`` is passed explicitly rather than left to default to ``"."``.
+            # Omitted, it resolves to the process cwd -- the AWB repo -- while every other path
+            # here points inside this test's temp dir. Harmless until something WROTE a file
+            # derived from the root; the project lifecycle lock does, so the omission began
+            # leaving a file in the repo and breaking the clean-working-tree gate.
         res = record_operator_acceptance(
             "google_sheets", PHASE, str(self.proof_path),
             "Yes — I accept this capability for live use.",
             receipt_path=str(self.receipt_path), descriptor_set_path=str(self.set_path),
-            audit_log_path=str(self.audit_path), pending_migrations_path=missing_path)
+            audit_log_path=str(self.audit_path), pending_migrations_path=missing_path,
+            project_root=str(self.tmp))
         self.assertTrue(res.accepted, res.reason)
         # Bookkeeping-only: no queue file materialized just because acceptance ran.
         self.assertFalse(Path(missing_path).exists())
@@ -506,10 +530,16 @@ class PendingMigrationAutoCloseTest(unittest.TestCase):
         self._write_set([_descriptor(id="google_sheets")])
         self._write_proof()
 
+            # ``project_root`` is passed explicitly rather than left to default to ``"."``.
+            # Omitted, it resolves to the process cwd -- the AWB repo -- while every other path
+            # here points inside this test's temp dir. Harmless until something WROTE a file
+            # derived from the root; the project lifecycle lock does, so the omission began
+            # leaving a file in the repo and breaking the clean-working-tree gate.
         res = record_operator_acceptance(
             "google_sheets", PHASE, str(self.proof_path), "   ",
             receipt_path=str(self.receipt_path), descriptor_set_path=str(self.set_path),
-            audit_log_path=str(self.audit_path), pending_migrations_path=str(pm_path))
+            audit_log_path=str(self.audit_path), pending_migrations_path=str(pm_path),
+            project_root=str(self.tmp))
         self.assertFalse(res.accepted)
 
         remaining = json.loads(pm_path.read_text(encoding="utf-8"))

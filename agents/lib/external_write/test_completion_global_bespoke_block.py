@@ -313,6 +313,42 @@ class TheCompletionMessageRendersEachStepFromTheRegistryTests(
                       result.operator_message)
         return result.operator_message
 
+    def test_a_NON_BYPASS_entry_gets_its_own_recorded_step_not_the_writer_state_route(self):
+        """The completion message's per-file step went straight to the writer-STATE
+        registry for every flagged relpath, without first asking whether the entry
+        is a writer at all.
+
+        ``is_bypass_writer_entry``'s own docstring states the rule this skipped:
+        it "is what every caller must consult BEFORE asking the registry for a way
+        out -- the registry answers for a writer's state, and an entry that is not
+        a writer at all has no writer state to answer for."
+
+        The health surface's ``descriptions`` view already consults it. This
+        surface did not, so an entry recording that the upgrade safety check could
+        not finish was handed the rebuild-the-bypass route -- telling the operator
+        to rebuild the pending-migrations queue file itself.
+
+        Blocking is untouched either way: what an entry blocks is still decided
+        without consulting its kind.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._accept_real_capability(root, CAP_ID)
+            _write_pending_migrations(root, [_reconcile_incomplete_entry()])
+
+            result = lifecycle_state.check_completion(str(root), CAP_ID)
+
+            # The DECISION is unchanged and stays kind-blind.
+            self.assertIn("open_external_write_bypass", result.failed_conjuncts,
+                          result.operator_message)
+            self.assertFalse(result.done)
+
+            msg = result.operator_message
+            # The entry's OWN recorded next step -- the one thing the registry cannot know.
+            self.assertIn("wizard reconcile", msg)
+            # NOT the writer-state bypass route.
+            self.assertNotIn("routes through the sanctioned bulk path", msg)
+
     def test_a_needs_person_writer_is_not_told_to_rebuild_itself(self):
         with tempfile.TemporaryDirectory() as tmp:
             message = self._message_for_a_needs_person_writer(Path(tmp))

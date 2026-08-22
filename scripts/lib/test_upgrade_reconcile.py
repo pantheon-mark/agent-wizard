@@ -2431,6 +2431,11 @@ class RealScaffoldFilenameMechanismIdJoinTests(_Base):
         decision = evaluate_write_gate(
             op, target=LIVE_TARGET, descriptor_set=descriptor_set,
             cap_ledger=InvocationLedger(),
+            # Names the RUNNING capability, as the one production caller does. A hold
+            # binds to the held capability now rather than to the op_kind, so a gate call
+            # that names nobody refuses on `hold_identity_absent` and never reaches the
+            # paused refusal this test is about.
+            capability_id=capability_id,
             paused_root=str(proj / PAUSED_MECHANISMS_DIR_REL))
         self.assertFalse(
             decision.permitted,
@@ -2798,6 +2803,33 @@ class ConformantRebuildStalenessTests(_Base):
         self.assertFalse((marker_dir / "acme_widget_sync.pause").exists())
 
     def test_idempotent_rerun_does_not_re_flip_or_duplicate(self):
+        """A rerun over unchanged inputs must not re-flip acceptance and must not duplicate a
+        queue entry. RETARGETED, not weakened: this asserted raw byte-equality of the whole
+        queue, which CANNOT hold and was never meant to.
+
+        `record_capability_compatibility_state` REBUILDS its entry from this run's outcome on
+        every call, deliberately -- that rebuild IS the clearing mechanism, because the kind
+        carries no content hash the stateless auto-reaper could clear. So its `requested_at`
+        legitimately moves each pass, and the old assertion passed only when both
+        `reconcile_upgrade` calls landed inside the same wall-clock second. Standalone that is
+        0.05s and always true; inside the full suite the pair straddles a boundary and the
+        suite goes red over correct behaviour. The clock below is PATCHED so the boundary is
+        crossed every run rather than by luck -- the previously flaky case is now the case
+        this test deterministically exercises.
+
+        What replaced the byte check is strictly more, not less:
+          * descriptors byte-identical -- the "does not re-flip" half, unchanged;
+          * queue membership by (kind, mechanism_id) -- the "does not duplicate" half, which
+            the name always claimed and byte-equality only implied;
+          * the RETRIAL entry byte-stable -- the half that actually binds. `retrial_event_of`
+            reads `requested_at` into the re-trial event, and `settled_capability_decisions`
+            compares that event to decide whether the operator's terminal keep-disabled
+            decision still holds. A reconcile pass that refreshed it would silently un-settle
+            every such decision. Nothing pinned this before;
+          * a positive control that the compatibility entry IS rebuilt, so this documents the
+            clearing design instead of accidentally depending on it. If that design ever
+            changes to preserve the timestamp, this goes red and sends the reader here.
+        """
         from external_write.proof_hash import compute_implementation_hash  # noqa: E402
         proj = self._project_with_conformant_capability()
         adapter_path = self._register_fixture_adapter()
@@ -2806,19 +2838,52 @@ class ConformantRebuildStalenessTests(_Base):
         with adapter_path.open("ab") as f:
             f.write(b"\n# rebuilt\n")
 
-        reconcile_upgrade(proj, _REAL_REPO, from_version="0.13.0", to_version="0.13.1")
-        descriptors_1 = (proj / CAPABILITY_DESCRIPTOR_SET_REL).read_bytes()
-        queue_1 = (proj / MIGRATION_QUEUE_REL).read_bytes()
+        ticks = iter([f"2026-01-01T00:00:{n:02d}Z" for n in range(1, 60)])
+        with mock.patch.object(upgrade_reconcile, "_utcnow_iso", lambda: next(ticks)):
+            reconcile_upgrade(proj, _REAL_REPO, from_version="0.13.0", to_version="0.13.1")
+            descriptors_1 = (proj / CAPABILITY_DESCRIPTOR_SET_REL).read_bytes()
+            queue_1 = (proj / MIGRATION_QUEUE_REL).read_bytes()
 
-        for mod_name in list(sys.modules):
-            if mod_name == "external_write" or mod_name.startswith("external_write."):
-                del sys.modules[mod_name]
-        reconcile_upgrade(proj, _REAL_REPO, from_version="0.13.0", to_version="0.13.1")
-        descriptors_2 = (proj / CAPABILITY_DESCRIPTOR_SET_REL).read_bytes()
-        queue_2 = (proj / MIGRATION_QUEUE_REL).read_bytes()
+            for mod_name in list(sys.modules):
+                if mod_name == "external_write" or mod_name.startswith("external_write."):
+                    del sys.modules[mod_name]
+            reconcile_upgrade(proj, _REAL_REPO, from_version="0.13.0", to_version="0.13.1")
+            descriptors_2 = (proj / CAPABILITY_DESCRIPTOR_SET_REL).read_bytes()
+            queue_2 = (proj / MIGRATION_QUEUE_REL).read_bytes()
+
+        from external_write.lifecycle_state import is_retrial_family_entry  # noqa: E402
 
         self.assertEqual(descriptors_1, descriptors_2)
-        self.assertEqual(queue_1, queue_2)
+
+        before = json.loads(queue_1.decode("utf-8"))
+        after = json.loads(queue_2.decode("utf-8"))
+
+        def _retrial(entries):
+            return [e for e in entries
+                    if is_retrial_family_entry(e, e.get("mechanism_id"))]
+
+        self.assertEqual([(e.get("kind"), e.get("mechanism_id")) for e in before],
+                         [(e.get("kind"), e.get("mechanism_id")) for e in after],
+                         "a rerun changed which entries are queued")
+
+        retrial_before, retrial_after = _retrial(before), _retrial(after)
+        self.assertTrue(retrial_before,
+                        "precondition failed -- the fixture produced no retrial-family "
+                        "entry, so the assertion below would be vacuous")
+        self.assertEqual(retrial_before, retrial_after,
+                         "a rerun moved a RETRIAL entry, which un-settles every "
+                         "keep-disabled decision bound to it")
+
+        moved = [(b, a) for b, a in zip(before, after) if b != a]
+        self.assertTrue(moved,
+                        "positive control failed -- nothing was rebuilt, so this test is "
+                        "no longer exercising the set-reconciled path it was written for")
+        for b, a in moved:
+            self.assertFalse(is_retrial_family_entry(b, b.get("mechanism_id")),
+                             "only a non-retrial, set-reconciled entry may be rebuilt")
+            self.assertNotEqual(b.get("requested_at"), a.get("requested_at"),
+                                "the rebuilt entry moved on something other than its "
+                                "timestamp")
 
 
 # ===================================================================================
@@ -4284,6 +4349,156 @@ class ReadProvisionerConformanceTests(_Base):
         violations = check_read_provisioner_conformance(root)
         self.assertEqual(len(violations), 1,
                          "no manifest and a non-matching filename must not hide it")
+
+    def test_an_adapter_whose_FILENAME_does_not_start_with_adapters_is_still_found(self):
+        """The last filename dependency in this enumeration, and the one the test
+        above could not see.
+
+        `test_post_condition_finds_the_adapter_by_registration_not_by_filename`
+        asserts the enumeration is immune to a filename convention -- but its own
+        fixture is named `adapters_inbox.py`, which still MATCHES the
+        `adapters*.py` glob. So the claim was wider than the exercise: what it
+        actually proved is immunity to the *canonical-id* half of the convention,
+        not to the `adapters` prefix.
+
+        A real operator project has filenames a human chose. A fully healthy,
+        fully compliant adapter named anything else is invisible to a prefix glob,
+        and the caller then reports `no_registered_adapter` -- telling the
+        operator nothing in the project can talk to the outside system for this
+        capability, which is false AND blocking, on exactly the legacy-filename
+        profile the release names.
+
+        The fix is the declaration join: keep every `.py` in the adapter
+        directory that carries a module-scope registration, and let the
+        registration -- not the name -- decide. It can only ADD candidates, and
+        the caller reports a violation only when NONE is compliant, so the change
+        is monotone in the safe direction.
+        """
+        from upgrade_reconcile import check_read_provisioner_conformance
+        migrated = _LEGACY_MODULE_LEVEL.replace(
+            "def build_read_only_client() -> Any:\n    return object()\n\n\n", ""
+        ).replace(
+            "class InboxLabelsAdapter:\n",
+            "class InboxLabelsAdapter:\n"
+            "    def build_read_only_client(self, op) -> Any:\n"
+            "        return object()\n\n")
+        root = self._project_with_capability(
+            canonical_id="inbox_management", op_kind="inbox.labels.modify",
+            adapter_name="gmail_writer.py", adapter_source=migrated)
+        # Compliant and correctly registered -- only its NAME is unconventional.
+        self.assertEqual(
+            check_read_provisioner_conformance(root), [],
+            "a compliant adapter must not be reported missing merely because its "
+            "filename does not begin with 'adapters'")
+
+    def test_a_NON_conventionally_named_adapter_is_still_held_to_the_post_condition(self):
+        """The other direction, so the fix is a widening of SIGHT and not of
+        permission: the same unconventionally-named module, left unmigrated, must
+        still be caught. A change that only stopped false negatives while going
+        blind to real ones would be worse than the glob."""
+        from upgrade_reconcile import check_read_provisioner_conformance
+        root = self._project_with_capability(
+            canonical_id="inbox_management", op_kind="inbox.labels.modify",
+            adapter_name="gmail_writer.py", adapter_source=_LEGACY_MODULE_LEVEL)
+        violations = check_read_provisioner_conformance(root)
+        self.assertEqual(len(violations), 1, violations)
+        self.assertEqual(violations[0].kind, "read_provisioner_missing")
+        self.assertEqual(violations[0].adapter_relpath,
+                         "agents/lib/external_write/gmail_writer.py")
+
+    def test_an_ATTRIBUTE_ASSIGNED_provisioner_is_not_reported_missing(self):
+        """The kernel resolves the provisioner with `getattr(cls, name, None)` on
+        the CLASS, so an adapter that COMPOSES its builder -- `name = builder` --
+        is found at runtime exactly like a `def`. The static check matched only
+        `ast.FunctionDef`, so that healthy shape got a blocking entry claiming its
+        read path was missing.
+        """
+        from upgrade_reconcile import check_read_provisioner_conformance
+        assigned = _LEGACY_MODULE_LEVEL.replace(
+            "class InboxLabelsAdapter:\n",
+            "def _make_builder():\n"
+            "    def _build(self, op) -> Any:\n"
+            "        return object()\n"
+            "    return _build\n\n\n"
+            "class InboxLabelsAdapter:\n"
+            "    build_read_only_client = _make_builder()\n\n")
+        root = self._project_with_capability(
+            canonical_id="inbox_management", op_kind="inbox.labels.modify",
+            adapter_name="adapters_inbox.py", adapter_source=assigned)
+        self.assertEqual(
+            check_read_provisioner_conformance(root), [],
+            "an attribute-assigned provisioner is found by the kernel's own "
+            "getattr and must not be reported missing")
+
+    def test_an_ASYNC_provisioner_is_STILL_refused_and_that_is_correct(self):
+        """The direction this repair deliberately does NOT widen. `getattr` finds
+        an `async def`, but the kernel calls it synchronously, so it yields a
+        coroutine rather than a client -- it does not satisfy the contract.
+        Matching it would convert a real defect into a pass."""
+        from upgrade_reconcile import check_read_provisioner_conformance
+        async_shaped = _LEGACY_MODULE_LEVEL.replace(
+            "def build_read_only_client() -> Any:\n    return object()\n\n\n", ""
+        ).replace(
+            "class InboxLabelsAdapter:\n",
+            "class InboxLabelsAdapter:\n"
+            "    async def build_read_only_client(self, op) -> Any:\n"
+            "        return object()\n\n")
+        root = self._project_with_capability(
+            canonical_id="inbox_management", op_kind="inbox.labels.modify",
+            adapter_name="adapters_inbox.py", adapter_source=async_shaped)
+        violations = check_read_provisioner_conformance(root)
+        self.assertEqual(len(violations), 1, violations)
+        self.assertEqual(violations[0].kind, "read_provisioner_missing")
+
+    def test_a_BARE_ANNOTATION_is_not_a_binding(self):
+        """Silence must not certify: an annotation with no value is a promise, and
+        `getattr` finds nothing behind it."""
+        from upgrade_reconcile import check_read_provisioner_conformance
+        annotated = _LEGACY_MODULE_LEVEL.replace(
+            "def build_read_only_client() -> Any:\n    return object()\n\n\n", ""
+        ).replace(
+            "class InboxLabelsAdapter:\n",
+            "class InboxLabelsAdapter:\n"
+            "    build_read_only_client: Any\n\n")
+        root = self._project_with_capability(
+            canonical_id="inbox_management", op_kind="inbox.labels.modify",
+            adapter_name="adapters_inbox.py", adapter_source=annotated)
+        self.assertEqual(len(check_read_provisioner_conformance(root)), 1)
+
+    def test_a_compliant_TEST_module_cannot_satisfy_the_post_condition(self):
+        """The fail-open the widening had to close on its way in.
+
+        Widening the enumeration from a prefix glob to "any module carrying a
+        registration" also picks up a `test_*.py` an operator happened to put in
+        the adapter directory. Since a caller reports a violation only when NONE
+        of the candidates is compliant, a compliant TEST DOUBLE would satisfy the
+        post-condition on behalf of a non-compliant production module -- masking
+        exactly what the check exists to find.
+
+        A test module is categorically never emitted, so one here is the
+        operator's own and is excluded by rule.
+        """
+        from upgrade_reconcile import check_read_provisioner_conformance
+        root = self._project_with_capability(
+            canonical_id="inbox_management", op_kind="inbox.labels.modify",
+            adapter_name="gmail_writer.py", adapter_source=_LEGACY_MODULE_LEVEL)
+        compliant_double = _LEGACY_MODULE_LEVEL.replace(
+            "def build_read_only_client() -> Any:\n    return object()\n\n\n", ""
+        ).replace(
+            "class InboxLabelsAdapter:\n",
+            "class InboxLabelsAdapter:\n"
+            "    def build_read_only_client(self, op) -> Any:\n"
+            "        return object()\n\n")
+        (root / "agents" / "lib" / "external_write" / "test_fake_adapter.py").write_text(
+            compliant_double, encoding="utf-8")
+
+        violations = check_read_provisioner_conformance(root)
+        self.assertEqual(
+            len(violations), 1,
+            "a compliant test double must not satisfy the post-condition for a "
+            f"non-compliant production module; got {violations}")
+        self.assertEqual(violations[0].adapter_relpath,
+                         "agents/lib/external_write/gmail_writer.py")
 
     def test_post_condition_does_not_fire_on_shipped_adapters_with_no_capability(self):
         """The over-firing guard. Shipped baseline adapters register op_kinds no

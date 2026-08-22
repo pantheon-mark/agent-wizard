@@ -106,7 +106,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 from string import Template
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, FrozenSet, List, Optional, Sequence, Tuple
 
 from adapter_migrations import MigrationContext, TransformResult  # noqa: F401
 
@@ -1933,6 +1933,115 @@ def _update_operator_adapters(external_write_dir: Path, new_module_stem: str,
     return registry_path
 
 
+_CONTRACTS_BASENAME = "contracts.py"
+_BASELINE_CONTRACTS_SYMBOL = "OPERATION_CONTRACTS"
+
+
+def baseline_contract_op_kinds(external_write_dir: Path) -> FrozenSet[str]:
+    """Every op_kind carrying a SHIPPED BASELINE contract, read statically from
+    `<external_write_dir>/contracts.py`'s ``OPERATION_CONTRACTS`` dict literal.
+
+    Provenance is DERIVED, not stored. `OperationContract` carries no
+    provenance field and adding one would change the contract shape -- and
+    therefore every contract hash, staling every prior acceptance. The baseline
+    set is already declared: it is exactly the keys of that dict literal, whose
+    values are `_status_contract(...)`-style CALLS while the keys are plain
+    string constants. So the property is statically readable without importing
+    the package (this module's own boundary discipline forbids that import) and
+    without a second representation of a set that already exists.
+
+    ABSENT file -> empty set, deliberately, and it is NOT a silent pass on the
+    property: there is simply no baseline declaration in that project to
+    collide with. This emitter only ever writes the capability's own files --
+    the shared lib, `contracts.py` included, is copied in by a separate
+    emission step -- so a harness that exercises this emitter alone
+    legitimately has no local copy, and refusing there would brick it. Mirrors
+    `_assert_no_duplicate_op_kind`'s existing precedent for a listed adapter
+    import whose module file is not present locally.
+
+    PRESENT but unreadable, unparseable, missing the symbol, or bound to
+    something that is not a dict literal -> RAISE. Present-and-unreadable is a
+    different fact from absent, and silence must not certify: a contracts
+    module we cannot read cannot clear an op_kind. A non-`Constant` key is
+    likewise refused rather than skipped -- a key this cannot resolve is a key
+    whose collision it cannot rule out.
+    """
+    contracts_path = external_write_dir / _CONTRACTS_BASENAME
+    if not contracts_path.is_file():
+        return frozenset()
+    try:
+        source = contracts_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise CapabilityCodeScaffoldError(
+            f"could not read {_CONTRACTS_BASENAME} to check whether this "
+            f"op_kind is already a shipped baseline operation ({exc}) -- fix "
+            f"step: make {contracts_path} readable, then run this again")
+    try:
+        tree = ast.parse(source)
+    except SyntaxError as exc:
+        raise CapabilityCodeScaffoldError(
+            f"could not parse {_CONTRACTS_BASENAME} to check whether this "
+            f"op_kind is already a shipped baseline operation ({exc}) -- fix "
+            f"step: restore {contracts_path} to a valid Python module (it is "
+            "wizard-shipped; a `wizard upgrade` re-delivers it), then run this "
+            "again")
+
+    for node in tree.body:
+        targets = (node.targets if isinstance(node, ast.Assign)
+                   else [node.target] if isinstance(node, ast.AnnAssign)
+                   else [])
+        if not any(isinstance(t, ast.Name)
+                   and t.id == _BASELINE_CONTRACTS_SYMBOL for t in targets):
+            continue
+        if not isinstance(node.value, ast.Dict):
+            raise CapabilityCodeScaffoldError(
+                f"{_CONTRACTS_BASENAME} binds {_BASELINE_CONTRACTS_SYMBOL} to "
+                f"a {type(node.value).__name__} rather than a dict literal, so "
+                "the shipped baseline operations cannot be read -- fix step: "
+                f"restore {contracts_path} (it is wizard-shipped; a `wizard "
+                "upgrade` re-delivers it), then run this again")
+        op_kinds = set()
+        for key in node.value.keys:
+            if isinstance(key, ast.Constant) and isinstance(key.value, str):
+                op_kinds.add(key.value)
+            else:
+                raise CapabilityCodeScaffoldError(
+                    f"{_CONTRACTS_BASENAME}'s {_BASELINE_CONTRACTS_SYMBOL} has "
+                    "a key this scaffold cannot statically resolve to a "
+                    "literal string, so a collision with it cannot be ruled "
+                    f"out -- fix step: restore {contracts_path} (it is "
+                    "wizard-shipped; a `wizard upgrade` re-delivers it), then "
+                    "run this again")
+        return frozenset(op_kinds)
+
+    raise CapabilityCodeScaffoldError(
+        f"{_CONTRACTS_BASENAME} is present but declares no "
+        f"{_BASELINE_CONTRACTS_SYMBOL}, so the shipped baseline operations "
+        f"cannot be read -- fix step: restore {contracts_path} (it is "
+        "wizard-shipped; a `wizard upgrade` re-delivers it), then run this "
+        "again")
+
+
+def _assert_not_baseline_contract_op_kind(external_write_dir: Path,
+                                         new_op_kind: str) -> None:
+    """Refuse `new_op_kind` when a SHIPPED BASELINE contract already declares
+    it. Pure validation, no writes.
+
+    The refusal names a repair the operator can actually perform -- choosing a
+    distinct op_kind for their own operation -- because the thing they must not
+    do is take over an operation the wizard already ships and gates. It never
+    tells them to edit a wizard-shipped module.
+    """
+    baseline = baseline_contract_op_kinds(external_write_dir)
+    if new_op_kind in baseline:
+        raise CapabilityCodeScaffoldError(
+            f"op_kind {new_op_kind!r} is already a wizard-shipped operation "
+            f"declared in {_CONTRACTS_BASENAME}, and a new capability may not "
+            "take it over -- doing so would replace the shipped contract that "
+            "carries its safety limits -- fix step: choose a distinct op_kind "
+            "for this capability's own operation")
+
+
 def _update_adapter_profile_registry(external_write_dir: Path, new_relpath: str) -> Path:
     """Idempotently add `new_relpath` to
     `<external_write_dir>/adapter_profile_registry.json` (creating the file if
@@ -1998,6 +2107,13 @@ def emit_capability_code_scaffold(
     # capability's own trio of files, or its adapter_profile_registry.json
     # entry, written even though registered_adapters.py's own update refused).
     _assert_no_duplicate_op_kind(external_write_dir, spec.adapter_module_stem, spec.op_kind)
+    # BI-1's OTHER arm, and the guard above cannot see it: a baseline op_kind
+    # that ships a CONTRACT and no ADAPTER passes a check quantified over
+    # `register_adapter` calls, and the emitted capability's own
+    # `register_contract` then REPLACES the shipped contract (last-registered
+    # wins, no duplicate rejection), so a cap-enforced operation can be moved
+    # into the ungated class. Same pre-write position, same reason.
+    _assert_not_baseline_contract_op_kind(external_write_dir, spec.op_kind)
 
     adapter_path = external_write_dir / f"{spec.adapter_module_stem}.py"
     read_facade_path = external_write_dir / f"{spec.read_facade_module_stem}.py"

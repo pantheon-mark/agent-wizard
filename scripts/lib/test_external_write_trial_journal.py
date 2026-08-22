@@ -209,6 +209,23 @@ class _Base(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.journal_dir = str(Path(tmp.name) / "security" / "trial_runs")
+        # BELT AND BRACES, and it was earned rather than added for tidiness. Naming
+        # `ledger_dir` below is enough for the shipped code; it is NOT enough under
+        # a mutation that makes the code ignore that argument -- and one of this
+        # change's own mutations does exactly that. When it ran, these tests wrote
+        # four real records into `wizard/scripts/lib/security/invocation_ledgers/`
+        # inside the repository, because the ambient default is RELATIVE and the
+        # battery runs with this directory as its cwd. Patching the name the code
+        # reads makes the whole class incapable of it, whatever the code does.
+        _ambient = mock.patch.object(
+            wa, "DEFAULT_LEDGER_DIR",
+            str(Path(tmp.name) / "security" / "invocation_ledgers"))
+        _ambient.start()
+        self.addCleanup(_ambient.stop)
+        # The kernel constructs the trial's blast-radius record now, so name a
+        # directory inside this test's own temp tree; the ambient default is
+        # RELATIVE and would land under the test run's working directory.
+        self.ledger_dir = str(Path(tmp.name) / "security" / "invocation_ledgers")
         paused = hermetic_paused_mechanisms()
         self.paused_root = paused.__enter__()
         self.addCleanup(paused.__exit__, None, None, None)
@@ -252,7 +269,7 @@ class _Base(unittest.TestCase):
             op, _receipt(op),
             intent=intent or wa.EXECUTION_INTENT_TRIAL,
             target="native_undo", descriptor_set=[_entry()],
-            cap_ledger=self.ledger, capability_id=CAPABILITY_ID,
+            ledger_dir=self.ledger_dir, capability_id=CAPABILITY_ID,
             recovery_capsules=self.capsules(op) if capsules is None else capsules,
             paused_root=self.paused_root, bound_surface=op.surface)
         self.assertTrue(
@@ -1162,6 +1179,71 @@ class SerializationDisciplineTests(unittest.TestCase):
         self.assertNotIn("marshal", imported)
         self.assertNotIn("shelve", imported)
 
+
+class TheJournalCarriesTheWindowIdentityTests(_Base):
+    """The journal binds to the SAME scope/attempt identity the counter store
+    is built from.
+
+    The journal was already bound to the ATTEMPT -- its filename is the plan's
+    kernel-minted `attempt_id`, validated and never rewritten. What it did not
+    carry was the SCOPE, so a reader holding only a journal could say which
+    op_kind and which surface a trial touched and NOT which capability it ran
+    for. Two representations, one constructor: the same `LedgerScope` the store
+    is filed under is what the record states.
+    """
+
+    def test_the_record_states_the_window_identity_the_store_is_filed_under(self):
+        self.register()
+        op = self.op()
+        plan = self.authorized_trial_plan(op)
+        journal = tj.open_trial_journal(plan, journal_dir=self.journal_dir)
+        record = journal.read_record()
+        self.assertIn("ledger_scope", record,
+                      "a journal that cannot say which capability it ran for is "
+                      "the gap this clause exists to close")
+        # The precondition is asserted SEPARATELY so this test fails by assertion
+        # rather than by crashing. Established by a mutation: with the carrier's
+        # field set to None, the line below raised AttributeError on `None` -- a
+        # red, but one that says "the test blew up", not "the property is gone".
+        self.assertIsNotNone(
+            plan.ledger_scope,
+            "the authorization must carry the window identity onto the plan; "
+            "the journal has no other source for it")
+        self.assertEqual(record["ledger_scope"],
+                         plan.ledger_scope.as_payload_scope())
+        self.assertEqual(record["ledger_scope"]["capability_id"], CAPABILITY_ID)
+        self.assertEqual(record["ledger_scope"]["run_id"], plan.attempt_id,
+                         "the journal's own name is the attempt; the scope it "
+                         "states must be the same attempt, not a second one")
+
+    def test_a_record_written_before_this_field_existed_is_still_readable(self):
+        """BACKWARD-TOLERANT ON PURPOSE, and this is not a softening. A journal is
+        a RECOVERY record: refusing to read one because it predates a field is
+        refusing to reverse a real mutation that is already outstanding. The
+        fail-closed direction here is to READ it."""
+        self.register()
+        op = self.op()
+        plan = self.authorized_trial_plan(op)
+        journal = tj.open_trial_journal(plan, journal_dir=self.journal_dir)
+        raw = json.loads(Path(journal.path).read_text(encoding="utf-8"))
+        raw.pop("ledger_scope")
+        Path(journal.path).write_text(json.dumps(raw), encoding="utf-8")
+        reloaded = tj.load_trial_journal(journal.trial_id,
+                                        journal_dir=self.journal_dir)
+        self.assertEqual(reloaded.op_kind(), op.op_kind)
+
+    def test_a_MALFORMED_window_identity_refuses(self):
+        """Absent is an old record. PRESENT AND WRONG is a record this code wrote
+        and something then edited, which is a different fact and refuses."""
+        self.register()
+        op = self.op()
+        plan = self.authorized_trial_plan(op)
+        journal = tj.open_trial_journal(plan, journal_dir=self.journal_dir)
+        raw = json.loads(Path(journal.path).read_text(encoding="utf-8"))
+        raw["ledger_scope"] = {"capability_id": "someone_else"}
+        Path(journal.path).write_text(json.dumps(raw), encoding="utf-8")
+        with self.assertRaises(tj.TrialJournalError):
+            tj.load_trial_journal(journal.trial_id, journal_dir=self.journal_dir)
 
 if __name__ == "__main__":
     unittest.main()

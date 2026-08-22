@@ -1628,5 +1628,186 @@ class TestEmittedStepAgreesWithTheKernelThatCallsIt(unittest.TestCase):
             ccs.declared_entrypoint_stub(symbol).positional_params)
 
 
+class TestBaselineContractProvenanceRefusal(unittest.TestCase):
+    """`add-capability` must REFUSE an op_kind whose contract provenance is a
+    SHIPPED BASELINE contract, and the existing duplicate-op_kind guard cannot
+    see that case.
+
+    The guard quantifies over module-scope ``register_adapter(...)`` calls, so
+    it catches a collision only where a baseline module also registers an
+    ADAPTER. A baseline op_kind that ships a CONTRACT and no adapter passes it
+    -- and the emitted capability's own contract then REPLACES the shipped one
+    (``register_contract`` is last-registered-wins and raises on nothing), so a
+    cap-enforced operation can be silently moved into the ungated class.
+
+    Reproduced through the real emitter with a three-arm control before this
+    test was written: ``delete_record`` / ``add_note`` / ``set_status`` all
+    emitted CLEANLY, while ``gmail.message.trash`` (baseline contract AND
+    adapter) refused and a novel op_kind emitted -- so the gap is specific to
+    contract-only provenance and not a broken harness.
+
+    The population is DERIVED, never hardcoded: baseline op_kinds come from the
+    project's own ``contracts.py`` and the adapter-registered set from the
+    shipped adapter module's own ``register_adapter`` calls. A hardcoded list
+    here would be a second copy of a set that moves.
+    """
+
+    @staticmethod
+    def _adapter_registered_op_kinds() -> frozenset:
+        """Every op_kind the SHIPPED adapter module registers, read from its own
+        module-scope ``register_adapter`` calls (resolving a ``NAME = "literal"``
+        constant, the shape that module uses)."""
+        src = (_AGENTS_LIB / "external_write" / "adapters_gmail.py").read_text(
+            encoding="utf-8")
+        tree = ast.parse(src)
+        consts = {
+            n.targets[0].id: n.value.value
+            for n in ast.walk(tree)
+            if isinstance(n, ast.Assign) and len(n.targets) == 1
+            and isinstance(n.targets[0], ast.Name)
+            and isinstance(n.value, ast.Constant)
+            and isinstance(n.value.value, str)
+        }
+        found = set()
+        for n in ast.walk(tree):
+            if (isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+                    and n.func.id == "register_adapter" and n.args):
+                a0 = n.args[0]
+                if isinstance(a0, ast.Constant) and isinstance(a0.value, str):
+                    found.add(a0.value)
+                elif isinstance(a0, ast.Name) and a0.id in consts:
+                    found.add(consts[a0.id])
+        return frozenset(found)
+
+    def _project(self, td, *, contracts="real"):
+        """A synthetic project carrying the real shipped adapter module, and
+        `contracts` = "real" | "absent" | "malformed"."""
+        root = Path(td)
+        ew = root / "agents" / "lib" / "external_write"
+        ew.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(_AGENTS_LIB / "external_write" / "adapters_gmail.py",
+                     ew / "adapters_gmail.py")
+        if contracts == "real":
+            shutil.copy2(_AGENTS_LIB / "external_write" / "contracts.py",
+                         ew / "contracts.py")
+        elif contracts == "malformed":
+            (ew / "contracts.py").write_text("OPERATION_CONTRACTS = {\n",
+                                             encoding="utf-8")
+        return root
+
+    def test_a_baseline_contract_only_op_kind_refuses(self):
+        """The keystone. `delete_record` ships a contract and no adapter; it is
+        the exact route driven end-to-end through the real emitter to a live
+        external write with nothing accepted."""
+        self.assertIn("delete_record", OPERATION_CONTRACTS)
+        self.assertNotIn("delete_record", self._adapter_registered_op_kinds(),
+                         "fixture premise: delete_record must be contract-only")
+        with TemporaryDirectory() as td:
+            root = self._project(td)
+            spec = _sample_spec(capability_id="collider_cap",
+                                op_kind="delete_record")
+            with self.assertRaises(CapabilityCodeScaffoldError) as ctx:
+                emit_capability_code_scaffold(spec, root)
+            msg = str(ctx.exception)
+            self.assertIn("delete_record", msg)
+            self.assertIn("fix step", msg)
+
+    def test_every_contract_only_baseline_op_kind_refuses(self):
+        """Quantified over the DERIVED population, so a new baseline contract
+        cannot join the shipped set without this test covering it."""
+        contract_only = sorted(
+            set(OPERATION_CONTRACTS) - self._adapter_registered_op_kinds())
+        self.assertTrue(contract_only, "population must be non-empty")
+        for op_kind in contract_only:
+            with self.subTest(op_kind=op_kind), TemporaryDirectory() as td:
+                root = self._project(td)
+                spec = _sample_spec(capability_id="collider_cap",
+                                    op_kind=op_kind)
+                with self.assertRaises(CapabilityCodeScaffoldError) as ctx:
+                    emit_capability_code_scaffold(spec, root)
+                self.assertIn(op_kind, str(ctx.exception))
+
+    def test_a_novel_op_kind_still_emits(self):
+        """Negative control: the refusal must not be "refuse everything"."""
+        with TemporaryDirectory() as td:
+            root = self._project(td)
+            spec = _sample_spec(capability_id="novel_cap",
+                                op_kind="acme_crm.record.archive")
+            self.assertNotIn("acme_crm.record.archive", OPERATION_CONTRACTS)
+            emit_capability_code_scaffold(spec, root)  # must not raise
+
+    def test_an_absent_contracts_module_does_not_refuse_on_this_ground(self):
+        """A project with no local `contracts.py` has nothing to verify
+        against, and this emitter only ever writes the capability's own files --
+        the shared lib is copied in by a separate step. Refusing here would
+        brick every harness that exercises this emitter alone, which is the
+        gate-that-bricks-everything trap. Matches the existing precedent for a
+        listed adapter import whose module file is not present locally."""
+        # This test FIRST read "emit, and if it raises assert 'baseline' is not
+        # in the message". A mutation making the absent branch RAISE survived
+        # it -- the mutant's message did not contain "baseline", so the weaker
+        # assertion passed and the test tolerated the exact failure it exists to
+        # prevent. Assert the SUCCESS, not the shape of a permitted error.
+        with TemporaryDirectory() as td:
+            root = self._project(td, contracts="absent")
+            ew = root / "agents" / "lib" / "external_write"
+            self.assertEqual(
+                ccs.baseline_contract_op_kinds(ew), frozenset(),
+                "no local contracts.py means no baseline declaration to collide with")
+            spec = _sample_spec(capability_id="collider_cap",
+                                op_kind="delete_record")
+            emit_capability_code_scaffold(spec, root)  # must NOT raise
+            self.assertTrue(
+                (ew / f"{spec.adapter_module_stem}.py").is_file(),
+                "the emit must actually have happened, not merely not-raised")
+
+    def test_a_malformed_contracts_module_refuses_fail_closed(self):
+        """PRESENT but unparseable is a different fact from ABSENT, and silence
+        must not certify: a contracts module that cannot be read cannot clear
+        the op_kind, so it refuses."""
+        with TemporaryDirectory() as td:
+            root = self._project(td, contracts="malformed")
+            spec = _sample_spec(capability_id="collider_cap",
+                                op_kind="acme_crm.record.archive")
+            with self.assertRaises(CapabilityCodeScaffoldError) as ctx:
+                emit_capability_code_scaffold(spec, root)
+            self.assertIn("contracts.py", str(ctx.exception))
+
+    def _refuses_with_contracts_source(self, source: str) -> str:
+        """Emit a NOVEL op_kind against a project whose `contracts.py` carries
+        `source`, and return the refusal text. The op_kind is novel on purpose:
+        anything that refuses here refuses because the baseline set could not be
+        READ, never because of a collision."""
+        with TemporaryDirectory() as td:
+            root = self._project(td, contracts="absent")
+            ew = root / "agents" / "lib" / "external_write"
+            (ew / "contracts.py").write_text(source, encoding="utf-8")
+            spec = _sample_spec(capability_id="collider_cap",
+                                op_kind="acme_crm.record.archive")
+            with self.assertRaises(CapabilityCodeScaffoldError) as ctx:
+                emit_capability_code_scaffold(spec, root)
+            return str(ctx.exception)
+
+    def test_a_computed_op_kind_key_refuses_rather_than_being_skipped(self):
+        """A key that cannot be resolved to a literal is a key whose collision
+        cannot be RULED OUT, so skipping it would be the fail-open direction."""
+        msg = self._refuses_with_contracts_source(
+            'PREFIX = "x"\nOPERATION_CONTRACTS = {PREFIX + ".y": object()}\n')
+        self.assertIn("contracts.py", msg)
+
+    def test_a_non_dict_binding_refuses(self):
+        """`OPERATION_CONTRACTS` bound to something that is not a dict literal
+        cannot be read for keys at all."""
+        msg = self._refuses_with_contracts_source(
+            "OPERATION_CONTRACTS = dict(set_status=object())\n")
+        self.assertIn("contracts.py", msg)
+
+    def test_a_present_module_declaring_no_baseline_symbol_refuses(self):
+        """Present-but-silent is not the same as absent: the file is there, so
+        it should declare the set, and its silence cannot certify."""
+        msg = self._refuses_with_contracts_source("SOMETHING_ELSE = {}\n")
+        self.assertIn("contracts.py", msg)
+
+
 if __name__ == "__main__":
     unittest.main()

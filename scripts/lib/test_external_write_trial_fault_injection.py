@@ -864,8 +864,6 @@ import external_write.read_facades_fixturefaultinjection  # noqa: F401
 from external_write import trial_executor as tx
 from external_write.lifecycle_test_fixtures import hermetic_paused_mechanisms
 from external_write.operations import Operation
-from external_write.write_gate import (
-    InvocationLedger, LedgerScope, PersistentInvocationLedger)
 
 OP_KIND = "fixture.faultinjection.set_exact_labels"
 
@@ -890,20 +888,17 @@ entry = {"id": "fixture_capability", "name": "fixture_capability",
          "recovery_profile_ref": None, "declared_test_target": "native_undo",
          "blast_radius_cap": 25, "accepted": False}
 
-if spec.get("ledger") == "persistent":
-    ledger = PersistentInvocationLedger(
-        LedgerScope(run_id="faultwindow", capability_id="fixture_capability",
-                    op_kind=OP_KIND, contract_hash="c" * 64,
-                    implementation_hash="i" * 64, reviewed_set_digest="r" * 64),
-        ledger_dir="security/ledger")
-else:
-    ledger = InvocationLedger()
-
+# NO STORE IS BUILT HERE ANY MORE, and the `spec["ledger"]` switch that used to
+# choose between a persistent one and an in-memory one is gone with it.
+# `authorize_operation` CONSTRUCTS the trial's store from an identity it derives
+# itself and REFUSES an injected one, so "in-memory" is no longer a state a trial
+# can be in and a hand-built LedgerScope here would be refused. What a caller may
+# still name is the DIRECTORY, and it is the one this suite's reader globs.
 with hermetic_paused_mechanisms() as paused_root:
     outcome = tx.run_trial(
         op, receipt, capability_id="fixture_capability",
         capability_module_paths=("agents/capabilities/fixture_capability.py",),
-        descriptor_set=[entry], cap_ledger=ledger,
+        descriptor_set=[entry], ledger_dir="security/ledger",
         paused_root=paused_root, journal_dir="security/trial_runs",
         proof_dir="agents/handoffs", bound_surface=op.surface)
 print(json.dumps({"ok": outcome.ok, "refusal": outcome.refusal,

@@ -238,6 +238,11 @@ from external_write.operations import EffectUnit
 from external_write.write_authorization import (
     EXECUTION_INTENT_TRIAL, TRIAL_TARGET, AuthorizedPlan,
 )
+# The window-identity type, taken from the module that OWNS it. This module
+# validates a record's scope block through that type's own constructor rather
+# than re-checking its six fields here: there is one statement of what a window
+# identity is, and a second copy of it would be the defect.
+from external_write.write_gate import LedgerScope
 
 try:  # POSIX advisory locking. Absent on non-POSIX platforms.
     import fcntl as _fcntl
@@ -951,6 +956,26 @@ def _validated_record(raw: Any, trial_id: str, path: str) -> Dict[str, Any]:
     if not (isinstance(units, list) and units):
         raise bad("it lists no units")
 
+    # THE WINDOW IDENTITY: PRESENT-AND-WRONG refuses; ABSENT does not.
+    #
+    # Those are different facts and the asymmetry is the whole point. A record
+    # written before this field existed is simply older -- and a journal is a
+    # RECOVERY record, so refusing to read one because it predates a field would
+    # be refusing to reverse a real mutation that is already outstanding. THAT is
+    # the fail-open direction here, not this tolerance.
+    #
+    # Present-and-malformed is the opposite: a record this code wrote that
+    # something then edited. It refuses, through the scope type's own constructor
+    # rather than a second field-by-field check here -- one implementation of what
+    # a window identity IS.
+    scope_block = raw.get("ledger_scope")
+    if scope_block is not None:
+        try:
+            LedgerScope.from_payload_scope(scope_block)
+        except Exception as exc:
+            raise bad("its record of which capability's limit this trial spends "
+                      f"against cannot be read ({exc!r})")
+
     seen = set()
     for index, entry in enumerate(units):
         if not isinstance(entry, dict):
@@ -1112,6 +1137,15 @@ def open_trial_journal(plan: Any, *,
         "schema": TRIAL_JOURNAL_SCHEMA,
         "trial_id": resolved_id,
         "op_kind": op_kind,
+        # THE WINDOW IDENTITY, STATED RATHER THAN DERIVED. The plan carries the
+        # very `LedgerScope` the blast-radius store is filed under, and its own
+        # `as_payload_scope` renders it -- so the journal side and the ledger side
+        # are two representations of ONE identity rather than two identities that
+        # have to be kept in step. Before this, a reader holding only a journal
+        # could name the op_kind and the surface a trial touched and NOT the
+        # capability it ran for.
+        "ledger_scope": (plan.ledger_scope.as_payload_scope()
+                         if plan.ledger_scope is not None else None),
         "surface": plan.op.surface,
         "operation_digest": plan.op.digest(),
         "resolved_target": plan.resolved_target,

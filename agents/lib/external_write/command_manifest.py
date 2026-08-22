@@ -530,6 +530,21 @@ BASELINE_COMMANDS: Tuple[CommandEntry, ...] = (
         writes_external=True,
         allowed_outputs=(),
     ),
+    # The operator's explicit request to BEGIN EARNING a capability's approval back -- the
+    # other half of the same decision the entry above settles the other way. Same class, and
+    # for the same reason: what it writes is a record of the operator's own decision, and
+    # LIVE_WRITE means "must always ask". It switches nothing on and grants no live authority
+    # -- what a recorded request permits is that reconciliation may stop re-asserting a pause,
+    # and only where the enforced policy proves ordinary live execution still requires an
+    # accepted descriptor. Under-stating a command that writes consent costs the operator's
+    # authority, which is the trade this class's own comment settles.
+    CommandEntry(
+        name="begin-capability-reapproval",
+        command_prefix="python3 agents/lib/external_write/capability_reapproval.py",
+        command_class=LIVE_WRITE,
+        writes_external=True,
+        allowed_outputs=(),
+    ),
     CommandEntry(
         name="record-trial-declaration",
         command_prefix="python3 agents/lib/external_write/capability_registration.py",

@@ -1083,6 +1083,32 @@ class ControlledVocabularyRuleWiringTests(unittest.TestCase):
             "through add-a-capability -- that is the F-77 dead end (add-a-capability is scoped "
             "to NEW capabilities and does not rebuild an existing/paused one)",
         )
+
+    def test_operating_discipline_names_BOTH_routes_out_of_a_paused_capability(self):
+        """A red capability has TWO honest routes, and this doc named only one.
+
+        Repair-and-re-approve is one. The other is the operator deciding to leave the
+        capability switched off for good -- a terminal decision that clears the pending
+        item and keeps the capability off. Presenting the rebuild as "the single next
+        step" makes the second route invisible to the operator AND to the agent reading
+        this doc, which is why the paste-ready command the health surface already
+        renders went unrelayed.
+
+        Measured before this test existed: over the 199 `.md`/`.sh` files under
+        `wizard/` (released bundles excluded), the exit's own module name appeared in
+        ZERO of them, against a live control of 6 files naming `capability_health`.
+        """
+        lower = self.od_text.lower()
+        self.assertIn("capability_keep_disabled", lower,
+                      "operating_discipline.md must name the mechanism that records a "
+                      "decision to leave a capability switched off -- otherwise the only "
+                      "way out it describes is a rebuild")
+        self.assertIn("paused_capability_exit", lower,
+                      "operating_discipline.md must name the health-surface field that "
+                      "renders the way out, so relaying it is cheaper than composing one")
+        self.assertNotIn("as the single next step", lower,
+                         "a red capability has two routes, so the rebuild is not THE "
+                         "single next step")
         self.assertTrue(
             ("something genuinely new" in lower) or ("something new" in lower),
             "operating_discipline.md must distinguish the rebuild flow (existing, paused "
@@ -1967,7 +1993,37 @@ class TestS253ContractDelta(unittest.TestCase):
         # omitting it is a ModuleNotFoundError on the operator's first orientation;
         # and without it a withdrawn approval holds the project non-green forever
         # with the way out named by nothing the project has.)
-        self.assertEqual(len(agent_emitter._EXTERNAL_WRITE_LIB_FILES), 55)
+        # 55 -> 56: `hold_classification.py` enrolled in the same change that added it, per
+        # the standing rule that a pinned expectation is re-measured in the commit that moves
+        # it. (Observation, not a change made here: this pin is a COUNT while the test's own
+        # name is about MEMBERSHIP. A count cannot see a composition that moved -- one module
+        # added and another dropped reads as unchanged -- which is a shape this package has
+        # been bitten by before. Strengthening it is a separate edit to a separate test.)
+        # 56 -> 57: `capability_reapproval.py` enrolled in the same change that added it, per
+        # the same standing rule. Without it the reconcile branch that consults a re-approval
+        # request finds no module and re-asserts the pause forever, and the command the
+        # manifest names is not on the operator's disk -- an exit that exists in the build and
+        # not in the product.
+        # THE OBSERVATION ABOVE IS NOW DISCHARGED, and it is recorded rather than dropped: the
+        # worry was that a COUNT cannot see a composition that moved (one module added, another
+        # dropped, total unchanged). `test_topology_enrollment` already closes that from BOTH
+        # directions, derived from the real tree rather than a hand-maintained list --
+        # `test_every_listed_lib_file_actually_exists` catches a listed-but-absent module and
+        # `test_every_emitted_lib_module_is_listed` catches an emitted-but-unlisted one. The
+        # latter is what caught this very module's omission. So this pin is a cheap
+        # change-detector sitting behind a real membership check, not the only guard.
+        # 57 -> 58: `hold_ledger.py` enrolled in the same change that added it, per the same
+        # standing rule. It is the one authority for what is currently holding a capability back,
+        # and `write_gate` consults it inside the pause decision -- so omitting it ships a gate
+        # whose hold check silently loses one of its two sources in an operator's project, which
+        # is the fail-OPEN direction at a write-authorizing surface.
+        # 58 -> 59: `lifecycle_lock.py`, enrolled in the same change that added it. It is the
+        # project-scoped lock covering the four stores a lifecycle change touches, and
+        # `lifecycle_state` imports it at MODULE scope -- so an emitted package missing it is a
+        # ModuleNotFoundError on the operator's first status read. The membership check in
+        # `test_topology_enrollment` is what caught the omission while this was being built,
+        # which is the second time that pair has worked in the order its comment describes.
+        self.assertEqual(len(agent_emitter._EXTERNAL_WRITE_LIB_FILES), 59)
 
     def test_emit_set_lists_the_cut19_acceptance_repudiation_entrypoint(self):
         # Cut 1.9 Task 13: acceptance_repudiation.py must be enrolled, or the operator

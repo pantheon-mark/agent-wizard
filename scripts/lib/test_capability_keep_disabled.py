@@ -812,6 +812,78 @@ class TheAllClearIsNeverGivenOverASwitchedOffCapability(unittest.TestCase):
                              "a capability that is off is not running normally")
             self.assertEqual(status["overall"], "red")
 
+    def test_a_settled_capability_stays_off_when_its_pause_marker_is_GONE(self):
+        """★ The verdict must rest on the OPERATOR'S DECISION, never on a marker file.
+
+        The verdict arm for a switched-off capability required BOTH a settled decision and a
+        pause marker on disk. The decision record is already the authority -- it is read from
+        the operator's own decision store -- so conjoining it with marker presence made a
+        file the co-author of a fact it does not own.
+
+        WHY IT MATTERS NOW rather than being tidiness: the adopted consent-release design
+        stops writing a pause marker for a hold that is purely about a lapsed approval. The
+        moment that lands, a capability the operator has decided to leave off has a settled
+        decision and NO marker -- and this arm would fall through to the last one, which
+        reads ``green`` because nothing is paused and the settled decision already cleared
+        the pending-migration signal.
+
+        Reproduced on real operator data before this test was written: a capability settled
+        off with its markers removed reported ``health='green'``, while a still-paused
+        sibling in the same run reported ``red``. So the state is reachable and the sibling
+        is the control.
+
+        A capability that is OFF is not GREEN, whatever is or is not on disk beside it."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(tmp)
+            _settle(root)
+            for suffix in (".pause", ".json"):
+                (root / PAUSED_DIR_REL / f"{CAP_ID}{suffix}").unlink()
+            # ★ ASSERTED AT `check_capabilities`, NOT `overall_status`, AND THE REASON IS A
+            # FINDING. `overall_status` is a WRITE path: it RE-CREATES the pause marker it
+            # then reads, so it reports `red` here no matter what this arm decides -- which
+            # would make an assertion there pass for a reason that has nothing to do with the
+            # guard. The verdict arm under test lives in `check_capabilities`, so that is
+            # where it is measured. The re-create is pinned separately below.
+            rows = capability_health.check_capabilities(str(root))
+            rows = rows if isinstance(rows, list) else rows.get("capabilities", [])
+            row = next(r for r in rows if r["capability_id"] == CAP_ID)
+            # Precondition, asserted rather than assumed: the marker really is gone, so a pass
+            # cannot be the old `paused`-conjunct arm answering.
+            self.assertFalse(row["paused"],
+                             "precondition failed -- the marker is still being seen")
+            self.assertEqual(row["health"], capability_health.HEALTH_OPERATOR_DISABLED,
+                             "a capability the operator switched off is not GREEN")
+
+    def test_the_status_surface_RE_CREATES_the_marker_and_that_is_pinned(self):
+        """CHARACTERISATION, not an endorsement. `overall_status` is a write path that
+        re-ensures the pause marker, so removing a marker and reading that surface tells you
+        nothing about the verdict arm above -- it tells you the self-heal ran.
+
+        Pinned because the consent-release design had to survive this: a release that clears a
+        marker which a subsequent status read puts straight back is not a release. If this test
+        ever fails, the self-heal changed and the release design must be re-checked against it.
+
+        ★ AND THE DESIGN HAS SINCE LANDED, so read this test for what it now asserts. The
+        self-heal was NOT removed -- it exists for a real crash-safety reason. What changed is
+        that the branch it reaches consults the composed release decision before re-asserting,
+        so the marker still comes back HERE (this fixture settles a keep-disabled decision and
+        records no re-approval request, so nothing authorises a release) and does NOT come back
+        for a capability whose operator has asked and whose posture permits. That second half
+        is asserted in `test_capability_reapproval`, at this same `overall_status` surface. The
+        two tests are the two sides of one branch and neither is complete alone."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(tmp)
+            _settle(root)
+            pdir = root / PAUSED_DIR_REL
+            for suffix in (".pause", ".json"):
+                (pdir / f"{CAP_ID}{suffix}").unlink()
+            self.assertEqual(sorted(p.name for p in pdir.iterdir()), [],
+                             "precondition failed -- the markers are still on disk")
+            capability_health.overall_status(str(root))
+            self.assertNotEqual(sorted(p.name for p in pdir.iterdir()), [],
+                                "the status surface no longer re-creates the marker -- the "
+                                "consent-release design must be re-checked against that")
+
     def test_and_nothing_is_reported_as_waiting_on_the_operator(self):
         """The other half, and both must hold at once or the exit is pointless: the all-clear
         is withheld AND there is nothing left for the operator to do about it."""
@@ -891,7 +963,8 @@ class TheEmittedProseMatchesWhatTheStatusMeans(unittest.TestCase):
         written into two higher-precedence ones at once. Re-measured here rather than argued,
         and then asserted as the absence of the clause."""
         self.assertEqual(
-            write_gate._load_paused_op_kinds(str(self._empty_op_kinds_marker_dir())),
+            write_gate._load_capability_holds(
+                str(self._empty_op_kinds_marker_dir())).all_op_kinds,
             frozenset(),
             "a marker recording no paused_op_kinds blocks nothing, so 'the pause refuses the "
             "trial' cannot be stated universally")
@@ -960,7 +1033,8 @@ class TheTwoShippedSentences(unittest.TestCase):
             marker_dir = root / PAUSED_DIR_REL
             _write(root, f"{PAUSED_DIR_REL}/{CAP_ID}.json",
                    json.dumps({"mechanism_id": CAP_ID, "paused_op_kinds": []}) + "\n")
-            self.assertEqual(write_gate._load_paused_op_kinds(str(marker_dir)), frozenset(),
+            self.assertEqual(write_gate._load_capability_holds(str(marker_dir)).all_op_kinds,
+                             frozenset(),
                              "such a marker contributes nothing to the paused set")
         for text in (lifecycle_state.STALENESS_RETRIAL_NEXT_STEP,
                      lifecycle_state.REPUDIATION_RETRIAL_NEXT_STEP):

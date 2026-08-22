@@ -52,7 +52,7 @@ Either shape gives an IDENTICAL verdict every time, regardless of the real proje
 ambient pause state at the moment the test happens to run -- exactly the property the F-71
 test lacked. Passing no op_kinds at all (``hermetic_paused_mechanisms()``) yields a directory
 that EXISTS but contains no marker files, which resolves through
-``write_gate._load_paused_op_kinds`` to the empty set -- the hermetic equivalent of "nothing is
+``write_gate._load_capability_holds`` to the empty set -- the hermetic equivalent of "nothing is
 paused," for a test that wants to prove the UNPAUSED path instead.
 
 What this module deliberately does NOT do
@@ -92,12 +92,12 @@ def hermetic_paused_mechanisms(
 
     paused_op_kinds: the op_kind(s) this hermetic marker should name as paused. If empty
         (the default), the directory is created but left EMPTY -- the hermetic "nothing is
-        paused" state (``write_gate._load_paused_op_kinds`` reads an existing-but-empty
+        paused" state (``write_gate._load_capability_holds`` reads an existing-but-empty
         directory as the empty set, never as "absent" or "unreadable" -- see that function's
         own docstring). If non-empty, exactly one marker file named
         ``"{marker_name}.json"`` is written, holding
         ``{"paused_op_kinds": list(paused_op_kinds)}`` -- the same marker shape
-        ``write_gate._load_paused_op_kinds`` and the real, build-side
+        ``write_gate._load_capability_holds`` and the real, build-side
         ``upgrade_reconcile.py`` writer both already use.
     marker_name: the marker file's basename (sans ``.json``) -- irrelevant to
         ``evaluate_write_gate`` (it unions every ``*.json`` marker under ``paused_root``), only

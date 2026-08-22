@@ -1564,7 +1564,12 @@ class TestPausedMarkerRuntimeChokepointBoundary(unittest.TestCase):
         src = inspect.getsource(write_gate)
         # Exactly two occurrences: the `def` and the ONE call site inside
         # evaluate_write_gate. No other function in this module reaches it.
-        self.assertEqual(src.count("_load_paused_op_kinds("), 2)
+        # RENAMED `_load_paused_op_kinds` -> `_load_capability_holds` when the loader
+        # stopped collapsing every marker into one union and began keeping the
+        # `canonical_id` the markers already carried. The COUNT and what it protects
+        # are unchanged: one definition, one consultation, so a second reader of the
+        # pause state cannot appear without moving this line on purpose.
+        self.assertEqual(src.count("_load_capability_holds("), 2)
 
     def test_adapter_layer_has_no_independent_paused_check(self):
         from external_write import adapters as adapters_mod
@@ -2349,11 +2354,25 @@ class TestLedgerKeyIsBoundToTheRunningCapabilitysSurface(unittest.TestCase):
         self.assertTrue(evaluate_write_gate(_identity_op(), target="dry_run").permitted)
 
     def test_an_ungated_op_kind_never_needs_a_bound_surface(self):
-        # set_status is reversible_external without requires_accepted_phase: the gate
-        # permits it before target resolution, so it never reaches the funnel.
+        # set_status is reversible_external without requires_accepted_phase, so it
+        # selects no descriptor and binds no outside system: supplying no
+        # `bound_surface` must still permit. That is this test's claim and it is
+        # unchanged.
+        #
+        # THE FIXTURE WAS RETARGETED, and the assertion was NOT weakened. It used
+        # to reach a permit on a live target carrying no ceiling of any kind --
+        # which is now a refusal, because a live change with nothing limiting it is
+        # exactly the hole that was closed. So the claim was resting on that hole:
+        # it proved "no bound surface needed" only by never reaching the reserve
+        # transition at all. It now arrives there with a run budget and a counter
+        # store that survives the invocation, so the permit is earned on the
+        # bound-surface question rather than on an absent limit.
         d = evaluate_write_gate(_op("set_status", field="Status", new_value="x"),
-                                target="live", cap_ledger=InvocationLedger())
+                                target="live", run_ceiling=5,
+                                cap_ledger=_DeclaredDurableLedger())
         self.assertTrue(d.permitted)
+        # Non-vacuity: it really did traverse the accounting path this time.
+        self.assertTrue(d.policies.requires_durable_accounting)
 
 
 if __name__ == "__main__":
@@ -2920,3 +2939,317 @@ class TestContractOwnerCorroboration(unittest.TestCase):
         self.assertEqual(measured["owned"], [])
         # Non-vacuity: an empty registry would also report zero owned.
         self.assertGreaterEqual(measured["total"], 10)
+
+
+# ---------------------------------------------------------------------------
+# A live mutation with no ceiling of any kind must REFUSE
+#
+# The defect these close, measured through this function before they were
+# written: an operation whose contract is `reversible_external` with no
+# `requires_accepted_phase` is permitted at the "is this gated at all" step,
+# which returns BEFORE target resolution and before the cap is resolved. It
+# then reaches the reserve tail carrying no per-operation ceiling, and the tail
+# skips the reservation when it holds no ceiling at all -- so a live external
+# write ran uncapped, uncounted, and with no counter store required.
+#
+# Reversibility affects what RECOVERY is possible, not whether accounting
+# applies. An absent cap is not an unlimited one.
+#
+# SCOPE, stated so it is reviewable rather than asserted: this binds only an
+# operation whose EFFECTIVE target is live or live-bounded. An isolated copy, a
+# dry-run preview, a pure local read, and an operation carrying no target signal
+# at all are all byte-unchanged -- see the characterisation test below, which
+# pins the last of those as known-and-open rather than covered.
+# ---------------------------------------------------------------------------
+
+_ACCOUNTING_CEILING_ABSENT = "accounting_ceiling_absent"
+
+
+def _ungated_contract(op_kind, *, cap=None):
+    """A contract in the reversible class with no acceptance requirement -- the
+    shape the seeded status operations ship with."""
+    return OperationContract(
+        op_kind=op_kind, writes=("Status",), produces=(),
+        dependency_set=("adapters.py",),
+        verifier_set=("prestate_snapshot_diff_v1",),
+        introduces_persistent_binding=False,
+        risk_class="reversible_external", requires_accepted_phase=False,
+        blast_radius_cap=cap)
+
+
+class TestLiveWriteWithNoCeilingRefuses(unittest.TestCase):
+    def setUp(self):
+        contracts_mod.OPERATION_CONTRACTS["_uncapped_probe"] = _ungated_contract(
+            "_uncapped_probe")
+        contracts_mod.OPERATION_CONTRACTS["_capped_probe"] = _ungated_contract(
+            "_capped_probe", cap=3)
+
+    def tearDown(self):
+        for k in ("_uncapped_probe", "_capped_probe"):
+            contracts_mod.OPERATION_CONTRACTS.pop(k, None)
+
+    # -- THE KEYSTONE ------------------------------------------------------
+    def test_live_reversible_write_with_no_ceiling_at_all_is_refused(self):
+        op = _op("_uncapped_probe")
+        result = run_operation(op, _receipt(op), _AcceptingClient(),
+                               target=LIVE_TARGET, descriptor_set=[],
+                               cap_ledger=None, capability_id=CAPABILITY_ID,
+                               bound_surface=BOUND_SURFACE)
+        self.assertEqual(result.status, "refused")
+        self.assertEqual(result.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         _ACCOUNTING_CEILING_ABSENT)
+
+    def test_the_seeded_status_ops_are_the_real_population(self):
+        # Not a synthetic-only defect: the shipped baseline carries five of these.
+        for op_kind in ("add_note", "complete_tasks", "set_priority",
+                        "set_status", "update_due_date"):
+            with self.subTest(op_kind=op_kind):
+                op = _op(op_kind, field="Status", new_value="x")
+                result = run_operation(op, _receipt(op), _AcceptingClient(),
+                                       target=LIVE_TARGET, descriptor_set=[],
+                                       cap_ledger=None,
+                                       capability_id=CAPABILITY_ID,
+                                       bound_surface=BOUND_SURFACE)
+                self.assertEqual(result.status, "refused", op_kind)
+                self.assertEqual(
+                    result.detail[write_gate.REFUSAL_CONDITION_KEY],
+                    _ACCOUNTING_CEILING_ABSENT, op_kind)
+
+    def test_a_declared_cap_on_a_reversible_contract_is_no_longer_inert(self):
+        # A cap declared on an ungated contract was resolved nowhere, because the
+        # only resolver ran inside the funnel this class of operation returns
+        # before reaching. Declaring 3 must now bound the operation at 3.
+        led = _DeclaredDurableLedger()
+        for i in range(3):
+            op = _op("_capped_probe", object_id=f"row:{i}")
+            r = run_operation(op, _receipt(op), _AcceptingClient(),
+                              target=LIVE_TARGET, descriptor_set=[],
+                              cap_ledger=led, capability_id=CAPABILITY_ID,
+                              bound_surface=BOUND_SURFACE)
+            self.assertEqual(r.status, "written", f"unit {i}")
+        op = _op("_capped_probe", object_id="row:overflow")
+        r = run_operation(op, _receipt(op), _AcceptingClient(),
+                          target=LIVE_TARGET, descriptor_set=[],
+                          cap_ledger=led, capability_id=CAPABILITY_ID,
+                          bound_surface=BOUND_SURFACE)
+        self.assertEqual(r.status, "refused")
+        self.assertEqual(r.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_BLAST_RADIUS_CAP_REACHED)
+
+    # -- NON-REGRESSION: these must be GREEN before AND after -------------
+    def test_a_run_budget_still_refuses_for_the_LEDGER_reason_not_this_one(self):
+        # Discriminating: with a run ceiling present the tail already reached the
+        # ledger check, so this refusal must keep its own identity.
+        op = _op("_uncapped_probe")
+        result = run_operation(op, _receipt(op), _AcceptingClient(),
+                               target=LIVE_TARGET, descriptor_set=[],
+                               cap_ledger=None, capability_id=CAPABILITY_ID,
+                               bound_surface=BOUND_SURFACE, run_ceiling=5)
+        self.assertEqual(result.status, "refused")
+        self.assertEqual(result.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_LEDGER_ABSENT)
+
+    def test_an_isolated_copy_with_no_ceiling_is_untouched(self):
+        op = _op("_uncapped_probe", surface=COPY_SURFACE)
+        result = run_operation(op, _receipt(op), _AcceptingClient(),
+                               descriptor_set=[], cap_ledger=None)
+        self.assertEqual(result.status, "written")
+
+    def test_a_dry_run_with_no_ceiling_is_untouched(self):
+        op = _op("_uncapped_probe")
+        result = run_operation(op, _receipt(op), _AcceptingClient(),
+                               target="dry_run", descriptor_set=[],
+                               cap_ledger=None)
+        self.assertEqual(result.status, "written")
+
+    # -- CHARACTERISATION, NOT COVERAGE -----------------------------------
+    def test_no_target_signal_at_all_is_STILL_PERMITTED_and_that_is_known(self):
+        """PINS A KNOWN-OPEN HOLE so its greenness is never read as coverage.
+
+        An operation carrying no target signal resolves to an effective target of
+        None -- not to live -- so the refusal above does not reach it, and the
+        write still happens. Whether an ungated operation must declare a target
+        the way a gated one already must is a design question with two defensible
+        readings, and it is deliberately NOT settled by this fixture. If this test
+        ever fails, that question was answered somewhere else and this pin is the
+        record of what changed.
+        """
+        op = _op("_uncapped_probe")
+        result = run_operation(op, _receipt(op), _AcceptingClient(),
+                               descriptor_set=[], cap_ledger=None)
+        self.assertEqual(result.status, "written")
+
+
+class TestNoContractHashMoves(unittest.TestCase):
+    """The acceptance a capability already holds is bound to its contract hash, so
+    a change that moves one re-pauses a working capability. The canon is an
+    explicit enumeration: no field is added here, so no key enters it, so no hash
+    moves. Pinned by value rather than argued."""
+
+    # Measured before the change, all ten seeded operation kinds.
+    BASELINE = {
+        "add_note": "863adb03db883690",
+        "complete_tasks": "e08bea4da7f33ef7",
+        "delete_record": "a4a27277095a77c9",
+        "gmail.filter.create": "7b41bc4172631144",
+        "gmail.message.modify_labels": "6f3842ba481f770b",
+        "gmail.message.trash": "609e7c3702b572ba",
+        "gmail.message.untrash": "0bffb05b37b8b394",
+        "set_priority": "c26cb8fda9b5c3e7",
+        "set_status": "1b58fd348fc2ebd7",
+        "update_due_date": "6f10ffa294f699c5",
+    }
+
+    def test_every_seeded_contract_hash_is_unmoved(self):
+        from external_write.proof_hash import compute_contract_hash
+        self.assertEqual(len(self.BASELINE), 10, "the pin lost members")
+        for op_kind, prefix in sorted(self.BASELINE.items()):
+            with self.subTest(op_kind=op_kind):
+                self.assertEqual(compute_contract_hash(op_kind)[:16], prefix,
+                                 op_kind)
+
+    def test_the_pin_can_detect_a_moved_hash(self):
+        # Positive control: without this, a broken hash function would pass the
+        # test above by returning a constant, and an empty canon would too.
+        from external_write.proof_hash import compute_contract_hash
+        contracts_mod.OPERATION_CONTRACTS["_canon_control"] = _ungated_contract(
+            "_canon_control")
+        try:
+            a = compute_contract_hash("_canon_control")
+            contracts_mod.OPERATION_CONTRACTS["_canon_control"] = (
+                _ungated_contract("_canon_control", cap=7))
+            b = compute_contract_hash("_canon_control")
+        finally:
+            contracts_mod.OPERATION_CONTRACTS.pop("_canon_control", None)
+        self.assertNotEqual(a, b, "a canon field moved and the hash did not")
+
+
+# ---------------------------------------------------------------------------
+# May a pause marker be released on the strength of the AUTHORIZATION POSTURE?
+#
+# A pause marker is the only universal barrier on a capability whose approval
+# has lapsed: the ordinary live path consults acceptance for some operation
+# kinds and not others, so "unpaused but unaccepted" is not a uniformly
+# non-authorizing state. Releasing a marker is therefore only safe where the
+# enforced policy positively requires acceptance for every way the operation
+# could reach the real outside resource.
+#
+# THE ANSWER IS A PROPERTY OF THE CONTRACT AND THE DECLARED TEST SURFACE,
+# NEVER OF WHICH CAPABILITY IS ASKING. Keying it on identity would make a
+# security boundary out of which features an operator happens to use.
+#
+# Silence refuses, throughout: an unknown operation kind, an unreadable
+# descriptor, an empty set of operation kinds -- all refuse.
+# ---------------------------------------------------------------------------
+
+class TestPosturePermitsMarkerRelease(unittest.TestCase):
+    def setUp(self):
+        contracts_mod.OPERATION_CONTRACTS["_posture_gated"] = OperationContract(
+            op_kind="_posture_gated", writes=("F",), produces=(),
+            dependency_set=("adapters.py",),
+            verifier_set=("prestate_snapshot_diff_v1",),
+            introduces_persistent_binding=False, risk_class="sensitive_data",
+            requires_accepted_phase=True, blast_radius_cap=25)
+        contracts_mod.OPERATION_CONTRACTS["_posture_ungated"] = OperationContract(
+            op_kind="_posture_ungated", writes=("F",), produces=(),
+            dependency_set=("adapters.py",),
+            verifier_set=("prestate_snapshot_diff_v1",),
+            introduces_persistent_binding=False, risk_class="reversible_external",
+            requires_accepted_phase=False, blast_radius_cap=None)
+
+    def tearDown(self):
+        for k in ("_posture_gated", "_posture_ungated"):
+            contracts_mod.OPERATION_CONTRACTS.pop(k, None)
+
+    def test_a_gated_kind_with_an_isolated_test_surface_may_release(self):
+        v = write_gate.posture_permits_marker_release(
+            ["_posture_gated"], descriptor_set=[{"id": "c", "declared_test_target": "copy"}])
+        self.assertTrue(v.permitted, v.reason)
+
+    def test_an_UNGATED_kind_may_NOT_release_because_acceptance_is_not_required(self):
+        # The whole point: for this class the ordinary live path never consults
+        # acceptance, so removing the marker removes the only barrier there was.
+        v = write_gate.posture_permits_marker_release(
+            ["_posture_ungated"], descriptor_set=[{"id": "c", "declared_test_target": "copy"}])
+        self.assertFalse(v.permitted)
+        self.assertEqual(v.condition, write_gate.CONDITION_POSTURE_ORDINARY_LIVE_UNGOVERNED)
+
+    def test_a_declared_NON_TRIAL_live_bounded_surface_refuses_release(self):
+        # `bounded_sample` is a real write to the live resource that PERSISTS, and it
+        # requires only a DECLARED entry -- not an accepted one. Releasing the marker
+        # would open it.
+        v = write_gate.posture_permits_marker_release(
+            ["_posture_gated"],
+            descriptor_set=[{"id": "c", "declared_test_target": "bounded_sample"}])
+        self.assertFalse(v.permitted)
+        self.assertEqual(v.condition, write_gate.CONDITION_POSTURE_LIVE_BOUNDED_DECLARED)
+
+    def test_the_TRIAL_target_does_not_block_release(self):
+        # native_undo is the supervised trial's own target and reverts what it writes.
+        # Treating it as a blocker would refuse the very route a release exists to open.
+        v = write_gate.posture_permits_marker_release(
+            ["_posture_gated"],
+            descriptor_set=[{"id": "c", "declared_test_target": "native_undo"}])
+        self.assertTrue(v.permitted, v.reason)
+
+    def test_ONE_ungated_kind_in_the_set_refuses_the_whole_release(self):
+        # The marker covers an op_kind set; a release is all-or-nothing over it.
+        v = write_gate.posture_permits_marker_release(
+            ["_posture_gated", "_posture_ungated"],
+            descriptor_set=[{"id": "c", "declared_test_target": "copy"}])
+        self.assertFalse(v.permitted)
+        # WHICH refusal, not merely that one happened -- the ungated member is what
+        # must have refused, and a test that does not say so keeps passing when the
+        # refusal moves to a different clause. The project's own corpus check caught
+        # this assertion missing here.
+        self.assertEqual(v.condition,
+                         write_gate.CONDITION_POSTURE_ORDINARY_LIVE_UNGOVERNED)
+
+    def test_an_unknown_op_kind_refuses(self):
+        v = write_gate.posture_permits_marker_release(
+            ["_no_such_kind_at_all"], descriptor_set=[])
+        self.assertFalse(v.permitted)
+        self.assertEqual(v.condition, write_gate.CONDITION_POSTURE_CONTRACT_UNKNOWN)
+
+    def test_an_EMPTY_op_kind_set_refuses_rather_than_vacuously_permitting(self):
+        # A universal quantifier over nothing is True, which would make "no op_kinds
+        # recorded" the easiest possible release. Silence refuses.
+        v = write_gate.posture_permits_marker_release([], descriptor_set=[])
+        self.assertFalse(v.permitted)
+        self.assertEqual(v.condition, write_gate.CONDITION_POSTURE_NO_OP_KINDS)
+
+    def test_a_malformed_descriptor_set_refuses(self):
+        v = write_gate.posture_permits_marker_release(["_posture_gated"],
+                                                      descriptor_set="not a list")
+        self.assertFalse(v.permitted)
+        self.assertEqual(v.condition, write_gate.CONDITION_POSTURE_DESCRIPTOR_UNREADABLE)
+
+    def test_a_NON_ITERABLE_descriptor_set_refuses_rather_than_CRASHING(self):
+        """★ THE CASE ONLY THE EARLY TYPE CHECK CAN ANSWER, and this test exists because a
+        mutation SURVIVED without it.
+
+        Removing the early `isinstance(descriptor_set, (list, tuple))` check did not fail the
+        string case above: iterating `"not a list"` yields characters, and the per-entry
+        `isinstance(entry, dict)` guard then returns the SAME condition token. So that test
+        could not tell the two guards apart -- cause (c), a second guard over one case, not a
+        guard that fails to bind.
+
+        A NON-ITERABLE input is the discriminating case: without the early check it raises
+        instead of refusing, and a check that raises where it should refuse is not fail-closed.
+        `None` matters in particular because it is what an absent descriptor file resolves to
+        in every caller that does not fail first."""
+        for bad in (None, 42, object()):
+            with self.subTest(descriptor_set=type(bad).__name__):
+                v = write_gate.posture_permits_marker_release(["_posture_gated"],
+                                                              descriptor_set=bad)
+                self.assertFalse(v.permitted)
+                self.assertEqual(v.condition,
+                                 write_gate.CONDITION_POSTURE_DESCRIPTOR_UNREADABLE)
+
+    def test_it_never_takes_a_capability_id(self):
+        # STRUCTURAL: keying this on identity is the refuted design. Asserted over the
+        # signature so it cannot be reintroduced by a later parameter.
+        import inspect
+        sig = inspect.signature(write_gate.posture_permits_marker_release)
+        self.assertNotIn("capability_id", sig.parameters,
+                         "posture must be a property of the contract, never of who asks")

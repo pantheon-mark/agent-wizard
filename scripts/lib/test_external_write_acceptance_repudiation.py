@@ -1351,13 +1351,27 @@ class ClaimsMatchTheirMechanismRoundTwoTests(unittest.TestCase):
 
     def test_the_reducer_consumer_list_names_the_repudiation_guard(self):
         """The specific omission this started as. The general property is asserted by
-        RoundThreeTests.test_F12_... over the bullet set; this keeps the concrete case named."""
-        self.assertIn("repudiate_acceptance", RoundThreeTests()._enumerating_bullets())
+        RoundThreeTests.test_F12_... over the bullet set; this keeps the concrete case named.
+
+        Named ``_repudiate_acceptance_unlocked`` since the public entry became a lock-holding
+        wrapper -- see the sibling assertion below for why the name moved and why the pin is right
+        to have noticed."""
+        self.assertIn("_repudiate_acceptance_unlocked",
+                      RoundThreeTests()._enumerating_bullets())
 
     def test_every_named_reducer_consumer_really_calls_it(self):
-        """The mirror-image error, kept as a concrete case alongside the set comparison."""
+        """The mirror-image error, kept as a concrete case alongside the set comparison.
+
+        The repudiation consumer is named ``_repudiate_acceptance_unlocked``, not
+        ``repudiate_acceptance``, and this pin is why that is written down rather than discovered.
+        The public entry point became a thin wrapper that holds the project lifecycle lock and
+        delegates -- so the function that actually calls the reducer is the inner one, and BOTH
+        this assertion and the enumerating bullet list it mirrors had to move with it. That is the
+        pin doing its job: a structural claim keyed on a function NAME does not survive the body
+        moving to a different name, and it should not.
+        """
         callers = RoundThreeTests()._reducer_consumers_from_ast()
-        self.assertIn("repudiate_acceptance", callers)
+        self.assertIn("_repudiate_acceptance_unlocked", callers)
         self.assertIn("_acceptance_record_exists", callers)
 
 

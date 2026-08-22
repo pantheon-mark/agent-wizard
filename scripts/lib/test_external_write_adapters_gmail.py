@@ -71,9 +71,11 @@ from external_write.adapter_registry import (  # noqa: E402
     UNDO_IDEMPOTENCY_DECLARATION_ATTR, get_dispatch,
 )
 from external_write.trial_eligibility import (  # noqa: E402
-    CLAUSE_UNDO_ABSOLUTE_STATE_RESTORE, CLAUSE_UNDO_REF_PRESENT,
-    check_trial_eligibility,
+    CLAUSE_EVIDENCE_PREDICATES_DECLARED, CLAUSE_UNDO_ABSOLUTE_STATE_RESTORE,
+    CLAUSE_UNDO_REF_PRESENT, check_trial_eligibility,
 )
+from external_write.contracts import SourceLineage  # noqa: E402
+from external_write.evidence import AdapterEvidence  # noqa: E402
 
 _ADAPTER_MODULE_PATH = Path(adapters_gmail.__file__).resolve()
 _ADAPTER_ANCHOR = _ADAPTER_MODULE_PATH.parent  # agents/lib/external_write
@@ -916,6 +918,230 @@ class TestUndoAbsoluteStateDeclaration(unittest.TestCase):
                     hasattr(cls, UNDO_IDEMPOTENCY_DECLARATION_ATTR),
                     "an undeclared adapter must not inherit the declaration "
                     "from anywhere in its hierarchy")
+
+
+class TestModifyLabelsEvidencePredicates(unittest.TestCase):
+    """`gmail.message.modify_labels` was refused a journaled trial by clause (b)
+    ALONE -- it already declares the absolute-state restore and its `undo_one`
+    genuinely is one (`_set_exact_labels` against the recorded prior set), so it
+    was one pair of evidence predicates away from eligible.
+
+    The refusal's own fix step read *"add the named method(s) to the adapter
+    class"* -- addressed to a WIZARD-SHIPPED module a non-technical operator
+    cannot edit, which makes it a state the operator cannot leave. So the repair
+    is the wizard's.
+
+    The two predicates differ in what they may honestly read, and that is the
+    whole design:
+
+    * post-UNDO, `undo_one` converges the label set to the recorded prior set,
+      so `matches_prestate` answers "restored?" exactly -- the same key trash's
+      predicate reads, for the same reason.
+    * post-APPLY, success is NOT `matches_prestate` (a successful apply CHANGES
+      the labels, so that key reads False on success) and is not `is_trashed`
+      (irrelevant to a label delta). It is "the observed set equals the set the
+      delta intended", which no existing key expressed -- hence
+      `matches_expected`, computed by the ONE shared `_label_diff`.
+    """
+
+    def _lineage(self):
+        return SourceLineage(
+            pre_write_sources=("prestate_snapshot",),
+            post_write_sources=("live_surface_read",),
+            forbidden_verification_inputs=(),
+        )
+
+    def _unit(self, adapter, prior=("INBOX", "IMPORTANT"),
+              add=("Label_custom",), remove=("INBOX",)):
+        units = adapter.plan({"messages": [
+            {"message_id": "m1", "prior_label_ids": list(prior),
+             "add_label_ids": list(add), "remove_label_ids": list(remove)},
+        ]})
+        return units[0]
+
+    def _evidence(self, poststate):
+        return AdapterEvidence(op_kind=OP_MODIFY_LABELS, unit_id="m1",
+                               poststate=poststate,
+                               source_lineage=self._lineage())
+
+    # -- declaration -------------------------------------------------------
+
+    def test_both_required_predicates_are_callable_methods(self):
+        """A required name present as a plain ATTRIBUTE is refused by the gate
+        too (it can never be called), so `callable` is the assertion."""
+        dispatch = get_dispatch(OP_MODIFY_LABELS)
+        self.assertIsNotNone(dispatch)
+        for name in ("verify_apply_landed", "verify_undo_restored"):
+            with self.subTest(predicate=name):
+                self.assertTrue(callable(getattr(dispatch, name, None)))
+
+    # -- the END STATE, through the real gate -------------------------------
+
+    def test_modify_labels_is_trial_eligible_through_the_real_gate(self):
+        """The delivery assertion. Not "clause (b) no longer refuses" -- the
+        whole verdict, from the producer's own entrypoint, which resolves its
+        dispatch itself and will not accept a hand-built record."""
+        adapter = GmailMessageModifyLabelsAdapter()
+        units = adapter.plan({"messages": [
+            {"message_id": "m1", "prior_label_ids": ["INBOX"],
+             "add_label_ids": ["Label_custom"], "remove_label_ids": ["INBOX"]},
+        ]})
+        capsules = {u.unit_id: {"unit_id": u.unit_id} for u in units}
+        verdict = check_trial_eligibility(OP_MODIFY_LABELS, units, capsules)
+        self.assertTrue(
+            verdict.eligible,
+            f"still refused by: {sorted(r.clause for r in verdict.refusals)}")
+
+    # -- apply landed, earned from the observed expected set ----------------
+
+    def test_apply_landed_true_only_when_the_observed_set_is_the_intended_one(self):
+        service = MockGmailService(messages={"m1": {"INBOX", "IMPORTANT"}})
+        observer = _FixtureGmailReadOnlyClient(service)
+        adapter = GmailMessageModifyLabelsAdapter()
+        unit = self._unit(adapter)
+
+        adapter.apply_one(service, unit)
+        poststate = adapter.verify_one(observer, unit)
+        self.assertIn("matches_expected", poststate)
+        self.assertTrue(adapter.verify_apply_landed(self._evidence(poststate)))
+
+    def test_apply_landed_false_when_the_mutation_never_landed(self):
+        """NEGATIVE CONTROL. The labels are untouched, so the observed set is
+        the prestate, not the intended set. A predicate that read
+        `matches_prestate` would answer TRUE here -- exactly backwards."""
+        service = MockGmailService(messages={"m1": {"INBOX", "IMPORTANT"}})
+        observer = _FixtureGmailReadOnlyClient(service)
+        adapter = GmailMessageModifyLabelsAdapter()
+        unit = self._unit(adapter)
+
+        poststate = adapter.verify_one(observer, unit)  # no apply_one call
+        self.assertTrue(poststate["matches_prestate"])
+        self.assertFalse(adapter.verify_apply_landed(self._evidence(poststate)))
+
+    def test_apply_landed_false_when_the_expected_key_is_absent(self):
+        """Silence REFUSES. An evidence record captured by anything that did not
+        supply the intended set must not read as a landed apply."""
+        adapter = GmailMessageModifyLabelsAdapter()
+        self.assertFalse(adapter.verify_apply_landed(
+            self._evidence({"message_id": "m1", "current_label_ids": [],
+                            "is_trashed": False, "matches_prestate": True})))
+
+    def test_expected_set_drops_falsy_labels_exactly_as_the_mutation_does(self):
+        """The intended set and the delta actually SENT must agree about which
+        labels count. `_apply_label_delta` drops falsy entries; if the expected
+        set were computed over the unfiltered list it would contain `""` and
+        never equal the observed set, so a genuinely-landed apply would read as
+        not landed -- a false refusal on malformed params.
+
+        The falsy entry is in `add` ONLY, deliberately. A first version of this
+        test put `""` in both `add` and `remove`, where the set difference
+        removes it either way -- so filtered and unfiltered expected sets came
+        out identical and the test could not tell them apart. It passed while
+        proving nothing, and a mutation dropping `_nonempty` survived it.
+        """
+        service = MockGmailService(messages={"m1": {"INBOX", "IMPORTANT"}})
+        observer = _FixtureGmailReadOnlyClient(service)
+        adapter = GmailMessageModifyLabelsAdapter()
+        unit = self._unit(adapter, prior=("INBOX", "IMPORTANT"),
+                          add=("Label_custom", ""), remove=("INBOX",))
+
+        adapter.apply_one(service, unit)
+        poststate = adapter.verify_one(observer, unit)
+        self.assertEqual(set(service.messages["m1"]), {"IMPORTANT", "Label_custom"})
+        # Unfiltered, `expected` would carry "" and never equal the observed
+        # set, so a genuinely-landed apply would read as not landed.
+        self.assertTrue(poststate["matches_expected"])
+        self.assertTrue(adapter.verify_apply_landed(self._evidence(poststate)))
+
+    def test_the_expected_key_is_ABSENT_for_op_kinds_that_supply_no_intended_set(self):
+        """Shape assertion, and it is the fail-closed half of the design.
+
+        `trash` and `untrash` pass no intended set, so `_label_diff` must OMIT
+        `matches_expected` rather than compute one. Omitted, a reader answers
+        False through `.get(...)` and refuses. Present-but-computed-against-empty
+        would read TRUE for a message that happens to carry no labels -- a
+        narrow fail-OPEN, and the direction that certifies.
+        """
+        service = MockGmailService(messages={"m1": set()})
+        observer = _FixtureGmailReadOnlyClient(service)
+        for adapter, params in (
+            (GmailMessageTrashAdapter(),
+             {"messages": [{"message_id": "m1", "prior_label_ids": []}]}),
+            (GmailMessageUntrashAdapter(),
+             {"messages": [{"message_id": "m1", "prior_label_ids": []}]}),
+        ):
+            with self.subTest(adapter=type(adapter).__name__):
+                unit = adapter.plan(params)[0]
+                poststate = adapter.verify_one(observer, unit)
+                self.assertNotIn("matches_expected", poststate)
+                self.assertTrue(poststate["matches_prestate"])  # control: empty==empty
+
+    # -- undo restored ------------------------------------------------------
+
+    def test_undo_restored_true_after_the_real_undo_and_false_before_it(self):
+        service = MockGmailService(messages={"m1": {"INBOX", "IMPORTANT"}})
+        observer = _FixtureGmailReadOnlyClient(service)
+        adapter = GmailMessageModifyLabelsAdapter()
+        unit = self._unit(adapter)
+
+        adapter.apply_one(service, unit)
+        post_apply = adapter.verify_one(observer, unit)
+        self.assertFalse(adapter.verify_undo_restored(self._evidence(post_apply)))
+
+        adapter.undo_one(service, unit)
+        post_undo = adapter.verify_one(observer, unit)
+        self.assertTrue(adapter.verify_undo_restored(self._evidence(post_undo)))
+        self.assertEqual(set(service.messages["m1"]), {"INBOX", "IMPORTANT"})
+
+    # -- the two op_kinds that are STILL ineligible, on purpose -------------
+
+    def test_untrash_and_filter_create_stay_ineligible_and_that_is_deliberate(self):
+        """The guard against a well-meaning tidy-up.
+
+        `untrash`'s own source comment forbids declaring the absolute-state
+        restore on it: its `undo_one` is a FIXED delta (`_trash_labels`) that
+        never consults a recorded prior state, so declaring it would be a FALSE
+        declaration at a gate that authorizes an external write. `filter.create`
+        is likewise undeclared by design.
+
+        Adding evidence predicates to either would remove ONE refusal from a
+        verdict that still refuses -- motion, not a fix -- while leaving a reader
+        one step from the declaration the comment forbids. So neither got them,
+        and this test says so out loud.
+        """
+        for op_kind, cls in ((OP_UNTRASH, GmailMessageUntrashAdapter),
+                             (OP_FILTER_CREATE, GmailFilterCreateAdapter)):
+            with self.subTest(op_kind=op_kind):
+                self.assertNotIn(UNDO_IDEMPOTENCY_DECLARATION_ATTR, vars(cls))
+                self.assertIsNone(
+                    get_dispatch(op_kind).undo_is_absolute_state_restore)
+
+    def test_untrash_still_refuses_on_the_clause_that_cannot_be_satisfied(self):
+        adapter = GmailMessageUntrashAdapter()
+        units = adapter.plan({"messages": [
+            {"message_id": "m1", "prior_label_ids": ["INBOX"]}]})
+        capsules = {u.unit_id: {"unit_id": u.unit_id} for u in units}
+        verdict = check_trial_eligibility(OP_UNTRASH, units, capsules)
+        self.assertFalse(verdict.eligible)
+        self.assertIn(CLAUSE_UNDO_ABSOLUTE_STATE_RESTORE,
+                      {r.clause for r in verdict.refusals})
+
+    def test_only_the_label_delta_op_kind_gained_predicates_this_change(self):
+        """Scope pin: exactly ONE adapter class gained the pair. Asserted over
+        all four shipped classes so a later addition to another one is visible
+        here rather than only in a diff."""
+        declaring = {
+            cls.__name__ for cls in (GmailMessageTrashAdapter,
+                                     GmailMessageUntrashAdapter,
+                                     GmailMessageModifyLabelsAdapter,
+                                     GmailFilterCreateAdapter)
+            if all(callable(vars(cls).get(n)) for n in
+                   ("verify_apply_landed", "verify_undo_restored"))
+        }
+        self.assertEqual(
+            declaring,
+            {"GmailMessageTrashAdapter", "GmailMessageModifyLabelsAdapter",
+             "GmailFilterCreateAdapter"})
 
 
 if __name__ == "__main__":

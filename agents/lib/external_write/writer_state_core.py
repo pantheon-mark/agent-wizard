@@ -145,7 +145,31 @@ def is_open_bespoke_writer_entry(entry: Any) -> bool:
     writer_relpath = entry.get("writer_relpath")
     if writer_relpath is None or writer_relpath == "":
         return False
-    return entry.get("status") == "pending"
+    return is_open_queue_entry(entry)
+
+
+#: The two declared statuses a migration-queue entry carries. ``pending`` is what
+#: every recorder in this package writes; ``resolved`` is the terminal disposition a
+#: machine-verifiable closure writes, and the value this module's own open-entry
+#: filter has always been defined against by exclusion.
+#:
+#: Declared as constants because the string was previously spelled inline, and a
+#: second consumer of "is this entry open?" then had to either re-spell it or read
+#: the whole conjoined predicate above -- which also requires a ``writer_relpath``
+#: and therefore cannot answer the question for a consent entry at all.
+QUEUE_STATUS_PENDING = "pending"
+QUEUE_STATUS_RESOLVED = "resolved"
+QUEUE_STATUSES = (QUEUE_STATUS_PENDING, QUEUE_STATUS_RESOLVED)
+
+
+def is_open_queue_entry(entry: Any) -> bool:
+    """Is this queue entry OPEN -- i.e. still live rather than terminally disposed?
+
+    The status half alone, so a consumer that must ask this about a CONSENT entry
+    (which carries no ``writer_relpath``) has one implementation to call rather than
+    a second spelling of the string. ``is_open_bespoke_writer_entry`` above composes
+    it, so there is exactly one place that says what ``pending`` means."""
+    return isinstance(entry, dict) and entry.get("status") == QUEUE_STATUS_PENDING
 
 
 def open_bespoke_writer_migrations(project_root: str) -> List[Dict[str, Any]]:

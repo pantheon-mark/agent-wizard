@@ -145,6 +145,22 @@ _EXTERNAL_WRITE_LIB_FILES = (
     # omit it and the deterministic "don't invite the operator into a broken
     # capability" check this module backs has nothing to route through.
     "capability_health.py",
+    "hold_classification.py",
+    # The one authority for what is currently holding a capability back. Enrolled in the same
+    # change that adds it: a module the gate imports at module scope and that is not physically
+    # copied into an emitted package is an ImportError on the operator's first status read.
+    "hold_ledger.py",
+    # The project-scoped lock covering the four stores a lifecycle change touches. Enrolled in
+    # the same change that adds it, for exactly the reason the entry above states:
+    # `lifecycle_state.py` imports it at MODULE scope, so an emitted package missing this file is
+    # a ModuleNotFoundError on the operator's first status read rather than a degraded lock.
+    #
+    # And the omission would be worse than an import error, which is why it is worth a sentence.
+    # This lock is what stops one process acting on capability state another process has already
+    # changed underneath it -- a reconcile holding a stale `accepted` snapshot racing a
+    # revocation, which destroys the revocation's hold and leaves nothing on disk recording why
+    # the capability was ever held. Reproduced in real processes before this was built.
+    "lifecycle_lock.py",
     # Task A1/A2/A3 (identity split fix, Phase 3 Cut 1): the capability identity index +
     # resolver. `capability_registration.py` already hard-imports
     # `external_write.capability_identity` at module scope (A2's four-way coherence gate), and
@@ -387,6 +403,15 @@ _EXTERNAL_WRITE_LIB_FILES = (
     # next-step text naming a command the project does not have — the dead-end shape this cut
     # exists to remove, recreated by an emit-set omission.
     "capability_keep_disabled.py",
+    # capability_reapproval.py — the OTHER half of that same decision: the operator's
+    # explicit request to begin earning a switched-off capability's approval back. It is
+    # the only thing that records the REQUEST, and `lifecycle_state.py` consults it on
+    # every reconcile to decide whether a consent pause may stop being re-asserted.
+    # Omitting it does not degrade a feature, it removes the exit: the reconcile branch
+    # would find no request, re-assert the marker forever, and the command the manifest
+    # names would not exist on disk for the operator to run. That is the same dead-end
+    # shape the entry above exists to remove, recreated by an emit-set omission.
+    "capability_reapproval.py",
     # suppressed_invocation.py — the durable record of an entrypoint pause
     # guard FIRING. `capability_health.py` (already enrolled above) imports it at
     # MODULE SCOPE for the session-start surface that reports a stopped scheduled

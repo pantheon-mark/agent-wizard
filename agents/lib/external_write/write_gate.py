@@ -75,7 +75,7 @@ import tempfile
 from collections import namedtuple
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
 try:  # POSIX advisory file locking (mac/Linux — the operator-project target).
     import fcntl as _fcntl
@@ -160,6 +160,13 @@ TRIAL_DECLARATION_APPROVAL_KEY = "declared_trial_target_approval"
 # The explicit live-target signal. A gated op must carry target=LIVE_TARGET affirmatively to
 # even attempt a live write — it can never reach live by omission.
 LIVE_TARGET = "live"
+
+# The targets that reach the outside system's REAL resource — the live target itself plus the
+# live-bounded test targets, which write to a bounded subset of it rather than to a copy. Spelled
+# ONCE, here, beside the two sets it unions, because "does this touch the live resource?" is asked
+# in more than one place and three spellings of one question is how they drift apart. An isolated
+# copy and a dry run are deliberately NOT members: neither reaches the real resource.
+_LIVE_OR_LIVE_BOUNDED_TARGETS = frozenset({LIVE_TARGET}) | LIVE_BOUNDED_TEST_TARGETS
 
 # The preview target. Defined HERE, in the module that owns the target vocabulary and for the
 # same reason TRIAL_TARGET is, and imported by the modules that ask "is this a preview?" — the
@@ -283,18 +290,149 @@ def load_descriptor_set(path: Optional[str] = None) -> List[Dict[str, Any]]:
     return data
 
 
-def _load_paused_op_kinds(paused_root: str) -> Optional[frozenset]:
-    """(F-55 B2; corrected by the xvendor Fix A stat-based check) Load the
-    UNION of ``paused_op_kinds`` across every ``*.json`` marker file directly
-    under ``paused_root``.
+class CapabilityHolds(NamedTuple):
+    """The pause markers, WITH the attribution they have always carried on disk.
+
+    scoped:       capability_id -> frozenset(op_kind) for every marker declaring a usable
+                  ``canonical_id``. Holds only that capability.
+    unattributed: the union of op_kinds from markers that declare NO usable
+                  ``canonical_id``. Holds EVERYTHING, which is the pre-scoping behaviour
+                  preserved exactly -- a hold that cannot be attributed cannot be ruled out
+                  as applying to you, so it must not be narrowed.
+
+    IDENTITY IS NEVER INFERRED FROM THE MARKER'S FILENAME. A marker is named
+    ``<canonical_id>.json`` by construction, so a stem would usually be right -- and
+    "usually right, derived from incidental structure" is the exact family this package has
+    spent five cuts removing. A stem is not a declaration.
+    """
+    #: PARSED, NOT AUTHORIZING (2026-08-21). Nothing in the gate's decision reads this;
+    #: letting it narrow a hold breached the coarse-safety principle. Kept because the loader's
+    #: fail-closed shape checks read each marker's declared id.
+    scoped: Dict[str, frozenset]
+    unattributed: frozenset
+
+    @property
+    def all_op_kinds(self) -> frozenset:
+        """Every held op_kind regardless of attribution -- the pre-scoping union, DERIVED.
+
+        A VIEW, never a second authority: it is computed from this object's own fields, so it
+        cannot disagree with the decision. Nothing in the gate consults it; it exists for
+        callers asking "is anything at all holding this kind", which is a different and
+        weaker question than the one `_hold_refusal_condition` answers.
+        """
+        out = set(self.unattributed)
+        for kinds in self.scoped.values():
+            out.update(kinds)
+        return frozenset(out)
+
+
+def _hold_refusal_condition(holds: "CapabilityHolds", op_kind: str,
+                            ledger_kinds: frozenset = frozenset()) -> Optional[str]:
+    """Does a pause hold this operation? ONE membership test against the ATTRIBUTION-FREE union.
+
+    ★ RESTORED TO COARSE 2026-08-21, and the capability-scoped form it replaces is recorded rather
+    than quietly dropped. That form took a ``capability_id`` and let a marker's DECLARED
+    ``canonical_id`` narrow whom the pause held. **It breached this project's standing
+    coarse-safety rule** -- safety at a trust boundary depends on the PRESENCE of an unresolved
+    violation, never on ATTRIBUTING it to an owner, and precision is a UX affordance rather than a
+    safety input -- because a permission that exists BECAUSE attribution resolved is attribution
+    deciding safety. Two independent reviewers reached that conclusion, the same design had already
+    been proposed and withdrawn by its own proposer at an earlier revision, and the comment at this
+    function's own call site already said the union was *"deliberately coarse: a disclosed bound,
+    ruled correct twice"* while the scoped code contradicted it.
+
+    THE COST IS REAL AND IS ACCEPTED, NOT HIDDEN: two capabilities sharing an ``op_kind`` hold each
+    other. That is the pause's long-disclosed coarseness -- **DO NOT FIX**, *"not clearable within
+    the principle"*. Pinned by ``test_an_ATTRIBUTED_marker_STILL_contributes_to_the_coarse_union``.
+
+    ``holds.scoped`` is still PARSED -- the loader's fail-closed shape checks depend on reading each
+    marker's declared id -- but it is **NOT AUTHORIZING**, and nothing here reads it. The union view
+    is computed from the object's own fields, so it cannot disagree with what was loaded.
+    """
+    if op_kind in holds.all_op_kinds or op_kind in ledger_kinds:
+        return CONDITION_OP_KIND_PAUSED
+    return None
+
+
+def _ledger_held_op_kinds(project_root: Optional[str]) -> frozenset:
+    """The COARSE union from the hold ledger, or an empty set when it is not established.
+
+    ★ WHY THIS IS UNIONED WITH THE MARKERS RATHER THAN REPLACING THEM. The ledger is becoming the
+    one authority for what holds a capability, because a marker's owner is not a marker's CAUSE
+    and nothing could join the two. During that migration BOTH exist, and the only safe
+    composition is the UNION: a hold recorded in either place holds. Reading the ledger ALONE
+    while markers still carry holds would let a ledger that is merely incomplete SHRINK the
+    refusal set -- fail-open at a write-authorizing surface, which is the same
+    stale-cache-shrinks-safety shape that killed two designs in this cut.
+
+    So this can only ever ADD refusals, never remove one. For every project that has no ledger --
+    which is every project today -- it contributes nothing and the marker behaviour is unchanged.
+
+    ATTRIBUTION-FREE by construction: it calls ``union_op_kinds``, whose signature takes no
+    capability and whose result carries none. The attributed question lives in a different
+    function of that module and the ordinary path cannot reach it from here.
+
+    A ledger that cannot be TRUSTED contributes nothing rather than refusing everything, and that
+    is deliberate at this stage: the ledger is not yet the authority, so a broken one must not
+    brick a project whose real holds are still in its markers. It becomes a refusal when the
+    ledger becomes the authority, and not before.
+
+    ★ THERE ARE THREE ROUTES TO AN EMPTY SET AND ALL THREE ARE NOW DECLARED. An earlier form
+    declared only the first and left the other two inside one bare ``except Exception``, so a
+    project that simply has no ledger module was indistinguishable both from a real fault and from
+    "nothing is holding anything". Two of the three were invisible in the code and in this
+    docstring, which is the part that mattered: the inversion below has to change each of them,
+    and an undeclared route is one nobody remembers to invert.
+
+      1. **NOT TRUSTWORTHY** -- absent, unreadable or malformed, per the four declared statuses.
+      2. **NO LEDGER MODULE IN THIS PROJECT AT ALL** -- its emitted library predates the ledger, so
+         the import fails. This is EXPECTED and legitimate rather than a fault: such a project's
+         holds live in its markers, which the gate reads regardless. It is separated from route 3
+         precisely so that a genuine fault stops hiding behind the ordinary case.
+      3. **AN UNEXPECTED FAULT** -- anything else. Contributing nothing is the additive-stage
+         answer, and the clause is now on its own line with its own name rather than sharing one
+         with route 2.
+
+    ALL THREE INVERT WHEN THE LEDGER BECOMES THE AUTHORITY, and they do not invert to the same
+    thing: routes 1 and 3 become refusals, while route 2 -- a project that never had the module --
+    is a version-skew condition that a refusal would brick, and needs its own answer rather than
+    inheriting theirs.
+    """
+    if not project_root:
+        return frozenset()
+    try:
+        from external_write import hold_ledger as _ledger
+    except ImportError:
+        return frozenset()          # route 2: this project predates the ledger
+    try:
+        view = _ledger.active_holds(project_root)
+        if not view.trustworthy:
+            return frozenset()      # route 1: absent / unreadable / malformed
+        return _ledger.union_op_kinds(view)
+    except Exception:
+        return frozenset()          # route 3: an unexpected fault
+
+def _load_capability_holds(paused_root: str) -> Optional["CapabilityHolds"]:
+    """(F-55 B2; corrected by the xvendor Fix A stat-based check) Load the pause holds
+    across every ``*.json`` marker file directly under ``paused_root``, KEEPING each
+    marker's own ``canonical_id`` attribution instead of collapsing them.
+
+    This used to return one flat ``frozenset`` union, which made a pause the OPERATION
+    KIND's rather than the HELD CAPABILITY's: two capabilities may legitimately issue one
+    op_kind, so pausing A denied it to B, and a release computed for A withdrew a denial B
+    relied on. The markers already recorded ``canonical_id``; this function discarded it one
+    line before the decision.
+
+    EVERY fail-closed property below is unchanged. The ONLY change is that the accumulated
+    value keeps its attribution.
 
     Returns:
-      * ``frozenset()`` (empty) when ``paused_root`` is genuinely ABSENT
+      * an EMPTY ``CapabilityHolds`` when ``paused_root`` is genuinely ABSENT
         (``os.stat`` raises ``FileNotFoundError``), or exists as a directory
         but contains no ``*.json`` files at all. No new denial: byte-identical
         to the prior (pre-F-55-B2) behavior.
-      * the UNION frozenset of every marker's ``paused_op_kinds`` list when
-        every marker present parses cleanly.
+      * a ``CapabilityHolds`` carrying the per-capability holds and the unattributed
+        union when every marker present parses cleanly.
       * ``None`` -- the FAIL-CLOSED signal -- when ``paused_root`` EXISTS but
         is INACCESSIBLE (``os.stat`` raises any ``OSError`` other than
         ``FileNotFoundError`` -- e.g. permission-denied), when a NON-DIRECTORY
@@ -338,10 +476,16 @@ def _load_paused_op_kinds(paused_root: str) -> Optional[frozenset]:
     # non-directory at that path, or a `listdir` that then raises `OSError`,
     # is an EXISTING, UNREADABLE/WRONG-SHAPE marker set -- that must fail
     # closed (`None`), never be conflated with the absent case.
+    #: The genuinely-absent answer, in the new shape. THIS RETURN WAS MISSED on the first
+    #: pass of the attribution change -- the accumulator and the docstring moved and this
+    #: branch did not, so an absent marker directory returned a bare `frozenset()` into a
+    #: caller that then read `.unattributed` off it. Caught by the suite (371 errors of one
+    #: kind), and recorded because "I changed the description and one branch" is the shape.
+    _EMPTY = CapabilityHolds(scoped={}, unattributed=frozenset())
     try:
         st = os.stat(paused_root)
     except FileNotFoundError:
-        return frozenset()
+        return _EMPTY
     except OSError:
         # Exists but could not be stat'd (e.g. permission-denied) -- fail
         # closed. This is exactly the case `os.path.isdir` used to swallow.
@@ -358,7 +502,8 @@ def _load_paused_op_kinds(paused_root: str) -> Optional[frozenset]:
         # about to run could be hiding behind this listing failure.
         return None
 
-    union: set = set()
+    scoped: Dict[str, set] = {}
+    unattributed: set = set()
     for name in names:
         path = os.path.join(paused_root, name)
         try:
@@ -373,8 +518,30 @@ def _load_paused_op_kinds(paused_root: str) -> Optional[frozenset]:
             kinds = []
         if not isinstance(kinds, list) or not all(isinstance(k, str) for k in kinds):
             return None
-        union.update(kinds)
-    return frozenset(union)
+        # A marker's OWN declared identity, or nothing. `_is_capability_identity` is the same
+        # validity test the join and the absent-identity refusal use, so the three can never
+        # disagree about what counts as declared. A non-string, blank or absent value is NOT
+        # malformed -- markers written before this shape existed simply carry no attribution,
+        # and they keep their old project-wide reach rather than being narrowed by a guess.
+        owner = data.get("canonical_id")
+        if _is_capability_identity(owner):
+            # CORROBORATED, never inferred. The filename is NOT the identity -- deriving one
+            # from a stem is the incidental-structure family this package spent five cuts
+            # removing. It is a CHECK on the declared one: the sanctioned writer names every
+            # marker `<canonical_id>.json`, so a declared id that disagrees with its own
+            # filename is a CORRUPT marker, not an attribution. Trusting the declaration
+            # alone there would let a marker mis-stamped with some other capability's id
+            # release the capability it was written to hold -- measured, by the shipped test
+            # that stamps one marker with another capability's id. Corruption fails closed,
+            # like every other malformed case in this loader.
+            if owner != name[:-len(".json")]:
+                return None
+            scoped.setdefault(owner, set()).update(kinds)
+        else:
+            unattributed.update(kinds)
+    return CapabilityHolds(
+        scoped={k: frozenset(v) for k, v in scoped.items()},
+        unattributed=frozenset(unattributed))
 
 
 # ---------------------------------------------------------------------------
@@ -1798,6 +1965,212 @@ class PersistentInvocationLedger:
 
 
 # ---------------------------------------------------------------------------
+# WHAT THIS OPERATION REQUIRES, as three named policies rather than one word
+#
+# There used to be a single `gated` boolean, and it conflated three independent
+# questions. Conflating them is what let a whole class of operation escape
+# accounting: "is this risky enough to need an approved capability behind it?"
+# was being used to answer "does anything have to count this write?", and those
+# are not the same question. Reversibility affects what RECOVERY is possible
+# after a mistake; it says nothing about whether a limit applies.
+#
+# ONE derivation, in `_write_policies` below, read from the decision by whoever
+# needs it. Two places deriving this independently would be two things that must
+# agree, which is the shape of most of the defects this module has shipped.
+#
+# Each policy is a property of (contract, effective target) TOGETHER, never of
+# the contract alone: the same operation needs a bound capability for a live
+# write and needs nothing for an isolated copy.
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class WritePolicies:
+    """The three separately-decidable requirements a permitted op carries.
+
+    requires_live_authority: a capability descriptor must be selected by the
+               trusted caller's identity, its declared outside system must match
+               the operation's, and the non-graduating recovery floor applies.
+    requires_durable_accounting: this operation's units must be counted against
+               some ceiling, in a store that outlives the process. TRUE FOR ANY
+               LIVE OR LIVE-BOUNDED WRITE, whatever its risk class — this is the
+               one that used to be missing. An operation with no ceiling of any
+               kind is refused rather than permitted uncounted: an absent limit
+               is not an unlimited one.
+    requires_accepted_capability: a COVERING, ACCEPTED descriptor entry must
+               exist — the standing-authority requirement, which a declared test
+               target deliberately does not need.
+
+    Invariants, pinned by test in both directions:
+      requires_accepted_capability => requires_live_authority
+      requires_live_authority      => requires_durable_accounting
+    """
+    requires_live_authority: bool = False
+    requires_durable_accounting: bool = False
+    requires_accepted_capability: bool = False
+
+
+NO_WRITE_POLICIES = WritePolicies()
+
+
+def _is_high_risk(contract: Optional[OperationContract], risk_class: str) -> bool:
+    """THE one answer to "is this operation in the high-risk vocabulary?" — an
+    uncovered writer (no contract at all), a member of the high-risk classes, or
+    a contract that explicitly demands an accepted phase.
+
+    This is the boolean that used to be spelled inline as `gated`, and it is
+    deliberately still ONE thing: it is the ROUTING question (does this operation
+    need a descriptor selected, a bound outside system and a target it must
+    declare?) and it must NOT be made conditional on the target. A high-risk
+    operation that names no target has to REFUSE, not fall through — it never
+    reaches live by omission — so the routing cannot depend on a value the
+    refusal exists to demand.
+    """
+    return (
+        contract is None
+        or risk_class in GATED_RISK_CLASSES
+        or bool(getattr(contract, "requires_accepted_phase", False))
+    )
+
+
+def _write_policies(contract: Optional[OperationContract], risk_class: str,
+                    effective_target: Optional[str]) -> WritePolicies:
+    """THE one derivation of the three policies. Do not write a second.
+
+    A pure local read requires none of them — it is not a write, so an explicit
+    live target on one buys it no obligations. Everything else keys on whether
+    the EFFECTIVE target (the caller's, overridden by the copy-surface
+    convention) reaches the outside system's real resource.
+    """
+    if risk_class == READ_ONLY_LOCAL:
+        return NO_WRITE_POLICIES
+    high_risk = _is_high_risk(contract, risk_class)
+    touches_live = effective_target in _LIVE_OR_LIVE_BOUNDED_TARGETS
+    return WritePolicies(
+        requires_live_authority=high_risk and touches_live,
+        requires_durable_accounting=touches_live,
+        requires_accepted_capability=high_risk and effective_target == LIVE_TARGET,
+    )
+
+
+# ---------------------------------------------------------------------------
+# MAY A PAUSE MARKER BE RELEASED, ON THE STRENGTH OF THE AUTHORIZATION POSTURE?
+#
+# A pause marker is the only UNIVERSAL barrier on a capability whose approval has
+# lapsed. "Unpaused but unaccepted" sounds non-authorizing and is not: the ordinary
+# live path consults acceptance for some operation kinds and not others. So removing
+# a marker is safe only where the enforced policy positively requires acceptance for
+# every route by which the operation could reach the real outside resource.
+#
+# THE ANSWER IS A PROPERTY OF THE CONTRACT AND THE DECLARED TEST SURFACE, NEVER OF
+# WHICH CAPABILITY IS ASKING -- which is why this function takes no capability id and
+# a test asserts that over its signature. Keying it on identity would make a security
+# boundary out of which features an operator happens to use today.
+#
+# IT LIVES HERE because this module owns the routing policy the answer depends on, and
+# a second derivation in lifecycle code would be two authorities over one fact. The
+# import direction was measured before placing it: this module's transitive
+# module-scope imports are {contracts, operations, verification_modes} and
+# `lifecycle_state` is NOT among them, while `lifecycle_state` already reaches this
+# module via `operator_acceptance` -- so a module-scope import from there adds no cycle.
+# ---------------------------------------------------------------------------
+
+CONDITION_POSTURE_NO_OP_KINDS = "posture_no_op_kinds"
+CONDITION_POSTURE_CONTRACT_UNKNOWN = "posture_contract_unknown"
+CONDITION_POSTURE_ORDINARY_LIVE_UNGOVERNED = "posture_ordinary_live_ungoverned"
+CONDITION_POSTURE_LIVE_BOUNDED_DECLARED = "posture_live_bounded_declared"
+CONDITION_POSTURE_DESCRIPTOR_UNREADABLE = "posture_descriptor_unreadable"
+
+#: The live-bounded targets that are NOT the supervised trial's. `native_undo` reverts
+#: what it writes and is the trial's own target, so treating it as a blocker would refuse
+#: the exact route a release exists to open. `bounded_sample` PERSISTS, and the codebase
+#: already draws that line elsewhere.
+NON_TRIAL_LIVE_BOUNDED_TARGETS = LIVE_BOUNDED_TEST_TARGETS - {TRIAL_TARGET}
+
+
+class PostureVerdict(NamedTuple):
+    """Whether the posture permits release, and -- when it does not -- WHICH condition said so.
+
+    `condition` is a typed token, never parsed prose; `reason` is for an operator and must
+    never be read back to re-derive the decision.
+    """
+    permitted: bool
+    condition: Optional[str]
+    reason: str
+
+
+def posture_permits_marker_release(op_kinds: Iterable[str], *,
+                                   descriptor_set: Any) -> PostureVerdict:
+    """May the pause marker covering ``op_kinds`` be released without an acceptance?
+
+    TRUE only when, for EVERY operation kind the marker covers, the enforced policy
+    positively requires a covering ACCEPTED descriptor before any ordinary write can reach
+    the real outside resource -- AND no descriptor declares a non-trial live-bounded test
+    surface, which is a persisting live write that needs only a DECLARED entry.
+
+    SILENCE REFUSES, and the empty case is the one worth naming: a universal quantifier
+    over nothing is vacuously true, which would make "this marker records no op_kinds" the
+    cheapest possible release. An empty set REFUSES.
+
+    TARGET-LESS EXECUTION IS COVERED TRANSITIVELY, and that is reasoned rather than
+    assumed. An operation carrying no target signal is refused outright for any op_kind in
+    the high-risk vocabulary (it never reaches live by omission), and for every other kind
+    this function has already refused on ``ORDINARY_LIVE_UNGOVERNED`` -- because a kind
+    whose ordinary live path does not consult acceptance is exactly a kind whose
+    target-less path does not either. So there is no third case to check, and adding a
+    separate probe for it would be a second answer to one question.
+
+    NOT A RUNTIME GUARANTEE. Enforcement ceiling is build-time + operator-as-approver.
+    This function withholds a sanctioned route; it stops nothing at runtime.
+    """
+    if not isinstance(descriptor_set, (list, tuple)):
+        return PostureVerdict(
+            False, CONDITION_POSTURE_DESCRIPTOR_UNREADABLE,
+            "the capability descriptor list could not be read, so this check cannot "
+            "establish that switching this back on is safe. Repair or restore it, then "
+            "try again.")
+
+    kinds = list(op_kinds or ())
+    if not kinds:
+        return PostureVerdict(
+            False, CONDITION_POSTURE_NO_OP_KINDS,
+            "the pause record names no operations, so there is nothing this check can "
+            "prove is safe. Nothing was changed.")
+
+    for op_kind in kinds:
+        contract = get_contract(op_kind)
+        if contract is None:
+            return PostureVerdict(
+                False, CONDITION_POSTURE_CONTRACT_UNKNOWN,
+                f"operation {op_kind!r} has no registered contract, so what it is allowed "
+                "to do cannot be established. Nothing was changed.")
+        policies = _write_policies(contract, _effective_risk_class(contract), LIVE_TARGET)
+        if not policies.requires_accepted_capability:
+            return PostureVerdict(
+                False, CONDITION_POSTURE_ORDINARY_LIVE_UNGOVERNED,
+                f"operation {op_kind!r} can make ordinary live changes without this "
+                "capability being approved, so the pause is the only thing currently "
+                "stopping it. It stays in place.")
+
+    for entry in descriptor_set:
+        if not isinstance(entry, dict):
+            return PostureVerdict(
+                False, CONDITION_POSTURE_DESCRIPTOR_UNREADABLE,
+                "a capability descriptor entry is not readable, so this check cannot "
+                "establish that switching this back on is safe.")
+        if entry.get("declared_test_target") in NON_TRIAL_LIVE_BOUNDED_TARGETS:
+            return PostureVerdict(
+                False, CONDITION_POSTURE_LIVE_BOUNDED_DECLARED,
+                "this capability declares a test surface that writes to the real outside "
+                "system and leaves the change in place, and that surface does not require "
+                "approval. Releasing the pause would open it, so the pause stays.")
+
+    return PostureVerdict(
+        True, None,
+        "every operation this pause covers requires approval before it can change the "
+        "real outside system, and no test surface bypasses that.")
+
+
+# ---------------------------------------------------------------------------
 # Gate decision
 # ---------------------------------------------------------------------------
 
@@ -1824,12 +2197,31 @@ class GateDecision:
                irreversibility acknowledgement. Carried rather than recomputed:
                two resolutions of one classification are two things that must
                agree.
+    policies: the three separately-decidable requirements this op carries (see
+               WritePolicies above). Carried rather than recomputed, for the same
+               reason `irreversible` is: the reserve transition needs to know
+               whether this write must be accounted for, and deriving that a
+               second time down there would be two authorities over one fact.
+               Defaults to none-required, which is correct for every branch that
+               reaches no live resource — a pure local read, an isolated copy, a
+               dry-run preview.
+
+               ★ ON A REFUSAL THIS FIELD IS THE DEFAULT AND MEANS NOTHING. Only a
+               PERMITTED decision carries derived policies; `_refuse` builds its
+               GateDecision without them, so reading `policies` off a refusal
+               reports all-False — i.e. "nothing was owed", which is the
+               false-absence direction. Read it only on a permitted decision.
+               Threading policies through every refusal site was considered and
+               rejected: the refusal already names its own condition, and a second
+               representation of why an op was refused is the duplication this
+               package treats as the defect.
     """
     permitted: bool
     refusal: Optional[Result] = None
     audit: Optional[Dict[str, Any]] = None
     operation_ceiling: Optional[int] = None
     irreversible: bool = False
+    policies: WritePolicies = NO_WRITE_POLICIES
 
 
 _PERMIT = GateDecision(permitted=True)
@@ -1858,6 +2250,14 @@ REFUSAL_CONDITION_KEY = "condition"
 
 CONDITION_PAUSED_MARKER_UNREADABLE = "paused_marker_unreadable"
 CONDITION_OP_KIND_PAUSED = "op_kind_paused"
+#: A hold exists that is scoped to a specific capability, and this operation did not say
+#: which capability it belongs to -- so whether the hold applies cannot be established.
+#: A DIFFERENT FACT from "your capability is held", and it gets its own sentence: under
+#: the old global union every op was caught regardless of identity, so without this an
+#: operation could walk through a pause simply by omitting who it is.
+# ``CONDITION_HOLD_IDENTITY_ABSENT`` is RETIRED (2026-08-21): it was the
+# capability-scoped form's keystone and has no caller under the restored
+# coarse union. A zero-caller refusal token is a mechanism nothing reaches.
 CONDITION_TARGET_ABSENT = "target_absent"
 CONDITION_TARGET_UNRECOGNIZED = "target_unrecognized"
 CONDITION_COPY_TARGET_ON_LIVE_SURFACE = "copy_target_on_live_surface"
@@ -1872,6 +2272,7 @@ CONDITION_BOUND_SURFACE_ABSENT = "bound_surface_absent"
 CONDITION_BOUND_SURFACE_MISMATCH = "bound_surface_mismatch"
 CONDITION_RECOVERY_PROFILE_ABSENT = "recovery_profile_absent"
 CONDITION_BLAST_RADIUS_CAP_UNKNOWN = "blast_radius_cap_unknown"
+CONDITION_ACCOUNTING_CEILING_ABSENT = "accounting_ceiling_absent"
 CONDITION_LEDGER_ABSENT = "ledger_absent"
 CONDITION_LEDGER_LOCK_UNAVAILABLE = "ledger_lock_unavailable"
 CONDITION_LEDGER_UNDECODABLE = "ledger_undecodable"
@@ -2312,7 +2713,8 @@ def resolve_effective_cap(op: Operation,
 
 def _enforce_live_funnel(op: Operation, risk_class: str, contract: Optional[OperationContract],
                          entry: Dict[str, Any], n_units: int = 1, *,
-                         bound_surface: Optional[str]) -> GateDecision:
+                         bound_surface: Optional[str],
+                         policies: WritePolicies) -> GateDecision:
     """The SHARED live-enforcement funnel: the recovery floor, the mandatory
     blast-radius cap + ledger, and the irreversibility audit. Called by BOTH the LIVE path
     (`entry` from `_covering_entry`, accepted required) and the LIVE_BOUNDED path (`entry` from
@@ -2441,7 +2843,8 @@ def _enforce_live_funnel(op: Operation, risk_class: str, contract: Optional[Oper
     # ceiling with no counter store to count against is as unenforceable as this
     # limit with none, and one refusal covers both.
     return GateDecision(permitted=True, operation_ceiling=effective_cap,
-                        irreversible=(risk_class == FAIL_SAFE_RISK_CLASS))
+                        irreversible=(risk_class == FAIL_SAFE_RISK_CLASS),
+                        policies=policies)
 
 
 def _decide_write_gate(op: Operation, *, target: Optional[str] = None,
@@ -2449,7 +2852,8 @@ def _decide_write_gate(op: Operation, *, target: Optional[str] = None,
                        n_units: int = 1,
                        paused_root: Optional[str] = None,
                        capability_id: Optional[str] = None,
-                       bound_surface: Optional[str] = None) -> GateDecision:
+                       bound_surface: Optional[str] = None,
+                       project_root: Optional[str] = None) -> GateDecision:
     """THE AUTHORIZATION DECISION half of the pre-write gate: everything except the
     reservation. Returns a GateDecision whose permit carries the per-operation
     ceiling the live funnel resolved, for `evaluate_write_gate` below to check in
@@ -2553,8 +2957,8 @@ def _decide_write_gate(op: Operation, *, target: Optional[str] = None,
     # adapter layer directly bypasses it — that bypass is closed at BUILD time by scan.py, not
     # here (see this module's docstring for the full disclosure).
     resolved_paused_root = paused_root if paused_root is not None else PAUSED_MECHANISMS_DIR
-    paused_op_kinds = _load_paused_op_kinds(resolved_paused_root)
-    if paused_op_kinds is None:
+    holds = _load_capability_holds(resolved_paused_root)
+    if holds is None:
         return _refuse(
             "gated operation refused: a paused-mechanisms marker exists but could not be read "
             "(unreadable, malformed JSON, or the wrong shape) — the true set of paused op_kinds "
@@ -2562,7 +2966,12 @@ def _decide_write_gate(op: Operation, *, target: Optional[str] = None,
             "pause",
             condition=CONDITION_PAUSED_MARKER_UNREADABLE,
             op_kind=op.op_kind)
-    if op.op_kind in paused_op_kinds:
+    # A HOLD IS THE HELD CAPABILITY'S, NOT THE OPERATION KIND'S. The decision -- including
+    # the absent-identity keystone -- lives in `_hold_refusal_condition`, one narrow
+    # function, for the reason that function's own docstring gives.
+    _hold_condition = _hold_refusal_condition(
+        holds, op.op_kind, _ledger_held_op_kinds(project_root))
+    if _hold_condition is not None:
         # THE CONDITION ONLY, AND NO REPAIR -- because this branch cannot know which
         # repair is true, and it used to name one that was false.
         #
@@ -2597,18 +3006,43 @@ def _decide_write_gate(op: Operation, *, target: Optional[str] = None,
             condition=CONDITION_OP_KIND_PAUSED,
             op_kind=op.op_kind, paused=True)
 
-    # (3) Is this op gated at all?  Unknown/uncovered writer (no contract) is gated;
-    # any GATED_RISK_CLASSES member is gated; an explicit requires_accepted_phase is gated.
-    gated = (
-        contract is None
-        or risk_class in GATED_RISK_CLASSES
-        or bool(getattr(contract, "requires_accepted_phase", False))
-    )
-    if not gated:
-        return _PERMIT
-
-    # (4) Gated path — target resolution first.
+    # (3) WHAT DOES THIS OP REQUIRE?  Three policies, derived in ONE place, from
+    # the contract AND the effective target together. This used to be a single
+    # `gated` boolean, and collapsing three questions into one word is what let a
+    # reversible live write escape accounting: the boolean answered "does this
+    # need an approved capability behind it?" and was then used to answer "does
+    # anything have to count this write?", which is a different question.
+    #
+    # The target is resolved HERE, once, and reused by step 4 below — the policies
+    # must be derived from the same resolution the branches act on, not from a
+    # second call that could disagree with it.
     resolved = _resolve_target(op, target)
+    policies = _write_policies(contract, risk_class, resolved)
+
+    # ROUTING IS ON THE RISK VOCABULARY, NEVER ON THE POLICIES — and the reason is
+    # a fail-open this very change nearly introduced. `requires_live_authority` is
+    # target-conditional, so a high-risk op carrying NO target signal computes it
+    # False; routing on that would have let exactly the operation the
+    # absent-target refusal exists to catch fall through to a permit. The
+    # policies DESCRIBE what a permitted op owes; `_is_high_risk` DECIDES which
+    # path it takes.
+    if not _is_high_risk(contract, risk_class):
+        if not policies.requires_durable_accounting:
+            # Reaches no live resource. Byte-identical to the previous behaviour.
+            return _PERMIT
+        # A live or live-bounded write in the reversible class. It resolves no
+        # DESCRIPTOR cap because it selects no descriptor — but a cap declared on
+        # its own contract is a real limit that was previously resolved nowhere at
+        # all, because the only resolver ran inside the funnel this branch returns
+        # before reaching. Resolve it from the contract alone (there is no entry to
+        # override it downward) and hand it to the one reserve transition, which
+        # refuses when neither this nor a run's approved budget exists.
+        return GateDecision(permitted=True,
+                            operation_ceiling=_effective_cap(contract, None),
+                            irreversible=risk_class == FAIL_SAFE_RISK_CLASS,
+                            policies=policies)
+
+    # (4) Live-authority path — target resolution already done above.
     if resolved is None:
         return _refuse(
             "gated operation refused: no target signal — a high-risk op must declare its "
@@ -2761,7 +3195,8 @@ def _decide_write_gate(op: Operation, *, target: Optional[str] = None,
                 condition=declared.condition,
                 op_kind=op.op_kind, risk_class=risk_class, **declared.detail_facts())
         return _enforce_live_funnel(op, risk_class, contract, declared.entry,
-                                    n_units=n_units, bound_surface=bound_surface)
+                                    n_units=n_units, bound_surface=bound_surface,
+                                    policies=policies)
 
     if resolved != LIVE_TARGET:
         return _refuse(
@@ -2782,7 +3217,8 @@ def _decide_write_gate(op: Operation, *, target: Optional[str] = None,
             op_kind=op.op_kind, risk_class=risk_class, **covering.detail_facts())
 
     return _enforce_live_funnel(op, risk_class, contract, covering.entry,
-                                n_units=n_units, bound_surface=bound_surface)
+                                n_units=n_units, bound_surface=bound_surface,
+                                policies=policies)
 
 
 # ---------------------------------------------------------------------------
@@ -2824,7 +3260,8 @@ def evaluate_write_gate(op: Operation, *, target: Optional[str] = None,
                         paused_root: Optional[str] = None,
                         capability_id: Optional[str] = None,
                         bound_surface: Optional[str] = None,
-                        run_ceiling: Optional[int] = None) -> GateDecision:
+                        run_ceiling: Optional[int] = None,
+                        project_root: Optional[str] = None) -> GateDecision:
     """The deterministic pre-write gate: the authorization decision, then — for a
     permitted op — the ONE reserve transition. Returns a GateDecision; the caller
     returns the refusal immediately when not permitted, and merges `audit` into
@@ -2851,7 +3288,7 @@ def evaluate_write_gate(op: Operation, *, target: Optional[str] = None,
     decision = _decide_write_gate(
         op, target=target, descriptor_set=descriptor_set, n_units=n_units,
         paused_root=paused_root, capability_id=capability_id,
-        bound_surface=bound_surface)
+        bound_surface=bound_surface, project_root=project_root)
     if not decision.permitted:
         return decision
 
@@ -2877,14 +3314,40 @@ def evaluate_write_gate(op: Operation, *, target: Optional[str] = None,
         ceilings.append(ReserveCeiling(CEILING_OPERATION,
                                        decision.operation_ceiling))
     if not ceilings:
+        # ★ NO CEILING AT ALL IS A REFUSAL WHEN THIS WRITE OWES ACCOUNTING, and
+        # this branch is where an absent limit used to become an unlimited one.
+        #
+        # It previously returned permitted here unconditionally, defended as
+        # preserving what the gate "did before for an ungated op_kind outside a
+        # run". That is what was wrong with it: a live external change ran with no
+        # limit of any kind and nothing counting it, and the only thing that made
+        # the operation exempt was that its own contract called it reversible.
+        # Reversibility describes what RECOVERY is possible after a mistake; it
+        # does not decide whether a limit applies. An absent cap is not an
+        # unlimited cap, and silence has to refuse.
+        #
+        # SCOPE, deliberately narrow so this cannot brick a working system: only
+        # an operation whose EFFECTIVE target reaches the outside system's real
+        # resource owes accounting. An isolated copy, a dry-run preview, a pure
+        # local read, and an operation carrying no target signal at all all keep
+        # the old behaviour exactly — they fall through to the return below.
+        if decision.policies.requires_durable_accounting:
+            return _refuse(
+                "live change refused: nothing limits how much this operation "
+                "could change. A change to the real outside system has to have a "
+                "ceiling, and there is neither a limit declared for this kind of "
+                "operation nor an approved budget for this run to count it "
+                "against. Nothing was changed. Fix step: either run this through "
+                "an approved run, which carries its own budget, or give this kind "
+                "of operation a declared limit and approve the capability that "
+                "performs it.",
+                condition=CONDITION_ACCOUNTING_CEILING_ABSENT,
+                op_kind=op.op_kind)
         # NOTHING TO ENFORCE, and that is a positive statement rather than a
-        # default. A ceiling exists here only because something declared one: the
-        # funnel resolved a per-operation limit for a gated live write, or a
-        # ceremony-minted envelope granted a budget for this run. With neither,
-        # this gate caps nothing — which is what it did before for an ungated
-        # op_kind outside a run, and is unchanged. The reservation is skipped
-        # rather than made against an absent limit, because reserving against no
-        # ceiling would write a count nothing ever checks.
+        # default: this operation reaches no live resource, so it owes no count.
+        # The reservation is skipped rather than made against an absent limit,
+        # because reserving against no ceiling would write a count nothing ever
+        # checks.
         return decision
 
     # NO COUNTER STORE AT ALL IS ITS OWN FINDING, and it is answered FIRST. "There

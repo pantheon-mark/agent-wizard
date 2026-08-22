@@ -125,11 +125,15 @@ from bundle_templates import wizard_subroot  # type: ignore  # noqa: E402
 from capability_code_scaffold import (  # type: ignore  # noqa: E402
     DEFAULT_CAPABILITIES_REL,
     DEFAULT_EXTERNAL_WRITE_REL,
-    CapabilityCodeScaffoldError,
     canonical_id_from_module_stem,
-    insert_missing_evidence_predicate_stubs,
     resolve_registered_adapter_classes,
 )
+# THIS ONE LOOKS UNUSED IN THIS MODULE AND IS NOT. Nothing here loads it; it is a
+# RE-EXPORT, and the sibling test module imports it FROM HERE and calls it at four
+# sites. A dead-import sweep that reads only this file will report it, which is how
+# the two names removed from the import above were first miscounted as four --
+# alongside `from __future__ import annotations`, which is a compiler directive and
+# not an import at all. Check for a consumer by any route before removing a name.
 from capability_code_scaffold import (
     _missing_evidence_predicates_for_adapter_source as _missing_evidence_predicates_for_adapter,
 )
@@ -848,12 +852,33 @@ def _migration_identity(
     Safe specifically because bespoke writers have no descriptor entry to
     begin with (add-capability's id-declaration convention only applies under
     ``agents/capabilities/``), so nothing downstream ever needed to join back
-    on the legacy stem for them -- and the runtime write_gate's own paused-
-    marker loader (``write_gate._load_paused_op_kinds``) globs every ``*.json``
-    directly under the paused-mechanisms directory and unions their
-    ``paused_op_kinds`` content, filename-agnostic -- so a bespoke writer's
-    live-write runtime block (when one is installed) keeps working
-    regardless of what its marker is named. See this task's brief ("Locked
+    on the legacy stem for them -- and a bespoke writer's live-write runtime
+    block (when one is installed) keeps working regardless of what its marker
+    is named.
+
+    ★ THE REASON FOR THAT LAST CLAUSE WAS CORRECTED 2026-08-22; the CONCLUSION
+    still holds and the old reason no longer does. This paragraph used to say
+    the block survives because the gate's paused-marker loader
+    ``write_gate._load_paused_op_kinds`` "globs every ``*.json`` ... and unions
+    their ``paused_op_kinds`` content, filename-agnostic". **That function no
+    longer exists.** It was replaced by ``write_gate._load_capability_holds``,
+    which is NOT filename-agnostic: it reads each marker's own declared
+    capability id and applies a corroborated-only rule, so a declared id that
+    disagrees with its filename is treated as corrupt and refuses everything.
+
+    The conclusion survives for a DIFFERENT reason, and it is worth stating
+    because it is the one a future reader needs: a marker that declares no
+    capability id contributes its operation kinds to the loader's
+    ``unattributed`` set, and the gate's coarse refusal reads the union of
+    attributed AND unattributed kinds. So an unattributed bespoke marker still
+    blocks its own operation kinds -- filename-independently, but by falling
+    into the unattributed bucket rather than by the loader ignoring filenames.
+
+    That distinction is load-bearing elsewhere: because such a marker declares
+    no capability, the hold-log derivation cannot name a subject for it and
+    refuses outright, so a project holding a paused bespoke writer has no hold
+    log at all. That is a known, pinned deferral rather than an oversight --
+    see the bespoke-marker deferral tests alongside the derivation itself. See this task's brief ("Locked
     design") for the full analysis of every verified consumer."""
     if _is_under_capability_dir(writer_relpath):
         return _capability_mechanism_id(writer_relpath)
@@ -2075,6 +2100,48 @@ def _registered_op_kind_classes(tree: ast.Module) -> Dict[str, str]:
     return mapping
 
 
+def _class_body_binds(node: ast.stmt, method_name: str) -> bool:
+    """True when one class-body statement BINDS ``method_name`` in a shape the
+    kernel's own lookup would find.
+
+    The kernel resolves the provisioner with ``getattr(cls, name, None)`` on the
+    CLASS, so what counts is what that lookup returns -- not whether the binding
+    happens to be spelled as a ``def``.
+
+    MATCHED: a plain ``def``, and an ASSIGNMENT with a real value
+    (``name = builder`` / ``name: Callable = builder``). The assignment shape was
+    previously invisible, so a healthy adapter that composes its builder rather
+    than spelling a method got a blocking entry saying its read path was missing.
+    A false red on a legitimate shape.
+
+    DELIBERATELY NOT MATCHED, and each for a measured reason:
+
+    * ``async def`` -- ``getattr`` finds it and the kernel calls it
+      synchronously, so it yields a coroutine rather than a client. It does not
+      satisfy the contract, so the refusal is CORRECT and widening to it would
+      convert a real defect into a pass.
+    * a BARE annotation (``name: Callable`` with no value) -- an annotation is a
+      promise, not a binding, and ``getattr`` finds nothing. Silence must not
+      certify.
+
+    DISCLOSED, not fixed here: a ``@staticmethod`` IS matched (a decorated
+    ``def`` is still a ``FunctionDef``) and yet FAILS at runtime, because
+    ``getattr`` on the class returns the plain function and the kernel then
+    passes the instance as its first argument. That is a false GREEN and the
+    opposite direction from this repair; it needs its own decision -- refuse the
+    decorator explicitly, or leave it to the runnable gate -- and is recorded
+    rather than folded in silently.
+    """
+    if isinstance(node, ast.FunctionDef) and node.name == method_name:
+        return True
+    if isinstance(node, ast.Assign):
+        return any(isinstance(t, ast.Name) and t.id == method_name
+                   for t in node.targets)
+    if isinstance(node, ast.AnnAssign) and node.value is not None:
+        return isinstance(node.target, ast.Name) and node.target.id == method_name
+    return False
+
+
 def _class_or_in_module_base_defines(tree: ast.Module, class_name: str,
                                      method_name: str) -> bool:
     """True when ``class_name`` -- or any base class defined in this same module,
@@ -2093,8 +2160,7 @@ def _class_or_in_module_base_defines(tree: ast.Module, class_name: str,
             continue
         seen.add(name)
         node = by_name[name]
-        if any(isinstance(b, ast.FunctionDef) and b.name == method_name
-               for b in node.body):
+        if any(_class_body_binds(b, method_name) for b in node.body):
             return True
         for base in node.bases:
             if isinstance(base, ast.Name):
@@ -2108,9 +2174,30 @@ def _adapter_registration_candidates(
     """op_kind -> every ``(adapter_relpath, class_name, parsed module)`` in this
     project that registers it -- ALL candidates, never just the first one found.
 
-    Globs the adapter directory rather than resolving by filename or manifest,
+    Reads the adapter directory rather than resolving by filename or manifest,
     which is what makes every post-condition built on it immune to a resolution
     bug in the migration's own target enumeration.
+
+    THE FILENAME IS NOT AN INPUT, and that is a correction rather than a
+    restatement. This enumeration globbed ``adapters*.py``, so a compliant
+    adapter a human happened to name anything else was invisible -- and the
+    caller then reported ``no_registered_adapter``, telling the operator nothing
+    in the project can talk to the outside system for that capability. False, and
+    blocking, on exactly the hand-named-file profile real operator projects have.
+    A module now qualifies because it CARRIES A MODULE-SCOPE REGISTRATION, which
+    is the same declaration join the runtime resolver uses.
+
+    Widening this can only ADD candidates, and a caller reports a violation only
+    when NONE of them is compliant, so the change cannot newly manufacture a
+    violation -- it removes false ones and lets a real one be named for what it
+    actually is.
+
+    ``test_*.py`` is excluded, and the exclusion is a RULE rather than an
+    incidental filename guess: a test module is categorically never emitted into
+    an operator project, so one appearing in this directory is the operator's own
+    and must not be able to satisfy a post-condition on their behalf. A compliant
+    test double would otherwise mask a non-compliant production module, which is
+    the fail-open direction.
 
     More than one adapter MODULE can register the SAME op_kind -- the runtime
     registry resolves that as LAST-registered-wins, an ordering this static pass
@@ -2129,12 +2216,16 @@ def _adapter_registration_candidates(
     lib_dir = root / DEFAULT_EXTERNAL_WRITE_REL
     if not lib_dir.is_dir():
         return registry
-    for adapter_path in sorted(lib_dir.glob("adapters*.py")):
+    for adapter_path in sorted(lib_dir.glob("*.py")):
+        if adapter_path.name.startswith("test_"):
+            continue
         try:
             tree = ast.parse(adapter_path.read_text(encoding="utf-8"))
         except (OSError, SyntaxError):
             continue
         relpath = adapter_path.relative_to(root).as_posix()
+        # A module with no module-scope registration contributes nothing, so the
+        # declaration is what selects -- there is no name test to pass.
         for op_kind, class_name in _registered_op_kind_classes(tree).items():
             registry.setdefault(op_kind, []).append((relpath, class_name, tree))
     return registry

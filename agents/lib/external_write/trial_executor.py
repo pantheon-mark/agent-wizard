@@ -1150,6 +1150,8 @@ def run_trial(op: Operation, receipt: Any, *,
               journal_dir: Optional[str] = None,
               proof_dir: Optional[str] = None,
               lib_dir: Optional[str] = None,
+              ledger_dir: Optional[str] = None,
+              project_root: Optional[str] = None,
               bound_surface: Optional[str] = None) -> TrialOutcome:
     """Run a journaled trial of `op` and, if every unit comes back verified,
     write `capability_id`'s copy-run proof.
@@ -1300,7 +1302,8 @@ def run_trial(op: Operation, receipt: Any, *,
         op, receipt, intent=EXECUTION_INTENT_TRIAL, target=TRIAL_TARGET,
         descriptor_set=descriptor_set, cap_ledger=cap_ledger, clock=clock,
         recovery_capsules=capsules, paused_root=paused_root,
-        capability_id=capability_id, bound_surface=bound_surface)
+        capability_id=capability_id, bound_surface=bound_surface,
+        ledger_dir=ledger_dir, project_root=project_root)
     if not authorization.authorized:
         detail = (authorization.refusal.detail
                   if authorization.refusal is not None else None)
@@ -1513,6 +1516,7 @@ def run_trial_for_capability(capability_id: str, *,
                              journal_dir: Optional[str] = None,
                              proof_dir: Optional[str] = None,
                              lib_dir: Optional[str] = None,
+                             ledger_dir: Optional[str] = None,
                              review_dir: Optional[str] = None) -> TrialOutcome:
     """Run a trial of what `capability_id` proposes, on the operator's own words.
 
@@ -1594,7 +1598,6 @@ def run_trial_for_capability(capability_id: str, *,
         declared_capability_op_kind, declared_capability_surface,
         run_capability_proposal,
     )
-    from external_write.write_gate import InvocationLedger
 
     approval = _validated_operator_approval(operator_approval)
     cid = _validated_capability_id(capability_id)
@@ -1663,9 +1666,30 @@ def run_trial_for_capability(capability_id: str, *,
         op, receipt.op_receipts[op.digest()],
         capability_id=cid, capability_module_paths=module_paths,
         descriptor_set=descriptor_set,
-        cap_ledger=cap_ledger if cap_ledger is not None else InvocationLedger(),
+        # NO DEFAULT STORE IS SUPPLIED ANY MORE, and removing it is the point
+        # rather than a tidy-up. This line used to read
+        # `cap_ledger if cap_ledger is not None else InvocationLedger()` -- a
+        # PROCESS-LOCAL counter, so the capability's limit started again from
+        # nothing on every invocation, and a completed trial could leave nothing
+        # on disk naming the capability it ran for. `authorize_operation` now
+        # CONSTRUCTS the store from an identity it derives itself, and refuses an
+        # injected one; supplying a default here would be refused by the very
+        # authorization this driver depends on.
+        #
+        # THE DISCLOSED TRADE ABOVE IS UNCHANGED, and that was checked rather
+        # than assumed: the constructed window is keyed on the kernel-minted
+        # ATTEMPT, so nothing accumulates across trials and the cap stays a
+        # per-approval bound. A lifetime bound would eventually leave a
+        # capability that can never be trialled again -- which is the state this
+        # cut exists to remove, not to create.
+        cap_ledger=cap_ledger,
         clock=clock, paused_root=paused_root, journal_dir=journal_dir,
-        proof_dir=proof_dir, lib_dir=lib_dir,
+        proof_dir=proof_dir, lib_dir=lib_dir, ledger_dir=ledger_dir,
+        # The typed hold policy above the gate reads this project's own queue. This
+        # entrypoint already resolved the real root, so it is PASSED rather than
+        # left to the policy's relative default -- a scheduled invocation routinely
+        # runs with a working directory that is not the project.
+        project_root=str(project_root),
         bound_surface=declared_surface)
     # The count travels ON the outcome, so the one sentence an operator reads
     # cannot be rendered without it. `run_trial` is handed one operation and knows

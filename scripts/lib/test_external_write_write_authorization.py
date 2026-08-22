@@ -42,8 +42,10 @@ ambient `.wizard/paused-mechanisms` state.
 import ast
 import copy
 import dataclasses
+import json
 import pickle
 import sys
+import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -209,6 +211,22 @@ def _entry(*, id=CAPABILITY_ID, risk_class="sensitive_data",
 _UNSET = object()
 
 
+def _ledger_units(ledger_dir):
+    """The `reserved_units` of every durable window record in `ledger_dir`.
+
+    Filtered on the package's own declared suffix, never on "every file present":
+    the store writes a sibling lock beside each record, and a reader that decoded
+    that as JSON would die on it -- an instrument defect that reads as a mechanism
+    defect. An absent directory answers `[]`, which is the correct observation for
+    a refusal that constructed nothing."""
+    d = Path(ledger_dir)
+    if not d.is_dir():
+        return []
+    return [json.loads(p.read_text(encoding="utf-8"))["reserved_units"]
+            for p in sorted(d.iterdir())
+            if p.name.endswith(write_gate.LEDGER_FILE_SUFFIX)]
+
+
 class _Base(unittest.TestCase):
     """Registration hygiene: the adapter + contract registries are module-global,
     so every fixture registration is undone on teardown."""
@@ -219,6 +237,26 @@ class _Base(unittest.TestCase):
     def setUp(self):
         self.client = _RecordingClient()
         self.ledger = InvocationLedger()
+        # A trial's blast-radius record is CONSTRUCTED by the kernel now, so every
+        # trial authorized in this file writes one. Two things follow, and both are
+        # done here rather than per test:
+        #
+        #   * the ambient default is patched, because it is RELATIVE and would
+        #     otherwise resolve against the working directory of the test run. That
+        #     is not hypothetical -- the first run of this change created
+        #     `wizard/scripts/lib/security/invocation_ledgers/<hash>.ledger.json`
+        #     inside the repository;
+        #   * the name patched is the one the CODE READS. `write_authorization`
+        #     imports the default by value at module scope, so patching
+        #     `write_gate.DEFAULT_LEDGER_DIR` rebinds a name nothing under test
+        #     consults -- which is exactly how that stray record came to be written
+        #     while the test believed it was isolated.
+        _ambient = tempfile.TemporaryDirectory()
+        self.addCleanup(_ambient.cleanup)
+        self.ledger_dir = _ambient.name
+        _patch = mock.patch.object(wa, "DEFAULT_LEDGER_DIR", _ambient.name)
+        _patch.start()
+        self.addCleanup(_patch.stop)
 
     def register(self, adapter=None, *, op_kind=None, risk_class="sensitive_data",
                  blast_radius_cap=25):
@@ -252,7 +290,8 @@ class _Base(unittest.TestCase):
     def authorize_trial(self, op, *, descriptor_set=_UNSET, cap_ledger=_UNSET,
                         receipt=_UNSET, capsules=_UNSET, target="native_undo",
                         paused_root=None, capability_id=CAPABILITY_ID,
-                        bound_surface=_UNSET, run_ceiling=None):
+                        bound_surface=_UNSET, run_ceiling=None,
+                        ledger_dir=_UNSET, project_root=_UNSET):
         # `_UNSET` (not None) marks "use the working default", so a test can pass
         # an explicit None to exercise an ABSENT ledger / receipt — the fail-safe
         # branch a None-means-default helper would have quietly filled in.
@@ -260,16 +299,37 @@ class _Base(unittest.TestCase):
         # `run_ceiling` defaults to None because a trial runs under NO envelope:
         # nothing has granted this invocation a run budget, which is the trial
         # path's real shape. A test naming one is exercising the other ceiling.
+        #
+        # `ledger_dir` is passed through ONLY when a test names one, so a test
+        # that does not care about it sends no keyword at all. That keeps the
+        # helper usable against a build where the parameter does not exist yet,
+        # which is what lets the reds above be assertions of ours rather than a
+        # missing-argument error.
+        kwargs = {}
+        if ledger_dir is not _UNSET:
+            kwargs["ledger_dir"] = ledger_dir
+        # `project_root` is threaded the same way and for the same reason: a test that
+        # does not care about the hold policy sends no keyword, so it keeps working
+        # against a build where the parameter does not exist. A test that DOES care
+        # names a temp project, never the ambient default -- which is relative, so it
+        # would otherwise read whatever queue happens to sit under the working
+        # directory of the test run.
+        if project_root is not _UNSET:
+            kwargs["project_root"] = project_root
         return wa.authorize_operation(
             op, _receipt(op) if receipt is _UNSET else receipt,
             intent=wa.EXECUTION_INTENT_TRIAL, target=target,
             descriptor_set=[_entry()] if descriptor_set is _UNSET else descriptor_set,
-            cap_ledger=self.ledger if cap_ledger is _UNSET else cap_ledger,
+            # `_UNSET` now means NO store at all, not the in-memory default it
+            # used to mean: a trial that supplies one is refused, and the kernel
+            # constructs the authoritative one. A test that wants to exercise the
+            # refusal passes one explicitly.
+            cap_ledger=None if cap_ledger is _UNSET else cap_ledger,
             recovery_capsules=(self.capsules(op) if capsules is _UNSET
                                else capsules),
             paused_root=paused_root, capability_id=capability_id,
             bound_surface=(op.surface if bound_surface is _UNSET else bound_surface),
-            run_ceiling=run_ceiling)
+            run_ceiling=run_ceiling, **kwargs)
 
     def assertRefused(self, authorization, *, contains=None):
         self.assertFalse(authorization.authorized,
@@ -520,12 +580,28 @@ class SingleAuthorizationImplementationTests(unittest.TestCase):
         tree = ast.parse((_EXTERNAL_WRITE_DIR / "write_authorization.py")
                          .read_text(encoding="utf-8"))
         called = _called_names(tree)
+        # RETARGETED, and read the direction before reading this as a weakening.
+        # `PersistentInvocationLedger` and `LedgerScope` LEFT this list because
+        # authorization is now required to CONSTRUCT the trial's durable store --
+        # a caller that brings its own can bring one pointed at a fresh directory,
+        # which resets the count. What must still never appear here is the
+        # process-local store, any counting or capping of its own, and the funnel's
+        # internals. `InvocationLedger` is the sharper of the two names and STAYS
+        # forbidden: building one here would put a limit that restarts every
+        # invocation behind a live write.
         for forbidden in ("reserve", "record", "InvocationLedger",
-                          "PersistentInvocationLedger", "resolve_effective_cap",
+                          "resolve_effective_cap",
                           "_effective_cap", "_enforce_live_funnel"):
             self.assertNotIn(forbidden, called,
-                             f"{forbidden} is called here; the cap and the "
-                             "ledger belong to the shared funnel alone")
+                             f"{forbidden} is called here; the cap, the count "
+                             "and the funnel belong to the shared gate alone")
+        # And the converse, so this test cannot pass by the construction simply
+        # having been deleted: the durable store IS constructed here, through the
+        # package's own one constructor and its own one scope type.
+        for required in ("PersistentInvocationLedger", "LedgerScope"):
+            self.assertIn(required, called,
+                          f"{required} is no longer constructed here; the trial's "
+                          "counter store would then be a caller's again")
         defined = {n.name for n in ast.walk(tree)
                    if isinstance(n, (ast.FunctionDef, ast.ClassDef))}
         for forbidden in ("reserve", "record", "count", "InvocationLedger"):
@@ -950,12 +1026,15 @@ class PreflightIsOnTheEnforcedPathTests(_Base):
         op = self.op(n=2)
         key = f"{op.surface}::{op.op_kind}"
         self.assertRefused(self.authorize_trial(op))
-        self.assertEqual(self.ledger.reserved_units, 0)
+        # RETARGETED from `self.ledger.reserved_units`, which is a store this test
+        # injected and a trial no longer accepts. The same fact, asserted where it
+        # is now true and on disk: a refusal leaves no durable window at all.
+        self.assertEqual(_ledger_units(self.ledger_dir), [])
         # Contrast: an ELIGIBLE trial does reach the funnel and does consume.
         unregister_adapter(op.op_kind)
         register_adapter(op.op_kind, _CompliantAdapter())
         self.assertTrue(self.authorize_trial(op).authorized)
-        self.assertEqual(self.ledger.reserved_units, 2)
+        self.assertEqual(_ledger_units(self.ledger_dir), [2])
 
     def test_an_op_kind_with_no_registered_adapter_is_refused_a_trial(self):
         op = self.op(op_kind="fixture.authorization.unregistered")
@@ -1031,8 +1110,7 @@ class TrialTargetMustBeLiveBoundedTests(_Base):
         op = self.op()
         authorization = self.authorize_trial(
             op, target=wa.TRIAL_TARGET,
-            descriptor_set=[_entry(declared_test_target=wa.TRIAL_TARGET)],
-            cap_ledger=InvocationLedger())
+            descriptor_set=[_entry(declared_test_target=wa.TRIAL_TARGET)])
         self.assertTrue(authorization.authorized,
                         authorization.refusal.detail if authorization.refusal else "")
         self.assertEqual(authorization.plan.resolved_target, wa.TRIAL_TARGET)
@@ -1334,15 +1412,14 @@ class TrialTraversesTheSharedLiveFunnelTests(_Base):
                         authorization.refusal.detail if authorization.refusal else "")
         # The funnel really ran: the shared ledger, keyed exactly as the live
         # path keys it, is charged in UNITS.
-        self.assertEqual(self.ledger.reserved_units, 2)
+        self.assertEqual(_ledger_units(self.ledger_dir), [2])
 
     def test_the_ONE_relaxation_is_acceptance_and_nothing_else(self):
         self.register()
         for accepted in (False, True):
             with self.subTest(accepted=accepted):
                 authorization = self.authorize_trial(
-                    self.op(), descriptor_set=[_entry(accepted=accepted)],
-                    cap_ledger=InvocationLedger())
+                    self.op(), descriptor_set=[_entry(accepted=accepted)])
                 self.assertTrue(authorization.authorized)
 
     def test_a_trial_is_refused_without_a_DECLARATION(self):
@@ -1357,10 +1434,39 @@ class TrialTraversesTheSharedLiveFunnelTests(_Base):
                                  descriptor_set=[_entry(declared_test_target="copy")]),
             contains="capability not DECLARED for test target")
 
-    def test_a_trial_is_still_refused_with_no_invocation_ledger(self):
+    def test_a_trial_CANNOT_lack_a_counted_window_at_all(self):
+        """SUPERSEDED PREMISE, split rather than deleted. This test read: a trial
+        with `cap_ledger=None` is refused with "no invocation ledger supplied".
+        That refusal is now UNREACHABLE for a trial -- not because the requirement
+        was relaxed but because it is met by construction: the kernel builds the
+        store, so there is no state in which a trial reaches the funnel without
+        one. Asserting the old refusal here would be asserting that the fix did
+        not land.
+
+        The property the old test was protecting -- nothing runs uncounted -- is
+        what is asserted instead, on disk."""
         self.register()
-        self.assertRefused(self.authorize_trial(self.op(), cap_ledger=None),
-                           contains="no invocation ledger supplied")
+        auth = self.authorize_trial(self.op(n=2), cap_ledger=None)
+        self.assertTrue(
+            auth.authorized,
+            f"refused: {None if auth.refusal is None else auth.refusal.detail}")
+        self.assertEqual(_ledger_units(self.ledger_dir), [2])
+
+    def test_the_ORDINARY_path_is_still_refused_with_no_invocation_ledger(self):
+        """The other half of the split, and the reason the old refusal is still
+        covered: it is live for the ordinary intent, whose store is still the
+        caller's. Deleting the old test outright would have retired the assertion
+        along with the premise."""
+        self.register()
+        op = self.op()
+        auth = wa.authorize_operation(
+            op, _receipt(op), intent=wa.EXECUTION_INTENT_ORDINARY,
+            target="live", descriptor_set=[_entry(accepted=True)],
+            cap_ledger=None, capability_id=CAPABILITY_ID,
+            bound_surface=op.surface)
+        self.assertFalse(auth.authorized)
+        self.assertIn("no invocation ledger supplied",
+                      auth.refusal.detail["reason"])
 
     def test_a_trial_is_still_refused_with_no_determinable_cap(self):
         self.register(blast_radius_cap=None)
@@ -1424,8 +1530,7 @@ class TrialTraversesTheSharedLiveFunnelTests(_Base):
         self.assertRefused(self.authorize_trial(op, receipt={}),
                            contains="receipt is missing or empty")
         self.assertRefused(
-            self.authorize_trial(op, receipt=_receipt(op, valid=False),
-                                 cap_ledger=InvocationLedger()),
+            self.authorize_trial(op, receipt=_receipt(op, valid=False)),
             contains="receipt has expired")
 
     def test_an_irreversible_trial_still_writes_the_irreversibility_audit(self):
@@ -1703,6 +1808,375 @@ class CeilingHonestyTests(unittest.TestCase):
                 f"the bound counts remaining forgeries ({count!r}). Any count is "
                 "a completeness claim about in-process reflection, which cannot "
                 "be enumerated -- this has already been wrong twice")
+
+
+class TrialCounterStoreConstructionAuthorityTests(_Base):
+    """CONSTRUCTION AUTHORITY over the trial's blast-radius counter store.
+
+    The defect these pin, measured through the real function before any of this
+    was written: a trial authorized with a caller-supplied IN-MEMORY counter
+    store was AUTHORIZED. A process-local store means the capability's limit
+    starts again from nothing on every invocation, and a limit that restarts is
+    not a limit -- the gate's own words for the live-target case, which a trial
+    never reaches because its effective target is not the live one.
+
+    A TYPE CHECK IS NOT THE PROPERTY. Requiring a disk-backed CLASS would still
+    let a caller construct one against a fresh directory, which resets the count
+    just as completely. So the kernel CONSTRUCTS the store, from an identity it
+    derives itself, and an injected one is refused rather than ignored -- a
+    silently-ignored argument is a surface asserting more than its inputs
+    support, which is the defect class this whole family is about.
+
+    WHERE the durable record lives stays a caller's argument (`ledger_dir`), for
+    exactly the reason this function's own docstring already gives for
+    `paused_root`: a test must be able to avoid ambient project state. WHAT the
+    count is, is never a caller's.
+    """
+
+    def setUp(self):
+        super().setUp()
+        # AMBIENT ISOLATION FOR EVERY TEST IN THIS CLASS, not only the ones that
+        # care. The kernel now CONSTRUCTS a store, so a test that forgets to name
+        # a directory writes a real record into whatever the ambient default
+        # resolves to -- and that default is RELATIVE, so it lands under the
+        # working directory of the test run. That is not hypothetical: the first
+        # run of this class created
+        # `wizard/scripts/lib/security/invocation_ledgers/<hash>.ledger.json`
+        # inside the repository. Patched here so no test in this class can do it
+        # again, whatever else it gets wrong.
+        #
+        # The name patched is the one the CODE READS. `write_authorization`
+        # imports the default by value at module scope (the package's
+        # convention), so patching `write_gate.DEFAULT_LEDGER_DIR` rebinds a name
+        # nothing under test consults -- which is exactly how the stray record
+        # above came to be written while the test believed it was isolated.
+        ambient = tempfile.TemporaryDirectory()
+        self.addCleanup(ambient.cleanup)
+        self.ambient_ledger_dir = ambient.name
+        patch = mock.patch.object(wa, "DEFAULT_LEDGER_DIR", ambient.name)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def _decoded_records(self, ledger_dir):
+        """Every ledger RECORD in `ledger_dir`, decoded as JSON.
+
+        Read off disk rather than off any object the authorization returned: the
+        claim is that a DURABLE record exists, and only the filesystem can answer
+        that.
+
+        Filtered on the package's own declared suffix, never on "every file
+        present". The store writes a sibling `.lock` next to each record, and a
+        first draft of this helper read that as JSON and died on it -- a defect in
+        the instrument that would have read as a defect in the mechanism."""
+        return [json.loads(path.read_text(encoding="utf-8"))
+                for path in sorted(Path(ledger_dir).iterdir())
+                if path.name.endswith(write_gate.LEDGER_FILE_SUFFIX)]
+
+    # -- Reds that use ONLY symbols this package already had, so the failure is
+    #    an assertion of ours rather than a missing name. -------------------
+
+    def test_an_injected_counter_store_is_refused_on_a_trial(self):
+        """The keystone. An injected store is REFUSED, not quietly replaced --
+        because a silently-ignored argument leaves the caller believing it
+        controls the window when it does not."""
+        self.register()
+        op = self.op()
+        auth = self.authorize_trial(op, cap_ledger=InvocationLedger())
+        self.assertRefused(auth)
+
+    def test_an_injected_disk_backed_store_is_refused_too(self):
+        """CLASS MEMBERSHIP IS NOT THE PROPERTY, and this is the test that says
+        so. A caller passing a real `PersistentInvocationLedger` -- pointed at a
+        directory of its own choosing, which is the whole objection -- is
+        refused on the same ground as an in-memory one."""
+        self.register()
+        op = self.op()
+        with tempfile.TemporaryDirectory() as fresh:
+            scope = write_gate.LedgerScope(
+                run_id="caller-chosen", capability_id=CAPABILITY_ID,
+                op_kind=self.OP_KIND, contract_hash="c", implementation_hash="i",
+                reviewed_set_digest="r")
+            auth = self.authorize_trial(
+                op,
+                cap_ledger=write_gate.PersistentInvocationLedger(
+                    scope, ledger_dir=fresh))
+        self.assertRefused(auth)
+
+    def test_the_kernel_constructs_the_store_and_the_record_names_the_capability(self):
+        """The other half, and it is what closes the finding that a completed
+        trial could leave NOTHING on disk naming the capability it ran for.
+
+        The record is the closure: the current ledger format carries its whole
+        six-part identity in the payload, so a reader with no run record in hand
+        can still say whose window this was.
+
+        Isolated by patching the package's own default rather than by naming a
+        directory, so this test needs no argument that does not exist yet and its
+        red is an assertion of ours."""
+        self.register()
+        op = self.op()
+        with tempfile.TemporaryDirectory() as ledger_dir:
+            with mock.patch.object(wa, "DEFAULT_LEDGER_DIR", ledger_dir):
+                auth = self.authorize_trial(op, cap_ledger=None)
+            self.assertTrue(
+                auth.authorized,
+                f"expected the kernel to supply the store; refused instead: "
+                f"{None if auth.refusal is None else auth.refusal.detail}")
+            records = self._decoded_records(ledger_dir)
+
+        self.assertEqual(len(records), 1,
+                         "exactly one durable window record is expected for one "
+                         f"trial; got {len(records)}")
+        scope = records[0]["scope"]
+        self.assertEqual(scope["capability_id"], CAPABILITY_ID)
+        self.assertEqual(scope["op_kind"], self.OP_KIND)
+        self.assertEqual(
+            scope["run_id"], auth.plan.attempt_id,
+            "the window IS this attempt, so the record's run identity must be "
+            "the attempt the kernel minted -- not a value from anywhere else")
+
+    def test_a_trial_without_a_capability_identity_is_refused_ON_THAT_GROUND(self):
+        """The window identity is not derivable without it, and a scope with a
+        blank part hashes to a perfectly plausible digest -- so this refuses here
+        rather than producing a window nobody owns.
+
+        THE GROUND IS ASSERTED, NOT JUST THE REFUSAL. Without a capability id the
+        pre-change code refuses anyway (the gate needs one to select a
+        descriptor), so a test asserting only `refused` would PASS TODAY for a
+        reason that has nothing to do with this change."""
+        self.register()
+        op = self.op()
+        with tempfile.TemporaryDirectory() as ledger_dir:
+            with mock.patch.object(wa, "DEFAULT_LEDGER_DIR", ledger_dir):
+                auth = self.authorize_trial(op, cap_ledger=None,
+                                            capability_id=None)
+            self.assertEqual(len(self._decoded_records(ledger_dir)), 0,
+                             "a refusal must construct no window at all")
+        refusal = self.assertRefused(auth)
+        self.assertEqual(refusal.detail.get("gate"), wa.AUTHORIZATION_GATE_NAME,
+                         "the refusal must come from this layer, not from the "
+                         "gate below it -- otherwise this test is measuring the "
+                         "descriptor lookup, which refuses for its own reasons")
+        # AND THE SPECIFIC CONDITION, because the layer alone does not discriminate.
+        # Established by a surviving mutation rather than by foresight: with the
+        # explicit identity check removed, the window scope's OWN construction-time
+        # validation refuses too -- from this same layer, through the
+        # underivable-identity arm -- so a test asserting only the layer passed
+        # while the guard it names was gone. That is cause (c), a second guard over
+        # the same case, and the response is to pin which one fired.
+        #
+        # The explicit check still earns its place: it names the missing input in a
+        # sentence an operator can act on, where the fallback says only that a
+        # description could not be built. That is the same reasoning the run
+        # envelope's own window-id property gives for not routing through the scope.
+        self.assertEqual(refusal.detail.get("condition"),
+                         wa.CONDITION_TRIAL_CAPABILITY_ID_ABSENT)
+
+    # -- Reds that DO name something new. Declared as such: for a parameter that
+    #    does not exist yet the red is legitimately its absence, so the
+    #    behaviour is established by the mutation battery, not by this red. ---
+
+    def test_an_explicitly_named_ledger_directory_is_honoured(self):
+        """`ledger_dir` is DATA, not authority. A caller may say WHERE the
+        durable record lives -- the same reason this function already lets one
+        name `paused_root` -- and never WHAT the count is."""
+        self.register()
+        op = self.op()
+        with tempfile.TemporaryDirectory() as ledger_dir:
+            auth = self.authorize_trial(op, cap_ledger=None,
+                                        ledger_dir=ledger_dir)
+            self.assertTrue(
+                auth.authorized,
+                f"refused: {None if auth.refusal is None else auth.refusal.detail}")
+            self.assertEqual(len(self._decoded_records(ledger_dir)), 1)
+
+    def test_the_injection_refusal_carries_its_typed_condition(self):
+        """A caller must not have to parse a sentence to learn which check
+        refused -- the package's standing idiom for every other refusal."""
+        self.register()
+        op = self.op()
+        auth = self.authorize_trial(op, cap_ledger=InvocationLedger())
+        refusal = self.assertRefused(auth)
+        self.assertEqual(refusal.detail.get("condition"),
+                         wa.CONDITION_TRIAL_LEDGER_INJECTED)
+
+    def test_the_ordinary_intent_still_takes_a_caller_supplied_store(self):
+        """The CONTROL, and it is why this change is narrow. The ordinary path is
+        untouched: its store is still the caller's, because the gate's own
+        live-target durability check already refuses a process-local one there.
+        Without this control the tests above would also pass if the parameter had
+        been broken for every intent.
+
+        The operation is routed to `COPY_SURFACE`, because a copy TARGET on a
+        live SURFACE is refused on its own separate ground -- which is how the
+        first draft of this control failed, measuring the surface rule instead of
+        the store rule."""
+        self.register()
+        op = self.op(surface=COPY_SURFACE)
+        auth = wa.authorize_operation(
+            op, _receipt(op), intent=wa.EXECUTION_INTENT_ORDINARY,
+            target="copy", descriptor_set=[_entry()],
+            cap_ledger=InvocationLedger(), capability_id=CAPABILITY_ID,
+            bound_surface=op.surface)
+        self.assertTrue(
+            auth.authorized,
+            f"the ordinary path must be unchanged; refused: "
+            f"{None if auth.refusal is None else auth.refusal.detail}")
+
+
+class TheTypedHoldPolicyIsConsultedAboveTheGateTests(_Base):
+    """THE HOLD POLICY IS CONSULTED HERE, at the layer where `intent` lives and is
+    already validated -- not at the gate.
+
+    Why here and not in the trial driver, which is today the ONLY production caller
+    that carries the trial intent: the gate's own comment states the rule against
+    itself -- *"'No production caller today' is not a durable safety argument"* --
+    and this placement covers any caller carrying the intent, including the second
+    one nobody has written yet.
+
+    Why not at the gate: `evaluate_write_gate` takes no `intent`, and adding one is
+    a standing prohibition the design review upheld. A gate-resident rule could only
+    key on the TARGET, which is the exact shape a prior refutation killed.
+
+    THE POLICY IS REFUSAL-ONLY. It asks *is anything on record forbidding a trial?*
+    and never *is there something to admit?* -- a capability with nothing queued has
+    nothing forbidding it, and gating on the admission answer would refuse every
+    first trial a new capability ever runs. That distinction is pinned in
+    `test_hold_classification`; here it is pinned END TO END, through the real
+    authorization entrypoint.
+    """
+
+    def _project(self, root, entries, ack=None):
+        (root / "agents" / "handoffs").mkdir(parents=True, exist_ok=True)
+        (root / "agents" / "handoffs" / "pending_migrations.json").write_text(
+            json.dumps(entries), encoding="utf-8")
+        (root / "security").mkdir(parents=True, exist_ok=True)
+        (root / "security" / "bespoke_writer_acknowledgements.json").write_text(
+            json.dumps(ack or []), encoding="utf-8")
+        return str(root)
+
+    def test_an_INTEGRITY_hold_on_this_capability_refuses_the_trial(self):
+        """The keystone. The capability's own code has a recorded violation, so a
+        trial -- a real live write -- is refused before the gate is reached."""
+        self.register()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._project(Path(tmp), [
+                {"mechanism_id": CAPABILITY_ID,
+                 "kind": "external_write_gate_violation",
+                 "writer_relpath": "agents/inbox/runner.py", "status": "pending"},
+            ])
+            auth = self.authorize_trial(self.op(), project_root=root)
+        refusal = self.assertRefused(auth)
+        self.assertEqual(refusal.detail.get("gate"), wa.AUTHORIZATION_GATE_NAME)
+        self.assertEqual(refusal.detail.get("condition"),
+                         wa.CONDITION_TRIAL_HOLD_FORBIDS)
+
+    def test_a_PROJECT_WIDE_blocking_violation_refuses_this_capabilitys_trial(self):
+        """Attribution-free: the entry names a different capability entirely, and it
+        still refuses. Precision about whose violation it is is a presentation
+        affordance and never a safety input."""
+        self.register()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._project(Path(tmp), [
+                {"mechanism_id": "somebody_else",
+                 "kind": "external_write_gate_violation",
+                 "writer_relpath": "agents/other/writer.py", "status": "pending",
+                 "violations": [{"path": "agents/other/writer.py",
+                                 "rule": "raw_run_operation_reference"}]},
+            ])
+            auth = self.authorize_trial(self.op(), project_root=root)
+        self.assertRefused(auth)
+
+    def test_an_UNREADABLE_queue_refuses_rather_than_reading_as_nothing_queued(self):
+        self.register()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "agents" / "handoffs").mkdir(parents=True)
+            (root / "agents" / "handoffs" / "pending_migrations.json").write_text(
+                "{not json", encoding="utf-8")
+            auth = self.authorize_trial(self.op(), project_root=str(root))
+        self.assertRefused(auth)
+
+    def test_A_CONSENT_HOLD_STILL_AUTHORIZES__that_is_the_whole_point(self):
+        """The pause this cut exists to let an operator leave. A lapsed approval is
+        exactly what a trial re-earns, so it must NOT refuse here."""
+        self.register()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._project(Path(tmp), [
+                {"mechanism_id": CAPABILITY_ID, "kind": "acceptance_repudiated",
+                 "status": "pending"},
+            ])
+            auth = self.authorize_trial(self.op(), project_root=root)
+        self.assertTrue(
+            auth.authorized,
+            f"refused: {None if auth.refusal is None else auth.refusal.detail}")
+
+    def test_A_BRAND_NEW_CAPABILITY_WITH_NOTHING_QUEUED_IS_AUTHORIZED(self):
+        """THE BRICK THIS DESIGN EXISTS TO AVOID, pinned end to end. A capability
+        seeking its FIRST acceptance has no queue entry at all, and the trial is how
+        it earns the proof acceptance requires. A policy keyed on the ADMISSION
+        answer would refuse it -- and would therefore make a new capability
+        unacceptable forever."""
+        self.register()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._project(Path(tmp), [])
+            auth = self.authorize_trial(self.op(), project_root=root)
+        self.assertTrue(
+            auth.authorized,
+            f"a capability with nothing on record against it must reach its first "
+            f"trial; refused: "
+            f"{None if auth.refusal is None else auth.refusal.detail}")
+
+    def test_a_FOREIGN_consent_hold_does_not_refuse_this_capability(self):
+        """A different capability's lapsed approval is not this one's problem. The
+        per-capability half must stay per-capability; only the project-wide
+        INTEGRITY half is global."""
+        self.register()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._project(Path(tmp), [
+                {"mechanism_id": "somebody_else", "kind": "acceptance_stale",
+                 "status": "pending"},
+            ])
+            auth = self.authorize_trial(self.op(), project_root=root)
+        self.assertTrue(
+            auth.authorized,
+            f"refused: {None if auth.refusal is None else auth.refusal.detail}")
+
+    def test_THE_ORDINARY_INTENT_NEVER_CONSULTS_THE_HOLD_POLICY(self):
+        """The CONTROL, and it is what keeps this change narrow. The policy is the
+        TRIAL protocol's admission rule. An ordinary write is governed by the gate's
+        own paused-op_kind branch, which is untouched -- so an integrity hold that
+        refuses a trial must not start refusing ordinary writes from this layer."""
+        self.register()
+        op = self.op(surface=COPY_SURFACE)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._project(Path(tmp), [
+                {"mechanism_id": CAPABILITY_ID,
+                 "kind": "external_write_gate_violation",
+                 "writer_relpath": "agents/inbox/runner.py", "status": "pending"},
+            ])
+            auth = wa.authorize_operation(
+                op, _receipt(op), intent=wa.EXECUTION_INTENT_ORDINARY,
+                target="copy", descriptor_set=[_entry()],
+                cap_ledger=InvocationLedger(), capability_id=CAPABILITY_ID,
+                bound_surface=op.surface, project_root=root)
+        self.assertTrue(
+            auth.authorized,
+            f"the ordinary path must not consult the trial's hold policy; refused: "
+            f"{None if auth.refusal is None else auth.refusal.detail}")
+
+    def test_the_policy_is_reached_BEFORE_the_gate(self):
+        """Ordering, asserted rather than assumed: a refusal here must not have
+        consumed a blast-radius slot, so no durable window may exist afterwards."""
+        self.register()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._project(Path(tmp), [
+                {"mechanism_id": CAPABILITY_ID,
+                 "kind": "external_write_gate_violation",
+                 "writer_relpath": "agents/inbox/runner.py", "status": "pending"},
+            ])
+            self.assertRefused(self.authorize_trial(self.op(), project_root=root))
+        self.assertEqual(_ledger_units(self.ledger_dir), [])
 
 
 if __name__ == "__main__":

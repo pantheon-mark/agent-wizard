@@ -156,11 +156,23 @@ def _observed_label_ids(observer: Any, message_id: str) -> List[str]:
     return list((msg or {}).get("labelIds", []))
 
 
+def _nonempty(label_ids: Sequence[str]) -> List[str]:
+    """The ONE normalisation of a caller-supplied label list: drop falsy entries.
+
+    Extracted so the delta actually SENT to Gmail and any local model of what
+    that delta will produce cannot disagree about which labels count. A second
+    copy of this filter would be the defect -- an expected-state comparison
+    computed over an unfiltered list would diverge from the mutation for exactly
+    the inputs the filter exists to handle.
+    """
+    return [l for l in label_ids if l]
+
+
 def _apply_label_delta(raw_client: Any, message_id: str,
                        add_label_ids: Sequence[str],
                        remove_label_ids: Sequence[str]) -> None:
-    add = [l for l in add_label_ids if l]
-    remove = [l for l in remove_label_ids if l]
+    add = _nonempty(add_label_ids)
+    remove = _nonempty(remove_label_ids)
     if not add and not remove:
         return
     raw_client.users().messages().modify(
@@ -191,22 +203,37 @@ def _trash_labels(raw_client: Any, message_id: str) -> None:
 
 
 def _label_diff(observer: Any, message_id: str,
-                prior_label_ids: Sequence[str]) -> Dict[str, Any]:
+                prior_label_ids: Sequence[str],
+                expected_label_ids: Optional[Sequence[str]] = None,
+                ) -> Dict[str, Any]:
     """verify_one's prestate/label diff: the message's CURRENT live label
     set — read via the READ-ONLY `observer` (see `_observed_label_ids`
     above), never the write-capable client — plus whether it matches the
     trashed shape (TRASH present, INBOX absent) and/or the given prestate
     exactly. Generic enough to answer both "did apply land" and "did undo
-    restore prestate" from one call."""
+    restore prestate" from one call.
+
+    `expected_label_ids` is the INTENDED post-apply set, supplied only by an
+    op_kind whose success is neither "trashed" nor "back at the prestate" — a
+    label DELTA, where a successful apply necessarily makes `matches_prestate`
+    FALSE. When supplied, the result carries `matches_expected`.
+
+    The key is OMITTED, not set False, when nothing supplied an intended set:
+    a predicate reading it through `.get(...)` then answers False, so an
+    evidence record captured without an intended set REFUSES rather than
+    reading as a landed apply. Silence must not certify."""
     current = _observed_label_ids(observer, message_id)
     current_set = set(current)
     prior_set = set(prior_label_ids)
-    return {
+    diff: Dict[str, Any] = {
         "message_id": message_id,
         "current_label_ids": sorted(current_set),
         "is_trashed": TRASH_LABEL in current_set and INBOX_LABEL not in current_set,
         "matches_prestate": current_set == prior_set,
     }
+    if expected_label_ids is not None:
+        diff["matches_expected"] = current_set == set(expected_label_ids)
+    return diff
 
 
 # ---------------------------------------------------------------------------
@@ -435,8 +462,50 @@ class GmailMessageModifyLabelsAdapter:
                           unit.undo_ref["prior_label_ids"])
 
     def verify_one(self, observer: Any, unit: EffectUnit) -> Any:
+        t = unit.target_ref
         prior = unit.undo_ref["prior_label_ids"] if unit.undo_ref else ()
-        return _label_diff(observer, unit.target_ref["message_id"], prior)
+        # The INTENDED post-apply set, so `verify_apply_landed` below has
+        # something observable to be earned from. `matches_prestate` cannot
+        # serve: a successful label delta CHANGES the set, so it reads False on
+        # success. Normalisation goes through `_nonempty`, the same filter
+        # `_apply_label_delta` applies to what it actually sends — an expected
+        # set computed over an unfiltered list would disagree with the mutation
+        # for exactly the falsy entries that filter exists to drop.
+        expected = ((set(prior) | set(_nonempty(t.get("add_label_ids", ()))))
+                    - set(_nonempty(t.get("remove_label_ids", ()))))
+        return _label_diff(observer, t["message_id"], prior,
+                           expected_label_ids=expected)
+
+    # -----------------------------------------------------------------
+    # Evidence predicates. This op_kind was refused a journaled trial by
+    # `trial_eligibility` clause (b) ALONE -- it already declares the
+    # absolute-state restore above and its `undo_one` genuinely is one -- and
+    # that refusal's fix step ("add the named method(s) to the adapter class")
+    # named an edit to a WIZARD-SHIPPED module, which a non-technical operator
+    # cannot perform. A refusal naming no performable exit is a state the
+    # operator cannot leave, so the repair belongs here rather than in an
+    # instruction addressed to him.
+    #
+    # Both predicates read ONLY `evidence.poststate` -- never the live surface,
+    # never a path or ref argument -- per the anti-tautology property described
+    # in adapter_registry.py's AdapterDispatch docstring.
+    # -----------------------------------------------------------------
+
+    def verify_apply_landed(self, evidence: AdapterEvidence) -> bool:
+        """Apply landed iff the observed live label set is EXACTLY the set the
+        delta intended (`matches_expected`) -- never merely that `apply_one`
+        returned without raising, and never `matches_prestate`, which a
+        successful delta makes False by construction. An absent key answers
+        False: an evidence record captured with no intended set certifies
+        nothing."""
+        return bool(evidence.poststate.get("matches_expected"))
+
+    def verify_undo_restored(self, evidence: AdapterEvidence) -> bool:
+        """Undo restored iff the observed live label set exactly matches the
+        recorded prior set. `undo_one` converges to that set through
+        `_set_exact_labels`, so this asks the same question -- of the same
+        observed key -- that trash's predicate asks."""
+        return bool(evidence.poststate.get("matches_prestate"))
 
     def grant_preflight(self, token_info: Mapping[str, Any]) -> bool:
         """OPTIONAL, SAFE, offline scope grant-check (Task 11, B3/F-52,F-47)

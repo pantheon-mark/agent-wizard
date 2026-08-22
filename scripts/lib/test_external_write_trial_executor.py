@@ -94,6 +94,7 @@ from external_write.read_facade import (  # noqa: E402
     ReadFacade, get_read_facade_class, register_read_facade,
     unregister_read_facade,
 )
+from external_write import write_gate  # noqa: E402
 from external_write.write_gate import InvocationLedger  # noqa: E402
 
 # The shipped Gmail mock, reused rather than re-implemented: it is the SAME
@@ -409,6 +410,21 @@ MODULE_PATHS_FIXTURE = ("agents/capabilities/fixture_capability.py",)
 CAPABILITY_ID = "fixture_capability"
 
 
+def _ledger_records(ledger_dir):
+    """Every durable blast-radius RECORD in `ledger_dir`, decoded.
+
+    Filtered on the package's own declared suffix rather than on "every file
+    present": the store writes a sibling lock file beside each record, and a
+    helper that read that as JSON would die on it -- an instrument defect that
+    reads as a mechanism defect."""
+    d = Path(ledger_dir)
+    if not d.is_dir():
+        return []
+    return [json.loads(p.read_text(encoding="utf-8"))
+            for p in sorted(d.iterdir())
+            if p.name.endswith(write_gate.LEDGER_FILE_SUFFIX)]
+
+
 class _Base(unittest.TestCase):
     """Registration hygiene + hermetic journal / proof / paused-marker trees.
     Every registry this touches is module-global, so every fixture registration
@@ -426,6 +442,23 @@ class _Base(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.journal_dir = str(self.root / "security" / "trial_runs")
+        # The kernel now CONSTRUCTS the trial's blast-radius record, so every
+        # trial writes one. Named here so it lands in this test's own temp tree
+        # rather than under the ambient relative default, which resolves against
+        # the working directory of the test run.
+        self.ledger_dir = str(self.root / "security" / "invocation_ledgers")
+        # AND THE AMBIENT DEFAULT IS PATCHED TOO, which is belt and braces with a
+        # reason. Naming `ledger_dir` above is enough for the shipped code; it is
+        # NOT enough under a mutation that makes the code IGNORE that argument --
+        # and one of this change's own mutations does exactly that. When it ran,
+        # these tests wrote real records into
+        # `wizard/scripts/lib/security/invocation_ledgers/` inside the repository,
+        # because the package default is RELATIVE and the battery runs with that
+        # directory as its cwd. Patching the name the code reads makes the class
+        # incapable of it however the code behaves.
+        _ambient = mock.patch.object(wa, "DEFAULT_LEDGER_DIR", self.ledger_dir)
+        _ambient.start()
+        self.addCleanup(_ambient.stop)
         self.proof_dir = str(self.root / "agents" / "handoffs")
         paused = hermetic_paused_mechanisms()
         self.paused_root = paused.__enter__()
@@ -469,7 +502,10 @@ class _Base(unittest.TestCase):
         kwargs.setdefault("client", self.client)
         kwargs.setdefault("read_only_client", self.read_only_client)
         kwargs.setdefault("descriptor_set", [_entry(id=CAPABILITY_ID)])
-        kwargs.setdefault("cap_ledger", self.ledger)
+        # NO STORE IS SUPPLIED: `authorize_operation` constructs the trial's own
+        # and refuses an injected one. What a caller may still name is WHERE the
+        # record lives.
+        kwargs.setdefault("ledger_dir", self.ledger_dir)
         kwargs.setdefault("paused_root", self.paused_root)
         kwargs.setdefault("journal_dir", self.journal_dir)
         kwargs.setdefault("proof_dir", self.proof_dir)
@@ -1317,7 +1353,7 @@ class RefusalTests(_Base):
             op, _receipt(op, digest="0" * 64), capability_id=CAPABILITY_ID,
             capability_module_paths=MODULE_PATHS_FIXTURE, client=self.client,
             read_only_client=self.read_only_client,
-            descriptor_set=[_entry(id=CAPABILITY_ID)], cap_ledger=self.ledger,
+            descriptor_set=[_entry(id=CAPABILITY_ID)], ledger_dir=self.ledger_dir,
             paused_root=self.paused_root, journal_dir=self.journal_dir,
             proof_dir=self.proof_dir, bound_surface=op.surface)
         self.assertFalse(outcome.ok)
@@ -1679,7 +1715,7 @@ class _EntrypointBase(_Base):
     def start(self, capability_id=None, **kwargs):
         kwargs.setdefault("operator_approval", APPROVAL)
         kwargs.setdefault("descriptor_set", [_entry(id=self.CAP_ID)])
-        kwargs.setdefault("cap_ledger", self.ledger)
+        kwargs.setdefault("ledger_dir", self.ledger_dir)
         kwargs.setdefault("paused_root", self.paused_root)
         kwargs.setdefault("journal_dir", self.journal_dir)
         kwargs.setdefault("proof_dir", self.proof_dir)
@@ -1972,7 +2008,28 @@ def propose_operations(facade, batch_id):
         self.assertEqual({mid: sorted(labels)
                           for mid, labels in self.service.messages.items()},
                          self.before)
-        self.assertEqual(self.ledger.reserved_units, 0)
+        # RETARGETED, not weakened. This read `self.ledger.reserved_units == 0`
+        # on a store the test injected -- which a trial no longer accepts. The
+        # same fact, asserted where it is now true and observable: a refusal
+        # leaves NO durable window record at all, which is strictly stronger
+        # than a count of zero on an object the test owns.
+        self.assertEqual(_ledger_records(self.ledger_dir), [])
+
+    def test_POSITIVE_CONTROL_a_completed_trial_DOES_leave_a_record(self):
+        """The control the assertion above needs. An empty list proves nothing
+        unless the same reader finds records where records exist -- and the
+        early-return on an absent directory means it can answer `[]` without
+        even looking at a record's shape. This is also the closure of the finding
+        that a completed trial could leave nothing on disk naming the capability
+        it ran for: the record's own payload carries that name."""
+        self.write_divergent_capability(self.CAP_ID, declared=self.GMAIL_SURFACE,
+                                        proposed=self.GMAIL_SURFACE)
+        outcome = self.start()
+        self.assertTrue(outcome.ok, outcome.refusal)
+        records = _ledger_records(self.ledger_dir)
+        self.assertEqual(len(records), 1,
+                         f"expected one durable window record; got {len(records)}")
+        self.assertEqual(records[0]["scope"]["capability_id"], self.CAP_ID)
 
     def test_the_bound_value_is_the_modules_even_when_the_proposal_is_self_consistent(self):
         # The operation is internally fine; only the module disagrees. A resolution that

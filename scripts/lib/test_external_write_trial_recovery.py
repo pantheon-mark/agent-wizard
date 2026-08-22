@@ -1176,7 +1176,7 @@ class ColdRegistryRecoveryTests(_Base):
                 op, _receipt(op), capability_id=CAPABILITY_ID,
                 capability_module_paths=("agents/capabilities/x_capability.py",),
                 client=self.service, read_only_client=self.gmail_read_only,
-                descriptor_set=[_entry(id=CAPABILITY_ID)], cap_ledger=self.ledger,
+                descriptor_set=[_entry(id=CAPABILITY_ID)], ledger_dir=self.ledger_dir,
                 paused_root=self.paused_root, journal_dir=self.journal_dir,
                 proof_dir=self.proof_dir, lib_dir=str(_EXTERNAL_WRITE_DIR),
                 bound_surface=op.surface)
@@ -1506,7 +1506,6 @@ import external_write.read_facades_fixturerecovery  # noqa: F401
 from external_write import trial_executor as tx
 from external_write.lifecycle_test_fixtures import hermetic_paused_mechanisms
 from external_write.operations import Operation
-from external_write.write_gate import InvocationLedger
 
 OP_KIND = "fixture.recovery.set_exact_labels"
 op = Operation(surface="fixture_surface", object_id="r1", field="labels",
@@ -1527,7 +1526,7 @@ with hermetic_paused_mechanisms() as paused_root:
     outcome = tx.run_trial(
         op, receipt, capability_id="fixture_capability",
         capability_module_paths=("agents/capabilities/fixture_capability.py",),
-        descriptor_set=[entry], cap_ledger=InvocationLedger(),
+        descriptor_set=[entry], ledger_dir="security/invocation_ledgers",
         paused_root=paused_root, journal_dir="security/trial_runs",
         proof_dir="agents/handoffs", bound_surface=op.surface)
 print(json.dumps({"ok": outcome.ok, "refusal": outcome.refusal,
@@ -1723,7 +1722,7 @@ class ShippedAdapterEndToEndTests(_Base):
                 op, _receipt(op), capability_id=CAPABILITY_ID,
                 capability_module_paths=("agents/capabilities/x_capability.py",),
                 client=self.service, read_only_client=self.gmail_read_only,
-                descriptor_set=[_entry(id=CAPABILITY_ID)], cap_ledger=self.ledger,
+                descriptor_set=[_entry(id=CAPABILITY_ID)], ledger_dir=self.ledger_dir,
                 paused_root=self.paused_root, journal_dir=self.journal_dir,
                 proof_dir=self.proof_dir, lib_dir=str(_EXTERNAL_WRITE_DIR),
                 bound_surface=op.surface)
