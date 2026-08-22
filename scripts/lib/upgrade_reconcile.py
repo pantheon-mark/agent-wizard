@@ -3383,9 +3383,6 @@ def _write_paused_live_write_state(
     migration_status) with ``paused_op_kinds`` ADDED and
     ``entrypoint_relpath`` explicitly ``None``."""
     marker_path = _pause_marker_path(operator_project_dir, mechanism_id)
-    marker_path.parent.mkdir(parents=True, exist_ok=True)
-    if not marker_path.exists():
-        marker_path.write_text("", encoding="utf-8")
 
     state = {
         "mechanism_id": mechanism_id,
@@ -3412,6 +3409,18 @@ def _write_paused_live_write_state(
         _pause_state_path(operator_project_dir, mechanism_id),
         json.dumps(state, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
     )
+
+    # ★ SENTINEL SECOND. The enforcing ``.json`` record above is written FIRST because the two
+    # halves of this marker have DIFFERENT readers: ``write_gate`` reads the record ONLY (the
+    # string ``.pause`` occurs zero times in that module), while the inserted entrypoint guard's
+    # own existence test reads the sentinel alone and the health surface answers "paused" on
+    # either. So a crash between the two writes, in the other order, can leave the sentinel with
+    # no record -- the capability REPORTS as switched off while the gate refuses nothing. Written
+    # this way a crash leaves the enforcing record with no sentinel, which over-refuses, and the
+    # next reconcile restores the sentinel.
+    marker_path.parent.mkdir(parents=True, exist_ok=True)
+    if not marker_path.exists():
+        marker_path.write_text("", encoding="utf-8")
 
 
 # ===== Task B2: rebuild/migration forces accepted:false until re-trial =======
@@ -5046,9 +5055,6 @@ def _safe_pause_entrypoint(
         _atomic_write(wrapper_path, new_content)
 
     marker_path = _pause_marker_path(operator_project_dir, mechanism_id)
-    marker_path.parent.mkdir(parents=True, exist_ok=True)
-    if not marker_path.exists():
-        marker_path.write_text("", encoding="utf-8")
 
     state = {
         "mechanism_id": mechanism_id,
@@ -5073,6 +5079,18 @@ def _safe_pause_entrypoint(
         _pause_state_path(operator_project_dir, mechanism_id),
         json.dumps(state, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
     )
+
+    # ★ SENTINEL SECOND. The enforcing ``.json`` record above is written FIRST because the two
+    # halves of this marker have DIFFERENT readers: ``write_gate`` reads the record ONLY (the
+    # string ``.pause`` occurs zero times in that module), while the inserted entrypoint guard's
+    # own existence test reads the sentinel alone and the health surface answers "paused" on
+    # either. So a crash between the two writes, in the other order, can leave the sentinel with
+    # no record -- the capability REPORTS as switched off while the gate refuses nothing. Written
+    # this way a crash leaves the enforcing record with no sentinel, which over-refuses, and the
+    # next reconcile restores the sentinel.
+    marker_path.parent.mkdir(parents=True, exist_ok=True)
+    if not marker_path.exists():
+        marker_path.write_text("", encoding="utf-8")
 
 
 # ===== Task E (Cut 1.5 / v0.19.0): ADVISORY owning-capability link -- UX ONLY ===================
