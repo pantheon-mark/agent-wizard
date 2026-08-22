@@ -144,6 +144,52 @@ class EveryAtomicWriterFsyncsTheParentDirectory(unittest.TestCase):
                 rec.directories_fsynced(), [],
                 "the detector reported a directory fsync for a writer that performs none")
 
+    def test_a_writer_that_PROMISES_no_truncation_must_flush_the_file(self):
+        """THE APPROVED UPGRADE CONTRACT, and here the docstring makes the claim itself.
+
+        ``update_resolution.write_update_resolution`` records which commit an operator's toolkit
+        becomes. Its docstring: *"Atomically write the resolution (temp + os.replace) so a crash
+        mid-write never leaves a truncated/half-valid approved contract on disk."*
+
+        The atomicity half is true. The NO-TRUNCATION half needs the data flushed before the
+        rename commits — without it the directory entry can land while the blocks have not,
+        leaving a file that is neither the old contract nor the new one. So this asserts the
+        property the docstring already promises, rather than a property someone might want.
+        """
+        import update_resolution as urs
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            resolution = self._some_resolution(urs)
+            with _FsyncRecorder(urs) as rec:
+                dest = urs.write_update_resolution(root, resolution)
+            self.assertTrue(dest.exists(), "the resolution did not land")
+            self.assertTrue(
+                rec.fsynced,
+                "write_update_resolution flushed NOTHING, while its docstring promises a crash "
+                "mid-write never leaves a truncated or half-valid approved contract on disk")
+            self.assertIn(
+                str(dest.parent), rec.directories_fsynced(),
+                "the rename that commits the approved contract was never made durable")
+
+    @staticmethod
+    def _some_resolution(urs):
+        """Build whatever this module's own resolution type is, from ITS constructor rather than
+        a hand-rolled stand-in — a fabricated shape would test a path production never takes."""
+        import inspect
+
+        cls = urs.UpdateResolution
+        params = [p for p in inspect.signature(cls).parameters]
+        filler = {
+            "target_version": "v0.2.0",
+            "target_public_commit_sha": "0" * 40,
+            "approved_at": "2026-01-01T00:00:00Z",
+        }
+        kwargs = {}
+        for name in params:
+            kwargs[name] = filler.get(name, "x")
+        return cls(**kwargs)
+
     def test_the_emitted_writers_docstring_still_names_the_class(self):
         """The emitted writer's comment is what identified this as a CLASS rather than one bug --
         *'the part the project's other atomic writers omit'*. Pinned so a later edit cannot quietly

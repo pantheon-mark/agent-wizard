@@ -181,13 +181,40 @@ def build_update_resolution(
 
 
 def write_update_resolution(operator_project_dir: Path, resolution: UpdateResolution) -> Path:
-    """Atomically write the resolution (temp + os.replace) so a crash mid-write never leaves a
-    truncated/half-valid approved contract on disk. Returns the path written."""
+    """Atomically AND DURABLY write the resolution (temp, fsync, os.replace, fsync parent
+    directory) so a crash mid-write never leaves a truncated/half-valid approved contract on
+    disk. Returns the path written.
+
+    ★ THE DOCSTRING ALREADY PROMISED THE NO-TRUNCATION PROPERTY AND THE CODE DID NOT DELIVER IT.
+    It read *"Atomically write the resolution (temp + os.replace) so a crash mid-write never
+    leaves a truncated/half-valid approved contract on disk"* while the body was
+    ``tmp.write_text(...)`` then ``os.replace(...)`` with **no fsync at all**. The ATOMICITY half
+    was true: a reader sees the old contract or the new one, never a mix. The NO-TRUNCATION half
+    needs the data flushed BEFORE the rename commits — otherwise the directory entry can land
+    while the blocks have not, leaving a file that is neither the old contract nor the new one,
+    which is exactly what the sentence said could not happen.
+
+    This record decides which commit an operator's toolkit becomes, so the promise is worth
+    keeping rather than softening.
+
+    The temp name is a fixed sibling rather than ``mkstemp``, and that is left alone
+    deliberately: two concurrent writers would collide on it, but an upgrade is already
+    serialised by ``upgrade_lock``, and swapping the naming scheme here would be an unrelated
+    change to a trust-critical writer in a durability fix.
+    """
     dest = operator_project_dir / UPDATE_RESOLUTION_REL
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(dest.suffix + ".tmp")
-    tmp.write_text(resolution.to_json(), encoding="utf-8")
+    with open(str(tmp), "w", encoding="utf-8") as f:
+        f.write(resolution.to_json())
+        f.flush()
+        os.fsync(f.fileno())
     os.replace(str(tmp), str(dest))
+    dir_fd = os.open(str(dest.parent), os.O_RDONLY)
+    try:
+        os.fsync(dir_fd)
+    finally:
+        os.close(dir_fd)
     return dest
 
 
