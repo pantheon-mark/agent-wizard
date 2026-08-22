@@ -1853,3 +1853,93 @@ class TestNoConsumerReadsTheKindBlindBypassMap(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TheSelfHealSaysWhetherItActuallyRan(ReconcileOnReadTestBase):
+    """The repair pass that runs before a status read returns a TYPED outcome, and until now
+    the only caller threw it away.
+
+    ``reconcile_project`` was built to make "it did not run" a fact a caller can READ rather
+    than one it has to infer from an absence -- a busy or unavailable project lock returns a
+    typed status instead of raising. Its only production caller invoked it as a bare statement
+    inside ``try: ... except Exception: pass``, so the distinction it exists to draw reached
+    nobody: a status read taken while another process held the lock was byte-indistinguishable
+    from one taken after a clean repair pass.
+
+    These tests pin the outcome onto the composite status object, which is the surface an agent
+    reads at session start and the CLI prints verbatim. REPORTED, NEVER GATING: the block does
+    not touch ``normal_status_allowed``. Whether a skipped repair pass should withhold the
+    all-clear is a separate question with its own risk, and it is deliberately not decided here.
+    """
+
+    def _busy(self, reason="another process is part-way through a change"):
+        return lifecycle_state.ProjectReconcileResult(
+            status=lifecycle_state.PROJECT_RECONCILE_BUSY, results=(), skipped={},
+            reason=reason)
+
+    def test_a_clean_pass_is_reported_as_having_run(self):
+        self._accept_with_orphaned_marker("widget_sync_heal_ran")
+        status = capability_health.overall_status(self.project_root)
+        self.assertIn("self_heal", status)
+        self.assertTrue(status["self_heal"]["ran"])
+        self.assertEqual(status["self_heal"]["status"],
+                         lifecycle_state.PROJECT_RECONCILE_OK)
+        self.assertEqual(status["self_heal"]["reason"], "")
+
+    def test_a_pass_that_could_not_run_is_reported_as_NOT_having_run(self):
+        # Patched at the name THIS module reads, not at the name it came from: the callee is
+        # imported by value at import time, so patching its defining module would leave the
+        # already-bound reference untouched and the test would pass on the real function.
+        with mock.patch.object(capability_health, "reconcile_project",
+                               return_value=self._busy()):
+            status = capability_health.overall_status(self.project_root)
+        self.assertFalse(status["self_heal"]["ran"])
+        self.assertEqual(status["self_heal"]["status"],
+                         lifecycle_state.PROJECT_RECONCILE_BUSY)
+        self.assertIn("part-way through", status["self_heal"]["reason"])
+
+    def test_a_repair_pass_that_RAISED_is_indeterminate_and_never_reads_as_having_run(self):
+        # A read must never hard-error over an attempted write, so the exception is still
+        # absorbed -- but absorbing it must not become "the pass ran and found nothing".
+        with mock.patch.object(capability_health, "reconcile_project",
+                               side_effect=OSError("read-only file system")):
+            status = capability_health.overall_status(self.project_root)
+        self.assertFalse(status["self_heal"]["ran"])
+        self.assertEqual(status["self_heal"]["status"],
+                         lifecycle_state.PROJECT_RECONCILE_INDETERMINATE)
+        self.assertIn("read-only file system", status["self_heal"]["reason"])
+
+    def test_a_capability_the_pass_SKIPPED_is_named_rather_than_silently_dropped(self):
+        skipped = lifecycle_state.ProjectReconcileResult(
+            status=lifecycle_state.PROJECT_RECONCILE_OK, results=(),
+            skipped={"widget_sync": "IdentityResolutionError: no module on disk"}, reason="")
+        with mock.patch.object(capability_health, "reconcile_project",
+                               return_value=skipped):
+            status = capability_health.overall_status(self.project_root)
+        # An OK pass with a skipped capability is NOT a clean pass for that capability, and the
+        # per-capability reason is the only place that fact exists.
+        self.assertEqual(status["self_heal"]["skipped"],
+                         {"widget_sync": "IdentityResolutionError: no module on disk"})
+
+    def test_the_whole_status_object_is_still_what_the_CLI_can_print(self):
+        # The CLI does exactly this and nothing else, so an unserialisable value anywhere in the
+        # object is an operator-visible crash rather than a formatting nit.
+        self._accept_with_orphaned_marker("widget_sync_heal_json")
+        json.dumps(capability_health.overall_status(self.project_root),
+                   indent=2, sort_keys=True)
+
+    def test_the_list_returning_wrapper_is_a_thin_view_of_ONE_implementation(self):
+        # Identity, not equality: two independent reads of a healed project produce records
+        # that COMPARE equal, so an equality assertion here would pass even if the wrapper ran
+        # its own second pass -- which is the exact duplication this shape exists to prevent.
+        sentinel = [{"capability_id": "sentinel_record"}]
+        outcome = capability_health.SelfHealOutcome(
+            records=sentinel,
+            reconcile=lifecycle_state.ProjectReconcileResult(
+                status=lifecycle_state.PROJECT_RECONCILE_OK, results=(), skipped={},
+                reason=""))
+        with mock.patch.object(capability_health, "self_heal_and_check",
+                               return_value=outcome):
+            self.assertIs(
+                capability_health.check_capabilities_with_self_heal(self.project_root),
+                sentinel)

@@ -260,7 +260,7 @@ import stat
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 # sys.path bootstrap: mirrors scan.py's own convention so this module also
 # works if ever run/imported in a context where the ``external_write``
@@ -309,6 +309,8 @@ from external_write.capability_identity import (  # noqa: E402
 from external_write.lifecycle_state import (  # noqa: E402
     acceptance_hash_is_stale,
     is_retrial_family_entry,
+    PROJECT_RECONCILE_INDETERMINATE,
+    ProjectReconcileResult,
     reconcile_project,
     reconcile_state,
     ReconcileStateError,
@@ -1524,7 +1526,44 @@ def check_capabilities_with_self_heal(project_root: Any) -> List[Dict[str, Any]]
     contract). Every reconcile attempt is fail-safe (never raises — see ``_attempt_self_heal``);
     this function itself also never raises. Returns the exact same record shape
     ``check_capabilities`` returns, computed AFTER every self-heal attempt has already run (or
-    been silently skipped, on a filesystem/state that would not permit it)."""
+    been silently skipped, on a filesystem/state that would not permit it).
+
+    A ONE-LINE VIEW of ``self_heal_and_check`` below, which is the implementation and which also
+    reports whether the repair pass ran at all. Use that one when the answer matters; this one
+    when only the records do."""
+    return self_heal_and_check(project_root).records
+
+
+class SelfHealOutcome(NamedTuple):
+    """Two facts about one self-healing read, not one.
+
+    ``records`` is what is on disk now. ``reconcile`` says whether the repair pass that runs
+    BEFORE this read actually got to run -- a read taken while another process holds the
+    project lifecycle lock reports state that nobody has reconciled, which is a different fact
+    from a read taken after a clean pass found nothing to do.
+
+    Those two used to be indistinguishable to every caller, because the pass's typed outcome was
+    discarded at its only call site. A typed status nothing consumes tells nobody anything.
+    """
+    records: List[Dict[str, Any]]
+    reconcile: ProjectReconcileResult
+
+
+def self_heal_and_check(project_root: Any) -> SelfHealOutcome:
+    """THE self-healing read. ``check_capabilities_with_self_heal`` is a one-line view of it.
+
+    There is exactly ONE self-heal implementation in this module. The list-returning function
+    above exists because most callers genuinely want only the records and should not have to
+    unpack a pair to say so -- not because a self-heal that reports its own outcome is a
+    different operation. A second implementation is how two readers come to disagree about
+    whether a repair pass ran.
+
+    Still fail-safe: a read must never hard-error over an attempted write, so an exception out
+    of the repair pass is absorbed exactly as before. What changes is that absorbing it no
+    longer LOOKS like a clean pass. A pass that raised is reported ``indeterminate`` -- nobody
+    can say whether it ran -- and never as having run, because "the repair did not happen" and
+    "the repair happened and found nothing" are opposite facts about the records that follow.
+    """
     root = Path(project_root)
     # ONE held region for the whole project, not one per capability.
     #
@@ -1541,10 +1580,12 @@ def check_capabilities_with_self_heal(project_root: Any) -> List[Dict[str, Any]]
     # report -- the same posture ``_attempt_self_heal`` had, except that "it did not run" is now a
     # fact the caller could read instead of one indistinguishable from "nothing needed doing".
     try:
-        reconcile_project(str(root), list(_capability_source_files(root)))
-    except Exception:  # noqa: BLE001 - fail-safe; a read must never hard-error over an attempted write
-        pass
-    return check_capabilities(root)
+        outcome = reconcile_project(str(root), list(_capability_source_files(root)))
+    except Exception as exc:  # noqa: BLE001 - fail-safe; a read must never hard-error over an attempted write
+        outcome = ProjectReconcileResult(
+            status=PROJECT_RECONCILE_INDETERMINATE, results=(), skipped={},
+            reason=f"the repair pass could not be attempted: {type(exc).__name__}: {exc}")
+    return SelfHealOutcome(records=check_capabilities(root), reconcile=outcome)
 
 
 def overall_status(project_root: Any = ".") -> Dict[str, Any]:
@@ -1651,7 +1692,8 @@ def overall_status(project_root: Any = ".") -> Dict[str, Any]:
     depend on it -- so a stopped run can go unrecorded. See
     ``suppressed_invocation``'s own docstring.
     """
-    caps = check_capabilities_with_self_heal(project_root)
+    _healed = self_heal_and_check(project_root)
+    caps = _healed.records
     # NOT `!= "green"`, and the exception is a single named state rather than a general
     # softening. `operator_disabled` means the operator was asked whether to leave a
     # switched-off capability off, answered in their own words, and that answer is on file
@@ -2154,6 +2196,23 @@ def overall_status(project_root: Any = ".") -> Dict[str, Any]:
     return {
         "overall": "green" if normal_ok else "red",
         "normal_status_allowed": normal_ok,
+        # WHETHER THE REPAIR PASS BEFORE THIS READ ACTUALLY RAN. REPORTED, NEVER GATING --
+        # deliberately absent from `normal_ok` above, the same posture the composite health
+        # verdict has in the completion gate. A skipped pass means another process was
+        # part-way through a change, or the lock could not be established; it does not by
+        # itself mean anything is wrong, and making a transient lock contention flip the
+        # operator's all-clear would trade a real signal for a frequent false alarm.
+        #
+        # `ran` is False for BOTH "another process holds the lock" and "nobody could tell",
+        # and `status` is what separates them. An OK pass can still carry `skipped`: one
+        # capability whose module no longer resolves does not stop the rest, and naming it
+        # here is the only place that fact survives.
+        "self_heal": {
+            "ran": _healed.reconcile.ran,
+            "status": _healed.reconcile.status,
+            "reason": _healed.reconcile.reason,
+            "skipped": dict(_healed.reconcile.skipped),
+        },
         "red_capabilities": red,
         "paused_capabilities": paused,
         # The capabilities that are off BY THE OPERATOR'S OWN DECISION. A subset of
