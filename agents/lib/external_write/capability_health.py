@@ -321,6 +321,7 @@ from external_write.lifecycle_state import (  # noqa: E402
 # settled, and it must never compose that command itself. It imports `lifecycle_state`, which
 # this module already imports above, and nothing imports this module back, so no cycle.
 from external_write import capability_keep_disabled  # noqa: E402
+from external_write import operator_decision_log  # noqa: E402
 # The ONE spelling of this module's own operator invocation, declared in the manifest because
 # `lifecycle_state` names it too and cannot import this module (it is imported BY it). The
 # `--overall` flag below is pinned equal to the flag inside that string by test.
@@ -1063,8 +1064,23 @@ def _settled_keep_disabled_ids(project_root: Path) -> Set[str]:
 
     The unreadability is NOT swallowed: ``overall_status`` reports it on
     ``capability_decision.read_error``, scoped to the surface it is actually about."""
+    # ★ THIS NOW READS THE ONE DECISION READER, NOT A STORE. Two independent stores with two
+    # independent readers and no supersession between them meant both could bind to one
+    # capability at once, and each surface answered from its own half. The reducer is the single
+    # authority on DIRECTION, so this asks it rather than reading half the truth.
+    #
+    # ONE CONSEQUENCE IS VISIBLE HERE AND IT IS CONSERVATIVE: a capability with opposed decisions
+    # on file is NOT terminally settled, so it leaves this set -- which un-suppresses its
+    # pending-migration notice. Same direction this function's own note above sanctions: nothing
+    # becomes green that was not, and something stops being green that should not have been.
+    #
+    # THE FAIL-CLOSED-BY-EMPTINESS PROPERTY IS UNCHANGED. The reducer reports an unreadable store
+    # on a SCOPED field and never withholds project-wide status from it, so an unreadable store
+    # still resolves to the empty set here rather than becoming a whole-project verdict -- which
+    # is the exact fold the note above records as having turned an unrelated healthy capability
+    # red.
     try:
-        return set(capability_keep_disabled.settled_capability_decisions(str(project_root)))
+        return set(operator_decision_log.project_decisions(str(project_root)).decided_off_ids)
     except capability_keep_disabled.CapabilityKeepDisabledError:
         return set()
 

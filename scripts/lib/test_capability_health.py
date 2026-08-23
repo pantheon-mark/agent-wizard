@@ -1944,3 +1944,63 @@ class TheSelfHealSaysWhetherItActuallyRan(ReconcileOnReadTestBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TheSettledSetComesFromTheONEDecisionReader(unittest.TestCase):
+    """The health surface must not read a decision store directly any more.
+
+    Two independent stores with two independent readers and no supersession between them meant
+    both could bind to one capability at once, with each surface answering from its own half. The
+    single reducer is the fix, and this class pins the one consequence that is visible HERE: a
+    capability with opposed decisions on file is NOT terminally settled, so it does not belong in
+    the settled set.
+
+    THE DIRECTION IS CONSERVATIVE, which is what makes the change safe to make at this surface.
+    That capability used to appear settled, which SUPPRESSED its pending-migration notice. It now
+    does not, so the notice returns -- nothing becomes green that was not, and something stops
+    being green that should not have been. That is the same direction this function's own
+    docstring already sanctions for its other behaviour change.
+    """
+
+    def setUp(self):
+        from external_write import capability_health as ch
+        from external_write import capability_keep_disabled as kd
+        from external_write import capability_reapproval as ra
+        self.ch, self.kd, self.ra = ch, kd, ra
+        self._orig = (kd.settled_capability_decisions, ra.reapproval_requests)
+        self.addCleanup(self._restore)
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+
+    def _restore(self):
+        self.kd.settled_capability_decisions, self.ra.reapproval_requests = self._orig
+
+    def _stores(self, settled, requests):
+        self.kd.settled_capability_decisions = lambda root: dict(settled)
+        self.ra.reapproval_requests = lambda root: dict(requests)
+
+    def test_a_terminally_settled_capability_IS_in_the_set(self):
+        """POSITIVE CONTROL FIRST: without this the emptiness below proves nothing."""
+        self._stores({"alpha": {"schema": "kd", "capability_id": "alpha"}}, {})
+        self.assertEqual(self.ch._settled_keep_disabled_ids(self.root), {"alpha"})
+
+    def test_a_capability_with_OPPOSED_decisions_is_NOT_in_the_set(self):
+        self._stores({"alpha": {"schema": "kd", "capability_id": "alpha"}},
+                     {"alpha": {"schema": "ra", "capability_id": "alpha"}})
+        self.assertEqual(self.ch._settled_keep_disabled_ids(self.root), set())
+
+    def test_a_capability_asking_to_re_approve_is_NOT_in_the_set(self):
+        self._stores({}, {"alpha": {"schema": "ra", "capability_id": "alpha"}})
+        self.assertEqual(self.ch._settled_keep_disabled_ids(self.root), set())
+
+    def test_an_UNREADABLE_store_still_resolves_to_the_EMPTY_set(self):
+        """The fail-closed-by-emptiness property this function was built on must SURVIVE the
+        rewiring. A one-file read error must not become a project-wide verdict here -- that fold
+        is what this module's own docstring records as having turned an unrelated healthy
+        capability red."""
+        def boom(root):
+            raise self.kd.CapabilityKeepDisabledError("unreadable")
+        self.kd.settled_capability_decisions = boom
+        self.ra.reapproval_requests = lambda root: {}
+        self.assertEqual(self.ch._settled_keep_disabled_ids(self.root), set())
