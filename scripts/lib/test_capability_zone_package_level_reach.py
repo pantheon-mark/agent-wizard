@@ -13,9 +13,12 @@ Both reach the same module. Only the first is checked. So the allowlist constrai
 rather than a reach, and a capability-zone file can hold any sibling by choosing the other form.
 
 WHAT THIS FILE IS AND IS NOT. It is a DETECTIVE baseline, not the fix. The fix is a pair and the
-halves cannot be separated: tightening the rule to cover the package-level form would turn the 5
-edges below into build failures, so the modules that legitimately need those reaches must be
-declared kernel-side FIRST. Doing only the tightening bricks the build; doing only the declaring
+halves cannot be separated: tightening the rule to cover the package-level form would turn EVERY
+edge in the baseline below into a build failure, so the modules that legitimately need those
+reaches must be declared kernel-side FIRST. (The count lives in the pinned assertion below and
+nowhere else on purpose: this paragraph twice carried a figure that the next entry made false --
+it read "5" while the baseline held 6 -- and a number in prose about a set that grows is a
+stale-claim generator.) Doing only the tightening bricks the build; doing only the declaring
 loosens without closing anything. That pairing is a trust-boundary change and is deliberately not
 attempted here.
 
@@ -67,6 +70,14 @@ _KNOWN_PACKAGE_LEVEL_REACHES = {
     # because the rule governs the FORM, not because this reach carries the risk the other two
     # do; recording that difference is the point of a baseline that is "not an approval".
     "hold_ledger.py": frozenset({"durable_write"}),
+    # ★ ADDED DELIBERATELY, and it is the SAME weakest class as the entry above and for the same
+    # reason: the one durable file replacement, shared rather than re-spelled. The operator
+    # decision log holds no credential and makes no authorization decision of its own -- it
+    # reduces recorded operator decisions and refuses when it cannot -- and ``durable_write`` is
+    # a stdlib-only sibling in this same zone that holds no state. Listed because the rule
+    # governs the FORM; recorded as low-risk because the alternative was a second copy of a
+    # durability contract, which the standing single-implementation rule forbids outright.
+    "operator_decision_log.py": frozenset({"durable_write"}),
 }
 
 
@@ -102,7 +113,11 @@ def _package_level_reaches(path):
 class ThePackageLevelBypassDoesNotWidenSilently(unittest.TestCase):
 
     def test_the_set_of_reaching_modules_is_exactly_the_known_baseline(self):
-        """A SIXTH edge, or a new module taking one, must be a deliberate decision."""
+        """A NEW edge, or a new module taking one, must be a deliberate decision.
+
+        The ordinal this line used to carry ("A SIXTH edge") was stale on the day it was read:
+        the baseline held six already. The pinned count below is the only place a number belongs.
+        """
         actual = {p.name: _package_level_reaches(p) for p in _capability_zone_modules()}
         actual = {k: v for k, v in actual.items() if v}
         self.assertEqual(
@@ -116,7 +131,7 @@ class ThePackageLevelBypassDoesNotWidenSilently(unittest.TestCase):
         """The set comparison above already covers this. The count is a second, cheaper signal —
         and it is stated so a reader of a failure sees the size move, not only the membership."""
         total = sum(len(v) for v in _KNOWN_PACKAGE_LEVEL_REACHES.values())
-        self.assertEqual(total, 6, "the baseline's own edge count moved; re-measure and re-record")
+        self.assertEqual(total, 7, "the baseline's own edge count moved; re-measure and re-record")
         measured = sum(len(_package_level_reaches(p)) for p in _capability_zone_modules())
         self.assertEqual(measured, total, f"measured {measured} edges, baseline says {total}")
 

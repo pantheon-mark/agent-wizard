@@ -545,6 +545,23 @@ BASELINE_COMMANDS: Tuple[CommandEntry, ...] = (
         writes_external=True,
         allowed_outputs=(),
     ),
+    # Settling an imported conflict between the two decisions above -- the only exit from a
+    # state where both were found binding at once and neither can be shown to have come first.
+    # LIVE_WRITE for the same authorization reason as its two siblings: what it writes is a
+    # record of the operator's own decision, and this class means "must always ask". It switches
+    # nothing on either way -- choosing the re-approval direction records a request, exactly as
+    # the entry above does, and grants no live authority. IT MUST BE HERE RATHER THAN
+    # UNCLASSIFIED: the reducer RENDERS this command to the operator as the way out of that
+    # state, and this manifest feeds the allowlist build and the pre-invocation hook, so a
+    # command that is rendered and not enrolled is a repair the operator is told to perform and
+    # is then prevented from performing.
+    CommandEntry(
+        name="resolve-capability-decision-conflict",
+        command_prefix="python3 agents/lib/external_write/operator_decision_log.py",
+        command_class=LIVE_WRITE,
+        writes_external=True,
+        allowed_outputs=(),
+    ),
     CommandEntry(
         name="record-trial-declaration",
         command_prefix="python3 agents/lib/external_write/capability_registration.py",

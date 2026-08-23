@@ -1,0 +1,537 @@
+"""TWO operator decision stores could both bind at once, and each surface answered from its own half.
+
+THE DEFECT THIS CLOSES, located before this file existed
+--------------------------------------------------------
+The operator's terminal "leave it switched off" decision lives in one file with one reader; the
+operator's "I want to earn it back" request lives in another file with a different reader. Neither
+reader reads the other store, and neither store defines supersession over the other. So both
+records can bind to one capability at the same time, and the machine reports the capability
+switched off and the project running normally in one breath.
+
+That is not hypothetical. A mechanism that released a deny marker on the strength of the
+re-approval record alone was deleted from this package for exactly this reason, and its removal
+note records that "both decisions could bind at once and each surface answered from its own half".
+Deleting that one consumer removed the symptom. It did not make the two stores one decision.
+
+WHAT THIS FILE PINS
+-------------------
+One append-only log, one reducer, one typed view, and SIX states -- because a readable log whose
+latest direction no longer binds is a different fact from an unreadable one and from an undecided
+one, and falling back to an older event when the latest is invalidated is a silent revival of a
+decision the operator did not re-make.
+
+The cross-product is the point. The root cause of the false green was named in these terms: no
+test exercised the cross-product of the two decision types. So the states are asserted over
+{nothing recorded, off-only, re-approval-only, both}, and "both" is asserted to be a REFUSAL to
+guess rather than a winner picked by array position.
+"""
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+_AGENTS_LIB = _REPO_ROOT / "wizard" / "agents" / "lib"
+if str(_AGENTS_LIB) not in sys.path:
+    sys.path.insert(0, str(_AGENTS_LIB))
+
+from external_write import operator_decision_log as odl  # noqa: E402
+
+
+CAP = "inbox_management"
+OTHER = "upkeep_digest"
+
+
+def _keep_disabled(cycle="cyc-1", retrial_event="withdrawn-2026-08-01", event_id=None):
+    """A requested KEEP_DISABLED transition. Binds to the retrial EVENT, per the asymmetry."""
+    t = {
+        "kind": odl.EVENT_KEEP_DISABLED,
+        "capability_id": CAP,
+        "retrial_cycle_id": cycle,
+        "retrial_event": retrial_event,
+        "operator_confirmation": "leave it off",
+    }
+    if event_id:
+        t["event_id"] = event_id
+    return t
+
+
+def _begin_reapproval(cycle="cyc-1", digest="d" * 64, event_id=None):
+    """A requested BEGIN_REAPPROVAL transition. Binds to the full authorization snapshot DIGEST."""
+    t = {
+        "kind": odl.EVENT_BEGIN_REAPPROVAL,
+        "capability_id": CAP,
+        "retrial_cycle_id": cycle,
+        "authorization_snapshot_sha256": digest,
+        "operator_confirmation": "I want it back",
+    }
+    if event_id:
+        t["event_id"] = event_id
+    return t
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = self._tmp.name
+        self.addCleanup(self._tmp.cleanup)
+
+    def log_path(self):
+        return Path(self.root) / odl.LOG_REL
+
+    def establish(self, initial=None):
+        return odl.establish_log(self.root, initial_events=list(initial or []))
+
+    def read_raw(self):
+        return json.loads(self.log_path().read_text(encoding="utf-8"))
+
+    def write_raw(self, obj):
+        self.log_path().parent.mkdir(parents=True, exist_ok=True)
+        self.log_path().write_text(json.dumps(obj), encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# ESTABLISH vs APPEND -- the separation this package already had to learn once
+# ---------------------------------------------------------------------------
+
+class EstablishingIsNotAppending(Base):
+    """A log must never be CREATED as a side effect of recording one decision.
+
+    The sibling hold log shipped that defect: appending to an ABSENT log reduced to OK with a
+    ``None`` head, which is exactly the head a first-time caller supplies, so the append created
+    the log -- and a bootstrap that had deliberately ABORTED to avoid understating ended up with an
+    understating log anyway, written by the very next statement. The same two functions exist here
+    and the same refusal is asserted, because inheriting a fixed shape is not the same as being
+    covered by its test.
+    """
+
+    def test_append_to_an_absent_log_REFUSES_and_writes_nothing(self):
+        with self.assertRaises(odl.OperatorDecisionLogError) as ctx:
+            odl.append_events(self.root, transitions=[_keep_disabled()],
+                              expected_capability_head_event_id=None)
+        self.assertIn("establish", str(ctx.exception).lower())
+        self.assertFalse(self.log_path().exists(),
+                         "a refused append must leave no log on disk")
+
+    def test_establish_refuses_once_a_log_exists_in_any_state(self):
+        self.establish()
+        with self.assertRaises(odl.OperatorDecisionLogError):
+            self.establish()
+
+    def test_establish_refuses_over_an_UNREADABLE_log_rather_than_destroying_it(self):
+        self.write_raw("not an object at all")
+        with self.assertRaises(odl.OperatorDecisionLogError):
+            self.establish()
+
+    def test_an_established_empty_log_is_OK_and_NOT_absent(self):
+        """"Established and nothing decided" is a different fact from "no authority yet"."""
+        self.establish()
+        view = odl.reduce_for(self.root, CAP)
+        self.assertEqual(view.status, odl.DECISION_NONE)
+        self.assertTrue(view.trustworthy)
+
+
+# ---------------------------------------------------------------------------
+# THE CROSS-PRODUCT -- the test that did not exist, named as the root cause
+# ---------------------------------------------------------------------------
+
+class TheCrossProductOfTheTwoDecisionTypes(Base):
+    """{nothing, off-only, re-approval-only, both} -- and "both" must not pick a winner."""
+
+    def test_nothing_recorded_is_NONE(self):
+        self.establish()
+        self.assertEqual(odl.reduce_for(self.root, CAP).status, odl.DECISION_NONE)
+
+    def test_off_only_is_KEEP_DISABLED(self):
+        self.establish([_keep_disabled()])
+        self.assertEqual(odl.reduce_for(self.root, CAP).status, odl.DECISION_KEEP_DISABLED)
+
+    def test_reapproval_only_is_REAPPROVAL_REQUESTED(self):
+        self.establish([_begin_reapproval()])
+        self.assertEqual(odl.reduce_for(self.root, CAP).status,
+                         odl.DECISION_REAPPROVAL_REQUESTED)
+
+    def test_an_imported_legacy_pair_is_CONFLICT_and_names_neither_as_the_winner(self):
+        self.establish([odl.legacy_conflict_event(
+            capability_id=CAP,
+            keep_disabled_record={"schema": "x", "capability_id": CAP},
+            keep_disabled_sha256="a" * 64,
+            reapproval_record={"schema": "y", "capability_id": CAP},
+            reapproval_sha256="b" * 64,
+        )])
+        view = odl.reduce_for(self.root, CAP)
+        self.assertEqual(view.status, odl.DECISION_CONFLICT)
+
+    def test_a_decision_for_one_capability_does_not_leak_into_another(self):
+        self.establish([_keep_disabled()])
+        self.assertEqual(odl.reduce_for(self.root, OTHER).status, odl.DECISION_NONE)
+
+
+# ---------------------------------------------------------------------------
+# THE TRANSITION TABLE -- array order is EVENT order, never CYCLE identity
+# ---------------------------------------------------------------------------
+
+class ArrayOrderIsNotCycleIdentity(Base):
+    """A later log position must not be read as "the operator changed their mind"."""
+
+    def test_an_opposed_decision_on_the_SAME_cycle_REFUSES(self):
+        self.establish([_keep_disabled(cycle="cyc-1")])
+        view = odl.reduce_for(self.root, CAP)
+        with self.assertRaises(odl.OperatorDecisionLogError) as ctx:
+            odl.append_events(
+                self.root, transitions=[_begin_reapproval(cycle="cyc-1")],
+                expected_capability_head_event_id=view.capability_head_event_id)
+        self.assertIn("cycle", str(ctx.exception).lower())
+
+    def test_a_GENUINELY_NEW_cycle_is_the_reset_boundary(self):
+        self.establish([_keep_disabled(cycle="cyc-1")])
+        view = odl.reduce_for(self.root, CAP)
+        odl.append_events(
+            self.root, transitions=[_begin_reapproval(cycle="cyc-2")],
+            expected_capability_head_event_id=view.capability_head_event_id)
+        after = odl.reduce_for(self.root, CAP)
+        self.assertEqual(after.status, odl.DECISION_REAPPROVAL_REQUESTED)
+        self.assertEqual(after.retrial_cycle_id, "cyc-2")
+
+    def test_a_LEGACY_cycle_of_None_cannot_be_compared_so_an_opposed_append_REFUSES(self):
+        """A legacy-derived event has no minted cycle. Silence must refuse, not permit."""
+        self.establish([odl.legacy_decision_event(
+            capability_id=CAP, kind=odl.EVENT_KEEP_DISABLED,
+            source_record={"schema": "x"}, source_sha256="a" * 64)])
+        view = odl.reduce_for(self.root, CAP)
+        self.assertIsNone(view.retrial_cycle_id)
+        with self.assertRaises(odl.OperatorDecisionLogError):
+            odl.append_events(
+                self.root, transitions=[_begin_reapproval(cycle="cyc-9")],
+                expected_capability_head_event_id=view.capability_head_event_id)
+
+
+# ---------------------------------------------------------------------------
+# REDECISION_REQUIRED -- and it must NEVER fall back to an older event
+# ---------------------------------------------------------------------------
+
+class AnInvalidatedLatestEventNeverRevivesAnOlderOne(Base):
+    """Reduce first, then validate. The dangerous direction is a silent revival."""
+
+    def test_a_reapproval_whose_snapshot_digest_moved_is_REDECISION_REQUIRED(self):
+        self.establish([_begin_reapproval(cycle="cyc-1", digest="a" * 64)])
+        view = odl.reduce_for(self.root, CAP, current_snapshot_sha256="b" * 64)
+        self.assertEqual(view.status, odl.DECISION_REDECISION_REQUIRED)
+
+    def test_a_keep_disabled_whose_retrial_event_moved_is_REDECISION_REQUIRED(self):
+        self.establish([_keep_disabled(cycle="cyc-1", retrial_event="withdrawn-2026-08-01")])
+        view = odl.reduce_for(self.root, CAP, current_retrial_event="stale-2026-08-20")
+        self.assertEqual(view.status, odl.DECISION_REDECISION_REQUIRED)
+
+    def test_an_INVALIDATED_reapproval_does_NOT_revive_an_earlier_keep_disabled(self):
+        """THE SILENT REVIVAL. The older event is in the log and must stay inert."""
+        self.establish([
+            _keep_disabled(cycle="cyc-1"),
+            _begin_reapproval(cycle="cyc-2", digest="a" * 64),
+        ])
+        view = odl.reduce_for(self.root, CAP, current_snapshot_sha256="b" * 64)
+        self.assertEqual(view.status, odl.DECISION_REDECISION_REQUIRED)
+        self.assertNotEqual(view.status, odl.DECISION_KEEP_DISABLED)
+
+    def test_a_matching_binding_still_reduces_to_the_decision(self):
+        """POSITIVE CONTROL: the invalidation checks must not refuse everything."""
+        self.establish([_begin_reapproval(cycle="cyc-1", digest="a" * 64)])
+        view = odl.reduce_for(self.root, CAP, current_snapshot_sha256="a" * 64)
+        self.assertEqual(view.status, odl.DECISION_REAPPROVAL_REQUESTED)
+
+
+# ---------------------------------------------------------------------------
+# CONFLICT MUST HAVE AN EXIT, AND THE EXIT MUST BE RENDERED
+# ---------------------------------------------------------------------------
+
+class AConflictWithNoRenderedCommandDoesNotShip(Base):
+    """A state with no operator-reachable exit is the one thing this family forbids outright."""
+
+    def setUp(self):
+        super().setUp()
+        self.establish([odl.legacy_conflict_event(
+            capability_id=CAP,
+            keep_disabled_record={"schema": "x", "capability_id": CAP},
+            keep_disabled_sha256="a" * 64,
+            reapproval_record={"schema": "y", "capability_id": CAP},
+            reapproval_sha256="b" * 64,
+        )])
+        self.view = odl.reduce_for(self.root, CAP)
+
+    def test_CONFLICT_renders_a_non_empty_resolution_command(self):
+        self.assertEqual(self.view.status, odl.DECISION_CONFLICT)
+        self.assertTrue(self.view.resolution_command,
+                        "a CONFLICT with no rendered command is a state the operator cannot leave")
+
+    def test_the_rendered_command_carries_BOTH_legacy_digests_so_a_different_conflict_cannot_be_resolved(self):
+        self.assertIn("a" * 64, self.view.resolution_command)
+        self.assertIn("b" * 64, self.view.resolution_command)
+
+    def test_resolving_with_a_MISMATCHED_digest_REFUSES(self):
+        with self.assertRaises(odl.OperatorDecisionLogError):
+            odl.append_events(
+                self.root,
+                transitions=[odl.conflict_resolution_event(
+                    capability_id=CAP, chosen_kind=odl.EVENT_KEEP_DISABLED,
+                    retrial_cycle_id="cyc-1",
+                    keep_disabled_sha256="a" * 64,
+                    reapproval_sha256="Z" * 64,
+                    operator_confirmation="leave it off")],
+                expected_capability_head_event_id=self.view.capability_head_event_id)
+
+    def test_resolving_with_BOTH_matching_digests_leaves_the_chosen_direction(self):
+        odl.append_events(
+            self.root,
+            transitions=[odl.conflict_resolution_event(
+                capability_id=CAP, chosen_kind=odl.EVENT_KEEP_DISABLED,
+                retrial_cycle_id="cyc-1",
+                keep_disabled_sha256="a" * 64,
+                reapproval_sha256="b" * 64,
+                operator_confirmation="leave it off")],
+            expected_capability_head_event_id=self.view.capability_head_event_id)
+        self.assertEqual(odl.reduce_for(self.root, CAP).status, odl.DECISION_KEEP_DISABLED)
+
+    def test_CONFLICT_allows_normal_status_so_one_legacy_upgrade_does_not_turn_a_project_red(self):
+        self.assertTrue(self.view.normal_status_allowed)
+
+    def test_an_ORDINARY_append_cannot_sidestep_a_standing_conflict(self):
+        """Otherwise the state the operator was asked to settle vanishes without them settling it.
+
+        THE ASSERTION NAMES THE SPECIFIC REFUSAL ON PURPOSE. Two complementary guards stand here:
+        this one, which refuses any event that is not the resolution, and the digest check below,
+        which refuses a resolution aimed at a different conflict. Measured in both directions:
+        removing EITHER alone still refuses -- with the OTHER one's message -- and removing BOTH
+        lets the append land. So an assertion that only looked for the word "conflict" passed
+        against either message and could not tell which guard was doing the work.
+        """
+        with self.assertRaises(odl.OperatorDecisionLogError) as ctx:
+            odl.append_events(
+                self.root, transitions=[_keep_disabled(cycle="cyc-1")],
+                expected_capability_head_event_id=self.view.capability_head_event_id)
+        self.assertIn("only its explicit resolution may be recorded", str(ctx.exception))
+
+    def test_a_resolution_aimed_at_a_DIFFERENT_conflict_is_refused_by_its_own_guard(self):
+        """The digest half, asserted by its own message so the two guards stay distinguishable."""
+        with self.assertRaises(odl.OperatorDecisionLogError) as ctx:
+            odl.append_events(
+                self.root,
+                transitions=[odl.conflict_resolution_event(
+                    capability_id=CAP, chosen_kind=odl.EVENT_KEEP_DISABLED,
+                    retrial_cycle_id="cyc-1",
+                    keep_disabled_sha256="Z" * 64,
+                    reapproval_sha256="b" * 64,
+                    operator_confirmation="leave it off")],
+                expected_capability_head_event_id=self.view.capability_head_event_id)
+        self.assertIn("does not match the conflict recorded", str(ctx.exception))
+
+    def test_CONFLICT_is_not_reported_as_decided_off_because_the_decision_is_unresolved(self):
+        """The capability IS off. The DECISION is not made, and reporting one would forge it."""
+        self.assertFalse(self.view.is_decided_off)
+        self.assertTrue(self.view.awaits_operator)
+
+
+# ---------------------------------------------------------------------------
+# TWO-LEVEL CAS -- one global head is the wrong operator-level check
+# ---------------------------------------------------------------------------
+
+class TheCompareAndSwapHasTwoLevels(Base):
+    def test_an_unrelated_capabilitys_decision_does_NOT_invalidate_a_command_shown_for_this_one(self):
+        self.establish([_keep_disabled(cycle="cyc-1")])
+        mine = odl.reduce_for(self.root, CAP)
+        # somebody else decides for a DIFFERENT capability, moving the LOG head only
+        other = dict(_keep_disabled(cycle="oc-1"))
+        other["capability_id"] = OTHER
+        odl.append_events(self.root, transitions=[other],
+                          expected_capability_head_event_id=None)
+        # my per-capability head is unmoved, so my decision still commits
+        odl.append_events(
+            self.root, transitions=[_begin_reapproval(cycle="cyc-2")],
+            expected_capability_head_event_id=mine.capability_head_event_id)
+        self.assertEqual(odl.reduce_for(self.root, CAP).status,
+                         odl.DECISION_REAPPROVAL_REQUESTED)
+
+    def test_a_stale_per_capability_head_REFUSES(self):
+        self.establish([_keep_disabled(cycle="cyc-1")])
+        stale = odl.reduce_for(self.root, CAP)
+        odl.append_events(
+            self.root, transitions=[_begin_reapproval(cycle="cyc-2")],
+            expected_capability_head_event_id=stale.capability_head_event_id)
+        with self.assertRaises(odl.OperatorDecisionLogError):
+            odl.append_events(
+                self.root, transitions=[_keep_disabled(cycle="cyc-3")],
+                expected_capability_head_event_id=stale.capability_head_event_id)
+
+    def test_an_identical_retry_returns_the_same_ids_without_appending_a_duplicate(self):
+        self.establish()
+        view = odl.reduce_for(self.root, CAP)
+        t = _keep_disabled(event_id="odl-fixed-1")
+        first = odl.append_events(
+            self.root, transitions=[t],
+            expected_capability_head_event_id=view.capability_head_event_id)
+        again = odl.append_events(
+            self.root, transitions=[t],
+            expected_capability_head_event_id=view.capability_head_event_id)
+        self.assertEqual(first, again)
+        self.assertEqual(len(self.read_raw()["events"]), 1)
+
+    def test_a_reused_event_id_describing_a_DIFFERENT_transition_is_not_a_retry(self):
+        self.establish()
+        view = odl.reduce_for(self.root, CAP)
+        odl.append_events(
+            self.root, transitions=[_keep_disabled(event_id="odl-fixed-1")],
+            expected_capability_head_event_id=view.capability_head_event_id)
+        with self.assertRaises(odl.OperatorDecisionLogError):
+            odl.append_events(
+                self.root,
+                transitions=[_begin_reapproval(cycle="cyc-2", event_id="odl-fixed-1")],
+                expected_capability_head_event_id=view.capability_head_event_id)
+
+
+# ---------------------------------------------------------------------------
+# UNTRUSTWORTHY IS NOT "NOTHING DECIDED", AND THE TWO CAUSES STAY DISTINCT
+# ---------------------------------------------------------------------------
+
+class AnUntrustworthyLogRefusesAndNeverReadsAsUndecided(Base):
+    def test_an_unparseable_log_is_UNREADABLE_not_NONE(self):
+        self.log_path().parent.mkdir(parents=True, exist_ok=True)
+        self.log_path().write_text("{not json", encoding="utf-8")
+        view = odl.reduce_for(self.root, CAP)
+        self.assertEqual(view.status, odl.DECISION_UNREADABLE)
+        self.assertFalse(view.trustworthy)
+
+    def test_a_wrong_schema_is_MALFORMED_and_says_so_while_still_refusing(self):
+        self.write_raw({"schema": "something-else", "events": []})
+        view = odl.reduce_for(self.root, CAP)
+        self.assertEqual(view.status, odl.DECISION_UNREADABLE)
+        self.assertEqual(view.envelope_status, odl.STATUS_MALFORMED)
+
+    def test_an_absent_log_is_NOT_ESTABLISHED_and_is_NOT_the_same_as_unreadable(self):
+        """The distinction decides whether a legacy fallback is legitimate or accidental."""
+        view = odl.reduce_for(self.root, CAP)
+        self.assertEqual(view.envelope_status, odl.STATUS_ABSENT)
+        self.assertEqual(view.status, odl.DECISION_NOT_ESTABLISHED)
+        self.assertNotEqual(view.status, odl.DECISION_UNREADABLE)
+        self.assertNotEqual(view.status, odl.DECISION_NONE)
+        self.assertFalse(view.trustworthy)
+
+    def test_an_absent_log_STILL_ALLOWS_normal_status_because_every_installed_project_has_one(self):
+        """A check that turns every installed project red on upgrade is the one that bricks."""
+        self.assertTrue(odl.reduce_for(self.root, CAP).normal_status_allowed)
+
+    def test_nothing_is_pending_merely_because_the_authority_is_not_established(self):
+        self.assertFalse(odl.reduce_for(self.root, CAP).awaits_operator)
+
+    def test_an_untrustworthy_log_does_NOT_allow_normal_status(self):
+        self.log_path().parent.mkdir(parents=True, exist_ok=True)
+        self.log_path().write_text("{not json", encoding="utf-8")
+        self.assertFalse(odl.reduce_for(self.root, CAP).normal_status_allowed)
+
+
+# ---------------------------------------------------------------------------
+# THE VALIDATION HAPPENS BEFORE THE LOCK AND NEVER COERCES
+# ---------------------------------------------------------------------------
+
+class ShapeChecksRefuseRatherThanCoerce(Base):
+    def test_an_unknown_event_kind_refuses(self):
+        self.establish()
+        v = odl.reduce_for(self.root, CAP)
+        with self.assertRaises(odl.OperatorDecisionLogError):
+            odl.append_events(self.root,
+                              transitions=[{"kind": "invented", "capability_id": CAP}],
+                              expected_capability_head_event_id=v.capability_head_event_id)
+
+    def test_a_blank_capability_id_refuses(self):
+        self.establish()
+        v = odl.reduce_for(self.root, CAP)
+        t = _keep_disabled()
+        t["capability_id"] = "   "
+        with self.assertRaises(odl.OperatorDecisionLogError):
+            odl.append_events(self.root, transitions=[t],
+                              expected_capability_head_event_id=v.capability_head_event_id)
+
+    def test_an_empty_batch_refuses_rather_than_quietly_succeeding(self):
+        self.establish()
+        with self.assertRaises(odl.OperatorDecisionLogError):
+            odl.append_events(self.root, transitions=[],
+                              expected_capability_head_event_id=None)
+
+    def test_a_batch_spanning_TWO_capabilities_refuses_because_one_head_cannot_check_both(self):
+        """The compare-and-swap is per capability, so a mixed batch has no single head."""
+        self.establish()
+        other = dict(_keep_disabled(cycle="oc-1"))
+        other["capability_id"] = OTHER
+        with self.assertRaises(odl.OperatorDecisionLogError) as ctx:
+            odl.append_events(self.root, transitions=[_keep_disabled(), other],
+                              expected_capability_head_event_id=None)
+        self.assertIn("one capability", str(ctx.exception).lower())
+
+    def test_a_live_decision_without_a_minted_cycle_id_refuses(self):
+        """A decision that cannot be tied to a cycle cannot be compared with the one before it."""
+        self.establish()
+        t = _keep_disabled()
+        del t["retrial_cycle_id"]
+        with self.assertRaises(odl.OperatorDecisionLogError) as ctx:
+            odl.append_events(self.root, transitions=[t],
+                              expected_capability_head_event_id=None)
+        self.assertIn("cycle", str(ctx.exception).lower())
+
+    def test_a_keep_disabled_without_its_retrial_event_refuses(self):
+        """The asymmetry is load-bearing: this act binds to the retrial event."""
+        self.establish()
+        v = odl.reduce_for(self.root, CAP)
+        t = _keep_disabled()
+        del t["retrial_event"]
+        with self.assertRaises(odl.OperatorDecisionLogError):
+            odl.append_events(self.root, transitions=[t],
+                              expected_capability_head_event_id=v.capability_head_event_id)
+
+    def test_a_reapproval_without_its_snapshot_digest_refuses(self):
+        """The other half of the asymmetry: this act binds to the whole snapshot."""
+        self.establish()
+        v = odl.reduce_for(self.root, CAP)
+        t = _begin_reapproval()
+        del t["authorization_snapshot_sha256"]
+        with self.assertRaises(odl.OperatorDecisionLogError):
+            odl.append_events(self.root, transitions=[t],
+                              expected_capability_head_event_id=v.capability_head_event_id)
+
+
+# ---------------------------------------------------------------------------
+# THE LEGACY IMPORT IS ONE UNORDERED FACT, NEVER TWO ORDERED EVENTS
+# ---------------------------------------------------------------------------
+
+class TheLegacyImportFabricatesNoPrecedence(Base):
+    def test_the_conflict_event_carries_both_source_records_and_both_digests(self):
+        ev = odl.legacy_conflict_event(
+            capability_id=CAP,
+            keep_disabled_record={"schema": "x", "n": 1},
+            keep_disabled_sha256="a" * 64,
+            reapproval_record={"schema": "y", "n": 2},
+            reapproval_sha256="b" * 64,
+        )
+        self.assertEqual(ev["kind"], odl.EVENT_LEGACY_CONFLICT_DETECTED)
+        self.assertEqual(ev["keep_disabled_record"], {"schema": "x", "n": 1})
+        self.assertEqual(ev["reapproval_record"], {"schema": "y", "n": 2})
+        self.assertEqual(ev["keep_disabled_sha256"], "a" * 64)
+        self.assertEqual(ev["reapproval_sha256"], "b" * 64)
+
+    def test_the_conflict_event_carries_NO_decision_field_at_all(self):
+        """It is a fact about the evidence, not a decision the operator never made."""
+        ev = odl.legacy_conflict_event(
+            capability_id=CAP,
+            keep_disabled_record={}, keep_disabled_sha256="a" * 64,
+            reapproval_record={}, reapproval_sha256="b" * 64)
+        for forbidden in ("decision", "winner", "effective_kind", "chosen_kind"):
+            self.assertNotIn(forbidden, ev)
+
+    def test_a_legacy_single_store_import_carries_its_source_digest_and_no_cycle(self):
+        ev = odl.legacy_decision_event(
+            capability_id=CAP, kind=odl.EVENT_BEGIN_REAPPROVAL,
+            source_record={"schema": "y"}, source_sha256="c" * 64)
+        self.assertEqual(ev["source_sha256"], "c" * 64)
+        self.assertIsNone(ev["retrial_cycle_id"])
+
+
+if __name__ == "__main__":
+    unittest.main()

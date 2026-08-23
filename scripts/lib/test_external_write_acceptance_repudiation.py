@@ -1162,6 +1162,14 @@ class EveryConfirmationEntrypointRefusesItsOwnPlaceholderTests(unittest.TestCase
         # the blank appeared.
         "capability_keep_disabled": ("CONFIRMATION_PLACEHOLDER",
                                      "parse_keep_disabled_args"),
+        # The sixth: settling an imported conflict between the two decisions above, which is the
+        # only exit from a state where both were found binding at once and neither can be shown
+        # to have come first. It renders a blank for the operator's words in the resolution
+        # command the reducer prints, so it carries the same obligation -- and this population
+        # caught it the moment that blank appeared, which is what discovering on the value's
+        # SHAPE rather than on a name is for.
+        "operator_decision_log": ("CONFIRMATION_PLACEHOLDER",
+                                  "parse_conflict_resolution_args"),
     }
 
     def _modules_rendering_a_blank(self):

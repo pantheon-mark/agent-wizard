@@ -413,6 +413,17 @@ _EXTERNAL_WRITE_LIB_FILES = (
     # names would not exist on disk for the operator to run. That is the same dead-end
     # shape the entry above exists to remove, recreated by an emit-set omission.
     "capability_reapproval.py",
+    # operator_decision_log.py — the ONE authority over the two entries above. They are two
+    # independent stores with two independent readers and no supersession between them, so both
+    # can bind to one capability at once and each surface answers from its own half. This module
+    # is the append-only log, the single reducer and the typed view that every consumer projects,
+    # so a direction is decided in exactly one place. Omitting it is not a degraded feature: the
+    # health surface and the re-approval path would go back to reading half the truth each, and
+    # the machine would again be able to report a capability switched off and the project running
+    # normally in one breath. It also carries the only exit from an imported decision conflict —
+    # without the module the conflict has no renderable resolution command, which is the
+    # state-the-operator-cannot-leave shape these entries exist to remove.
+    "operator_decision_log.py",
     # suppressed_invocation.py — the durable record of an entrypoint pause
     # guard FIRING. `capability_health.py` (already enrolled above) imports it at
     # MODULE SCOPE for the session-start surface that reports a stopped scheduled
