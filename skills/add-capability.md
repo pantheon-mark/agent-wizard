@@ -216,7 +216,7 @@ If it declines, stop. Do not write the record by hand as a fallback and do not h
 
 ### Hand off to build it
 
-With the typed record landed and the plan, build progress, acceptance file, and roster all updated, the plan and reality match again — so the plan's own authority check now passes honestly, and the work belongs to the next-phase skill. Hand off to it. It builds the capability, runs it supervised against the copy or bounded target the Recovery Profile chose (with its labelled trial-run drill), and takes the operator's business acceptance — the moment live use is granted — using machinery it already has. Do not rebuild any of that here.
+With the typed record landed and the plan, build progress, acceptance file, and roster all updated, the plan and reality match again — so the plan's own authority check now passes honestly, and the work belongs to the next-phase skill. Hand off to it. It builds the capability, runs it supervised against the copy target or the labelled trial-run drill the Recovery Profile chose, and takes the operator's business acceptance — the moment live use is granted — using machinery it already has. A target that writes to the real system and LEAVES THE CHANGE THERE comes after that acceptance, not before it: only the drill, which puts back what it changes, runs ahead of approval. Do not rebuild any of that here.
 
 The operator should experience one continuous flow, not a stop-and-restart. Close the define half by telling them plainly what was set up and offering the single next step — building it — the way the walkthrough does:
 

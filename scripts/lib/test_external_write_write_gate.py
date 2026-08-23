@@ -760,12 +760,18 @@ class TestDryRunPermitsUnconditionally(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# T1 — bounded_sample: LIVE_BOUNDED, declared (not accepted) + shared funnel
+# T1 — bounded_sample: LIVE_BOUNDED, DECLARED AND ACCEPTED + shared funnel
+#
+# The "(not accepted)" in this header was true until a persisting bounded write stopped being
+# authorizable by a declaration alone. The fixtures below now accept the capability, because
+# what they are ABOUT is the shared funnel -- caps, ledgers, surface binding -- and acceptance
+# is only the door they have to get through to reach it. The one test that was genuinely ABOUT
+# non-acceptance is retargeted in place rather than deleted; see it below.
 # ---------------------------------------------------------------------------
 
 class TestLiveBoundedSampleGating(unittest.TestCase):
     def test_declared_entry_with_cap_and_ledger_permits(self):
-        ds = [_accepted_entry(accepted=False, declared_test_target="bounded_sample",
+        ds = [_accepted_entry(accepted=True, declared_test_target="bounded_sample",
                               risk_class="irreversible_external", blast_radius_cap=2)]
         led = InvocationLedger()
         op = _op("delete_record", object_id="obj:0")
@@ -776,7 +782,7 @@ class TestLiveBoundedSampleGating(unittest.TestCase):
         self.assertEqual(led.reserved_units, 1)
 
     def test_cap_boundary_nth_allowed_n_plus_1_refused(self):
-        ds = [_accepted_entry(accepted=False, declared_test_target="bounded_sample",
+        ds = [_accepted_entry(accepted=True, declared_test_target="bounded_sample",
                               risk_class="irreversible_external", blast_radius_cap=2)]
         led = InvocationLedger()
         for i in range(2):
@@ -793,8 +799,15 @@ class TestLiveBoundedSampleGating(unittest.TestCase):
         self.assertEqual(r.detail[write_gate.REFUSAL_CONDITION_KEY],
                          write_gate.CONDITION_BLAST_RADIUS_CAP_REACHED)
 
-    def test_permits_even_when_entry_is_not_accepted(self):
-        # The whole point of LIVE_BOUNDED: it needs a DECLARATION, not acceptance.
+    def test_a_declaration_alone_no_longer_authorizes_a_persisting_bounded_write(self):
+        # RETARGETED, NOT WEAKENED. This test was `test_permits_even_when_entry_is_not_accepted`
+        # and its comment read "The whole point of LIVE_BOUNDED: it needs a DECLARATION, not
+        # acceptance." That was the contract, and it is the contract that changed: a
+        # `bounded_sample` run writes to the operator's real resource and LEAVES THE CHANGE
+        # THERE, so a capability could authorize a persisting live write by declaring one about
+        # itself. The property is still true for the supervised trial's own target, which is
+        # asserted separately; asserting it here would have made this test pass for a reason
+        # unrelated to what it was named for.
         ds = [_accepted_entry(accepted=False, declared_test_target="bounded_sample",
                               risk_class="irreversible_external", blast_radius_cap=2)]
         op = _op("delete_record")
@@ -802,7 +815,9 @@ class TestLiveBoundedSampleGating(unittest.TestCase):
                           target="bounded_sample", descriptor_set=ds,
                           cap_ledger=InvocationLedger(), capability_id=CAPABILITY_ID,
                           bound_surface=BOUND_SURFACE)
-        self.assertEqual(r.status, "written")
+        self.assertEqual(r.status, "refused")
+        self.assertEqual(r.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_LIVE_BOUNDED_NOT_ACCEPTED)
 
     def test_undeclared_capability_refused(self):
         op = _op("delete_record")
@@ -840,7 +855,7 @@ class TestLiveBoundedSampleGating(unittest.TestCase):
             introduces_persistent_binding=False, risk_class="irreversible_external",
             requires_accepted_phase=True, blast_radius_cap=None)
         try:
-            ds = [_accepted_entry(accepted=False, declared_test_target="bounded_sample",
+            ds = [_accepted_entry(accepted=True, declared_test_target="bounded_sample",
                                   risk_class="irreversible_external", blast_radius_cap=None)]
             op = _op("_bounded_probe", field="Field")
             r = run_operation(op, _receipt(op), _AcceptingClient(),
@@ -854,7 +869,7 @@ class TestLiveBoundedSampleGating(unittest.TestCase):
             contracts_mod.OPERATION_CONTRACTS.pop("_bounded_probe", None)
 
     def test_no_ledger_refused(self):
-        ds = [_accepted_entry(accepted=False, declared_test_target="bounded_sample",
+        ds = [_accepted_entry(accepted=True, declared_test_target="bounded_sample",
                               risk_class="irreversible_external", blast_radius_cap=2)]
         op = _op("delete_record")
         r = run_operation(op, _receipt(op), _AcceptingClient(),
@@ -956,7 +971,10 @@ def _trial_pair_entries(*, with_trial_key, ordinary="bounded_sample",
     class, cap, acceptance, the ordinary declaration — is identical, so anything that refuses
     one arm for an unrelated reason refuses BOTH and the paired assertion fails rather than
     passing vacuously."""
-    entry = _accepted_entry(accepted=False, declared_test_target=ordinary,
+    # Accepted, so the ordinary bounded arm reaches the funnel this helper is about. Acceptance
+    # is one of the things held IDENTICAL across the two arms, so flipping it changes neither
+    # the single-difference property nor what either arm proves.
+    entry = _accepted_entry(accepted=True, declared_test_target=ordinary,
                             risk_class="irreversible_external", blast_radius_cap=2)
     if with_trial_key:
         entry[write_gate.TRIAL_DECLARATION_KEY] = (
@@ -1114,9 +1132,18 @@ class TestAdditiveTrialDeclaration(unittest.TestCase):
         self.assertNotIn(write_gate.TRIAL_DECLARATION_KEY, released_shape)
         r, led = self._run([released_shape], write_gate.TRIAL_TARGET)
         self.assertRefusedForUndeclaredTarget(r, led)
-        # ... and the intent it DOES declare is untouched.
-        ok, led_ok = self._run([released_shape], "bounded_sample")
-        self.assertPermitted(ok, led_ok)
+        # ... and the intent it DOES declare is now REFUSED until the capability is approved.
+        #
+        # THE FIXTURE'S `accepted: False` IS DELIBERATELY NOT CHANGED. This entry is the exact
+        # shape on disk in every released bundle and in both real operator descriptors, and its
+        # whole value here is that fidelity -- so this assertion is what that REAL shape now
+        # meets, rather than a fixture rearranged to keep passing. A persisting bounded write is
+        # no longer authorized by a declaration alone, and this is the test that says so about
+        # the descriptors that actually exist.
+        refused_now, _led = self._run([released_shape], "bounded_sample")
+        self.assertFalse(refused_now.permitted)
+        self.assertEqual(refused_now.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_LIVE_BOUNDED_NOT_ACCEPTED)
 
     def test_the_trial_refusal_names_a_repair_the_operator_can_perform(self):
         # A gate must never create a state the operator cannot leave. The condition is now
@@ -1717,7 +1744,7 @@ class TestDescriptorJoinIsIdentitySelected(unittest.TestCase):
         self.assertTrue(d.permitted)
 
     def test_identity_selects_the_declared_entry_when_the_surface_differs(self):
-        ds = [_accepted_entry(id="google_sheets", accepted=False,
+        ds = [_accepted_entry(id="google_sheets", accepted=True,
                               declared_test_target="bounded_sample", blast_radius_cap=2)]
         d = self._bounded(_identity_op(surface="some_other_place"),
                           ds, capability_id="google_sheets",
@@ -2079,8 +2106,11 @@ class TestLedgerKeyIsBoundToTheRunningCapabilitysSurface(unittest.TestCase):
     def _branches(self):
         return (
             ("live", _funnel_entry()),
+            # ACCEPTED, because a persisting bounded write now requires it. The native_undo
+            # row below deliberately stays unaccepted -- that is the trial's own target, and
+            # its needing no acceptance is what keeps the trial reachable at all.
             ("bounded_sample", _funnel_entry(declared_test_target="bounded_sample",
-                                             accepted=False)),
+                                             accepted=True)),
             ("native_undo", _funnel_entry(declared_test_target="native_undo",
                                           accepted=False)),
         )
@@ -2403,10 +2433,17 @@ def _a3_entry(**kw):
 
 
 #: The whole outcome grid, as (name, target, descriptor_set, capability_id, EXPECTED
-#: PERMITTED). The expected column is the rule as it stood BEFORE this change: exactly one
-#: entry matching id+risk_class, plus `accepted is True` for live / an exact
-#: `declared_test_target` match for live-bounded. Every not-selected case refused then and
-#: refuses now; nothing here is a new authorization decision.
+#: PERMITTED). The expected column was the rule as it stood before the diagnosis change:
+#: exactly one entry matching id+risk_class, plus `accepted is True` for live / an exact
+#: `declared_test_target` match for live-bounded.
+#:
+#: ★ ONE ROW HAS SINCE MOVED, AND IT IS A REAL AUTHORIZATION CHANGE RATHER THAN A DIAGNOSIS
+#: ONE, so the sentence that used to end this comment -- "nothing here is a new authorization
+#: decision" -- is no longer true and is not left standing. A persisting bounded write now
+#: needs approval as well as a declaration, so `bounded/declared` SPLITS: declared-but-
+#: unaccepted refuses, declared-AND-accepted permits. Both are listed, because the pair is
+#: what says the rule is about acceptance rather than about the declaration going missing.
+#: Every other row refused before and refuses now.
 _A3_GRID = (
     # -- LIVE ---------------------------------------------------------------------
     ("live/covered",            "live", [_a3_entry()], CAPABILITY_ID, True),
@@ -2418,8 +2455,11 @@ _A3_GRID = (
     ("live/ambiguous",          "live", [_a3_entry(), _a3_entry()], CAPABILITY_ID, False),
     ("live/no-identity",        "live", [_a3_entry()], None, False),
     # -- LIVE_BOUNDED -------------------------------------------------------------
-    ("bounded/declared",        "bounded_sample",
+    ("bounded/declared-unaccepted", "bounded_sample",
      [_a3_entry(accepted=False, declared_test_target="bounded_sample")],
+     CAPABILITY_ID, False),
+    ("bounded/declared-and-accepted", "bounded_sample",
+     [_a3_entry(accepted=True, declared_test_target="bounded_sample")],
      CAPABILITY_ID, True),
     ("bounded/declares-other",  "bounded_sample",
      [_a3_entry(accepted=False, declared_test_target="copy")], CAPABILITY_ID, False),
@@ -2514,6 +2554,12 @@ class TestTheDiagnosisChangesNoOutcome(unittest.TestCase):
             "live/risk-mismatch": write_gate.CONDITION_DESCRIPTOR_RISK_CLASS_MISMATCH,
             "live/ambiguous": write_gate.CONDITION_DESCRIPTOR_AMBIGUOUS,
             "live/no-identity": write_gate.CONDITION_CAPABILITY_IDENTITY_ABSENT,
+            # DECLARED but unaccepted refuses at its OWN condition, not at the declaration
+            # one -- which is the whole reason this row is pinned beside `declares-other`:
+            # the two refuse the same request for opposite reasons, and an operator told the
+            # wrong one would go and re-declare a target they had already declared.
+            "bounded/declared-unaccepted":
+                write_gate.CONDITION_LIVE_BOUNDED_NOT_ACCEPTED,
             "bounded/declares-other": write_gate.CONDITION_TEST_TARGET_NOT_DECLARED,
             "bounded/absent-from-set":
                 write_gate.CONDITION_CAPABILITY_NOT_IN_DESCRIPTOR_SET,
@@ -2581,8 +2627,10 @@ class TestTheDiagnosisChangesNoOutcome(unittest.TestCase):
         self.assertEqual(after.refusal.detail["required_risk_class"], _A3_RISK)
         # ... and the operation's OWN classification is what the entry has to match, so
         # correcting the entry's risk class is a repair that actually clears it.
+        # Accepted as well as declared: this arm is about the RISK-CLASS repair clearing the
+        # refusal, so it has to get past the acceptance requirement to reach it.
         cleared = _a3_gate("bounded_sample",
-                           [_a3_entry(accepted=False, declared_test_target="bounded_sample")],
+                           [_a3_entry(accepted=True, declared_test_target="bounded_sample")],
                            CAPABILITY_ID)
         self.assertTrue(cleared.permitted, cleared.refusal and cleared.refusal.detail)
 
@@ -3253,3 +3301,128 @@ class TestPosturePermitsMarkerRelease(unittest.TestCase):
         sig = inspect.signature(write_gate.posture_permits_marker_release)
         self.assertNotIn("capability_id", sig.parameters,
                          "posture must be a property of the contract, never of who asks")
+
+
+class BoundedSampleNowRequiresAcceptance(unittest.TestCase):
+    """A persisting live write may no longer be authorized by a DECLARATION alone.
+
+    `bounded_sample` writes to the operator's real resource and LEAVES THE CHANGE THERE. Until
+    now it needed only a declared descriptor entry, never an accepted one -- so a route that
+    touches real data and persists was gated by what the capability says about itself rather
+    than by what the operator approved.
+
+    `native_undo` is deliberately UNCHANGED and must stay that way. It is the supervised
+    trial's own target and the trial is what produces acceptance, so requiring acceptance for
+    it would be a total, self-inflicted deadlock.
+
+    THE REVERSIBLE ROUTE IS DELIBERATELY NOT COVERED and is pinned below rather than left
+    unstated. A non-high-risk contract returns permitted before any descriptor is selected, so
+    this rule cannot reach it; covering it needs acceptance to mean something for a risk class
+    the acceptance ceremony refuses outright, which is a decision that has not been made.
+    """
+
+    def _run(self, ds, target, op_kind="delete_record"):
+        op = _op(op_kind)
+        return run_operation(op, _receipt(op), _AcceptingClient(), target=target,
+                             descriptor_set=ds, cap_ledger=InvocationLedger(),
+                             capability_id=CAPABILITY_ID, bound_surface=BOUND_SURFACE)
+
+    def test_a_declared_but_unaccepted_bounded_sample_is_now_REFUSED(self):
+        ds = [_accepted_entry(accepted=False, declared_test_target="bounded_sample",
+                              risk_class="irreversible_external", blast_radius_cap=2)]
+        r = self._run(ds, "bounded_sample")
+        self.assertEqual(r.status, "refused")
+        self.assertEqual(r.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_LIVE_BOUNDED_NOT_ACCEPTED)
+
+    def test_an_ACCEPTED_bounded_sample_still_runs(self):
+        # The rule adds a requirement; it must not remove the route.
+        ds = [_accepted_entry(accepted=True, declared_test_target="bounded_sample",
+                              risk_class="irreversible_external", blast_radius_cap=2)]
+        self.assertEqual(self._run(ds, "bounded_sample").status, "written")
+
+    def test_acceptance_does_NOT_substitute_for_the_declaration(self):
+        # Two independent positive requirements, not one weakened into the other: an accepted
+        # capability that declared something else has still not declared THIS.
+        ds = [_accepted_entry(accepted=True, declared_test_target="copy",
+                              risk_class="irreversible_external", blast_radius_cap=2)]
+        r = self._run(ds, "bounded_sample")
+        self.assertEqual(r.status, "refused")
+        self.assertEqual(r.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         write_gate.CONDITION_TEST_TARGET_NOT_DECLARED)
+
+    def test_native_undo_STILL_permits_without_acceptance_and_that_is_the_deadlock_guard(self):
+        # If this ever goes red, the trial can no longer produce the acceptance that the trial
+        # is required to produce, and every gated capability in every project is stuck.
+        #
+        # ASSERTED AT THE GATE, NOT THROUGH AN ORDINARY WRITE, and the reason is a correct
+        # refusal that would otherwise mask this one: an ordinary write may never NAME
+        # `native_undo` -- the converse check one layer above refuses it outright, because the
+        # target is the journaled trial protocol's and only the trial intent reaches it. A
+        # `run_operation` probe here would go red for that reason and prove nothing about
+        # acceptance.
+        ds = [_accepted_entry(accepted=False, declared_test_target=write_gate.TRIAL_TARGET,
+                              risk_class="irreversible_external", blast_radius_cap=2)]
+        op = _op("delete_record")
+        decision = write_gate.evaluate_write_gate(
+            op, target=write_gate.TRIAL_TARGET, descriptor_set=ds,
+            cap_ledger=InvocationLedger(), capability_id=CAPABILITY_ID,
+            bound_surface=BOUND_SURFACE)
+        self.assertTrue(decision.permitted,
+                        f"the trial's own target must not require acceptance: "
+                        f"{getattr(decision, 'refusal', None)}")
+
+    def test_the_refusal_names_a_repair_the_operator_can_actually_perform(self):
+        # The accepted-live refusal's repair reads "keep running against the declared test
+        # target until a covering phase is accepted". For THIS refusal that is circular -- the
+        # declared test target IS the thing being refused -- so reusing it would name an action
+        # the system cannot perform.
+        ds = [_accepted_entry(accepted=False, declared_test_target="bounded_sample",
+                              risk_class="irreversible_external", blast_radius_cap=2)]
+        message = self._run(ds, "bounded_sample").detail.get("reason", "") or ""
+        self.assertNotIn("keep running against the declared test target", message)
+        # It must route to the one sequence that exists: add the trial declaration (additive,
+        # it never replaces the target already chosen), trial, accept, retry.
+        self.assertIn("--record-trial-declaration", message)
+
+    def test_ONE_derivation_decides_which_targets_require_acceptance(self):
+        # A second copy of this decision is the shape four of the last five defects in this
+        # family had. The policy derivation and the gate must consult the SAME function.
+        self.assertTrue(write_gate.target_requires_acceptance(write_gate.LIVE_TARGET))
+        self.assertTrue(write_gate.target_requires_acceptance("bounded_sample"))
+        self.assertFalse(write_gate.target_requires_acceptance(write_gate.TRIAL_TARGET))
+        self.assertFalse(write_gate.target_requires_acceptance("copy"))
+        self.assertFalse(write_gate.target_requires_acceptance(None))
+        # and the policy field is derived from it rather than re-spelling the target set
+        contract = write_gate.get_contract("delete_record")
+        for target in (write_gate.LIVE_TARGET, "bounded_sample", write_gate.TRIAL_TARGET,
+                       "copy", None):
+            policies = write_gate._write_policies(
+                contract, write_gate._effective_risk_class(contract), target)
+            self.assertEqual(
+                policies.requires_accepted_capability,
+                write_gate._is_high_risk(contract, write_gate._effective_risk_class(contract))
+                and write_gate.target_requires_acceptance(target),
+                f"policy and derivation disagree for target {target!r}")
+
+    def test_the_REVERSIBLE_route_is_deliberately_unchanged_and_this_pins_the_named_gap(self):
+        # NOT an endorsement. A reversible_external contract never reaches descriptor
+        # selection, so this rule cannot reach it either. Pinned so that closing it later is a
+        # deliberate act with a test that changes, rather than a silent drift -- and so that a
+        # reader who assumes "bounded_sample requires acceptance" everywhere is corrected here.
+        op = _op("set_status", field="Status", new_value="x")
+        contract = write_gate.get_contract("set_status")
+        self.assertIsNotNone(contract, "fixture needs a registered reversible contract")
+        self.assertFalse(
+            write_gate._is_high_risk(contract, write_gate._effective_risk_class(contract)),
+            "this test is meaningless unless the contract really is non-high-risk")
+        # A ceiling is supplied because the reversible live-bounded branch requires one and
+        # refuses `accounting_ceiling_absent` without it -- which is itself the point gemini
+        # made: on this route `bounded_sample` IS the operator's blast-radius affordance, so
+        # withdrawing it would push the same write to an unbounded target.
+        decision = write_gate.evaluate_write_gate(
+            op, target="bounded_sample", descriptor_set=[], cap_ledger=InvocationLedger(),
+            capability_id=CAPABILITY_ID, bound_surface=BOUND_SURFACE, run_ceiling=5)
+        self.assertTrue(decision.permitted,
+                        f"the reversible route must be UNCHANGED by this rule: "
+                        f"{getattr(decision, 'refusal', None)}")

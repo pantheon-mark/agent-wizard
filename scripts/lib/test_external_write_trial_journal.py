@@ -188,11 +188,14 @@ def _receipt(op):
 CAPABILITY_ID = "fixture_capability"
 
 
-def _entry(*, id=CAPABILITY_ID, declared_test_target="native_undo"):
+def _entry(*, id=CAPABILITY_ID, declared_test_target="native_undo", accepted=False):
+    # `accepted` is a parameter because a persisting bounded target now needs approval as well
+    # as a declaration. The default stays False -- the trial's own target needs none, and that
+    # is what almost every fixture here uses.
     return {"id": id, "name": id, "action_class": "modify",
             "risk_class": "sensitive_data", "recovery_profile_ref": None,
             "declared_test_target": declared_test_target,
-            "blast_radius_cap": 25, "accepted": False}
+            "blast_radius_cap": 25, "accepted": accepted}
 
 
 class _Base(unittest.TestCase):
@@ -813,7 +816,7 @@ class OpenRefusalTests(_Base):
         authorization = wa.authorize_operation(
             op, _receipt(op), intent=wa.EXECUTION_INTENT_ORDINARY,
             target="bounded_sample",
-            descriptor_set=[_entry(declared_test_target="bounded_sample")],
+            descriptor_set=[_entry(declared_test_target="bounded_sample", accepted=True)],
             cap_ledger=self.ledger, capability_id=CAPABILITY_ID,
             paused_root=self.paused_root, bound_surface=op.surface)
         self.assertTrue(authorization.authorized, authorization.refusal)

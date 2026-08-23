@@ -822,7 +822,7 @@ class CarrierCannotBeRECONSTRUCTEDTests(_Base):
         op = self.op(n=n)
         authorization = wa.authorize_operation(
             op, _receipt(op), target="bounded_sample",
-            descriptor_set=[_entry(declared_test_target="bounded_sample")],
+            descriptor_set=[_entry(declared_test_target="bounded_sample", accepted=True)],
             cap_ledger=self.ledger, capability_id=CAPABILITY_ID,
             bound_surface=op.surface)
         self.assertTrue(authorization.authorized, authorization.refusal)
@@ -999,7 +999,7 @@ class PreflightIsOnTheEnforcedPathTests(_Base):
             authorization = wa.authorize_operation(
                 op, _receipt(op), intent=wa.EXECUTION_INTENT_ORDINARY,
                 target="bounded_sample",
-                descriptor_set=[_entry(declared_test_target="bounded_sample")],
+                descriptor_set=[_entry(declared_test_target="bounded_sample", accepted=True)],
                 cap_ledger=self.ledger, capability_id=CAPABILITY_ID,
             bound_surface=op.surface)
         self.assertTrue(authorization.authorized, authorization.refusal)
@@ -1133,7 +1133,7 @@ class TrialTargetMustBeLiveBoundedTests(_Base):
         """
         self.register()
         op = self.op()
-        declared_sample = [_entry(declared_test_target="bounded_sample")]
+        declared_sample = [_entry(declared_test_target="bounded_sample", accepted=True)]
 
         refusal = self.assertRefused(
             self.authorize_trial(op, target="bounded_sample",
@@ -1193,7 +1193,10 @@ class OnlyTheTrialIntentMayNameTheTrialTargetTests(_Base):
         return op, wa.authorize_operation(
             op, _receipt(op), intent=wa.EXECUTION_INTENT_ORDINARY,
             target=target,
-            descriptor_set=([_entry(declared_test_target=target)]
+            # accepted=True: a persisting bounded target now needs approval as well as a
+            # declaration, and every test through this helper is about the ordinary-vs-trial
+            # CARRIER, never about acceptance. Harmless for the trial target, which needs none.
+            descriptor_set=([_entry(declared_test_target=target, accepted=True)]
                             if descriptor_set is _UNSET else descriptor_set),
             cap_ledger=self.ledger if ledger is None else ledger,
             capability_id=CAPABILITY_ID, bound_surface=self.SURFACE)
@@ -1368,7 +1371,7 @@ class TheAttemptIdentityIsKernelMintedAndSpentOnceTests(_Base):
         authorization = wa.authorize_operation(
             op, _receipt(op), intent=wa.EXECUTION_INTENT_ORDINARY,
             target="bounded_sample",
-            descriptor_set=[_entry(declared_test_target="bounded_sample")],
+            descriptor_set=[_entry(declared_test_target="bounded_sample", accepted=True)],
             cap_ledger=self.ledger, capability_id=CAPABILITY_ID,
             bound_surface=op.surface)
         self.assertTrue(authorization.authorized, authorization.refusal)
@@ -1572,7 +1575,7 @@ class BothExecutorsConsumeTheSamePlanTests(_Base):
         op = self.op(n=2)
         authorization = wa.authorize_operation(
             op, _receipt(op), target="bounded_sample",
-            descriptor_set=[_entry(declared_test_target="bounded_sample")],
+            descriptor_set=[_entry(declared_test_target="bounded_sample", accepted=True)],
             cap_ledger=self.ledger,
             capability_id=CAPABILITY_ID, bound_surface=op.surface)
         self.assertTrue(authorization.authorized, authorization.refusal)
@@ -1594,7 +1597,7 @@ class BothExecutorsConsumeTheSamePlanTests(_Base):
         op = self.op()
         authorization = wa.authorize_operation(
             op, _receipt(op), target="bounded_sample",
-            descriptor_set=[_entry(declared_test_target="bounded_sample")],
+            descriptor_set=[_entry(declared_test_target="bounded_sample", accepted=True)],
             cap_ledger=self.ledger, capability_id=CAPABILITY_ID,
             bound_surface=op.surface)
         self.assertTrue(authorization.authorized, authorization.refusal)

@@ -2048,7 +2048,8 @@ def _write_policies(contract: Optional[OperationContract], risk_class: str,
     return WritePolicies(
         requires_live_authority=high_risk and touches_live,
         requires_durable_accounting=touches_live,
-        requires_accepted_capability=high_risk and effective_target == LIVE_TARGET,
+        requires_accepted_capability=high_risk and target_requires_acceptance(
+            effective_target),
     )
 
 
@@ -2085,6 +2086,31 @@ CONDITION_POSTURE_DESCRIPTOR_UNREADABLE = "posture_descriptor_unreadable"
 #: the exact route a release exists to open. `bounded_sample` PERSISTS, and the codebase
 #: already draws that line elsewhere.
 NON_TRIAL_LIVE_BOUNDED_TARGETS = LIVE_BOUNDED_TEST_TARGETS - {TRIAL_TARGET}
+
+
+def target_requires_acceptance(target: Optional[str]) -> bool:
+    """THE one answer to "does writing at this target require an ACCEPTED capability?"
+
+    Two consumers -- the policy derivation and the gate's live-bounded branch -- and they must
+    never spell this set twice. A second copy of an authorization decision is the shape four of
+    the last five defects in this family had.
+
+    `bounded_sample` is here because it PERSISTS: it writes to the operator's real resource and
+    LEAVES THE CHANGE THERE, so authorizing it on a DECLARATION alone let a capability vouch for
+    itself on real data. `native_undo` is deliberately NOT here -- it is the supervised trial's
+    own target and the trial is what produces acceptance, so requiring acceptance for it would
+    deadlock every gated capability permanently.
+
+    An absent target returns False, and that is not a fallback: the absent-target case is
+    refused earlier by the branch that exists to demand one, so a high-risk operation never
+    reaches live by omission.
+
+    BOUND, STATED HERE BECAUSE THE NAME IS WIDER THAN THE REACH: a contract that is not
+    high-risk returns permitted before any descriptor is selected, so this answer never reaches
+    it. Covering that route needs acceptance to mean something for a risk class the acceptance
+    ceremony refuses outright, which is a decision nobody has made.
+    """
+    return target == LIVE_TARGET or target in NON_TRIAL_LIVE_BOUNDED_TARGETS
 
 
 class PostureVerdict(NamedTuple):
@@ -2268,6 +2294,7 @@ CONDITION_DESCRIPTOR_RISK_CLASS_MISMATCH = "descriptor_risk_class_mismatch"
 CONDITION_DESCRIPTOR_AMBIGUOUS = "descriptor_ambiguous"
 CONDITION_CAPABILITY_NOT_ACCEPTED = "capability_not_accepted"
 CONDITION_TEST_TARGET_NOT_DECLARED = "test_target_not_declared"
+CONDITION_LIVE_BOUNDED_NOT_ACCEPTED = "live_bounded_not_accepted"
 CONDITION_BOUND_SURFACE_ABSENT = "bound_surface_absent"
 CONDITION_BOUND_SURFACE_MISMATCH = "bound_surface_mismatch"
 CONDITION_RECOVERY_PROFILE_ABSENT = "recovery_profile_absent"
@@ -2580,7 +2607,8 @@ def _covering_entry(descriptor_set: Sequence[Dict[str, Any]], capability_id: Opt
 
 
 def _declared_entry(descriptor_set: Sequence[Dict[str, Any]], capability_id: Optional[str],
-                    risk_class: str, target: str) -> _EntrySelection:
+                    risk_class: str, target: str,
+                    *, require_accepted: bool = False) -> _EntrySelection:
     """Return the DECLARED descriptor entry covering this capability for a LIVE_BOUNDED test
     `target`, or which condition stopped one being selected. Distinct from `_covering_entry`:
     a separate lookup, not a conditional weakening of it — leaking the accepted-live path
@@ -2619,10 +2647,39 @@ def _declared_entry(descriptor_set: Sequence[Dict[str, Any]], capability_id: Opt
     if selection.entry is None:
         return selection
     entry = selection.entry
-    if entry.get("declared_test_target") == target:
-        return selection
-    if target == TRIAL_TARGET and entry.get(TRIAL_DECLARATION_KEY) == TRIAL_TARGET:
-        return selection
+    declared_for_target = (
+        entry.get("declared_test_target") == target
+        or (target == TRIAL_TARGET and entry.get(TRIAL_DECLARATION_KEY) == TRIAL_TARGET))
+    if declared_for_target:
+        if not require_accepted:
+            return selection
+        # THE ACCEPTANCE DECISION IS NOT RE-IMPLEMENTED HERE. `_covering_entry` owns "is this
+        # entry accepted?" and is asked. The identity+risk join above has already succeeded, so
+        # the ONLY thing that call can add is the acceptance check -- which is why a None entry
+        # from it here means exactly "declared but not accepted" and nothing else.
+        covered = _covering_entry(descriptor_set, capability_id, risk_class)
+        if covered.entry is not None:
+            return covered
+        return _EntrySelection(
+            condition=CONDITION_LIVE_BOUNDED_NOT_ACCEPTED,
+            diagnosis=(
+                f"this project's descriptor for {capability_id!r} declares {target!r}, but "
+                "this capability has not been approved for live use. A run at this target "
+                "writes to the real outside system and LEAVES THE CHANGE THERE, so it is "
+                "not something a capability can authorize for itself by declaring it."),
+            repair=(
+                "Repair: every step of it already exists. 1) Record that this capability may "
+                "be TRIALLED, in the operator's own words: 'python3 "
+                "agents/lib/external_write/capability_registration.py "
+                "--record-trial-declaration' with the capability's id and "
+                "'--operator-approval' followed by those words. This is ADDITIVE -- it does "
+                f"not replace the {target!r} target already chosen. 2) Run the trial, which "
+                "makes the change and puts it back and is the only thing that produces the "
+                "evidence approval needs. 3) Take the operator's approval through the "
+                f"acceptance ceremony. 4) The {target!r} run then works. If this capability "
+                "cannot undo its own writes one at a time, the trial will say so, and there "
+                "is no approved route for it to change real data until it can."),
+            facts={"capability_id": capability_id, "requested_test_target": target})
     declared = entry.get("declared_test_target")
     if isinstance(declared, str) and declared:
         found = f"declares its test target as {declared!r}"
@@ -3161,7 +3218,8 @@ def _decide_write_gate(op: Operation, *, target: Optional[str] = None,
         # vs. the accepted live path is dropping `accepted: true`: a DECLARED capability whose
         # declared_test_target exactly matches `resolved` suffices (accepted not required).
         ds = load_descriptor_set() if descriptor_set is None else descriptor_set
-        declared = _declared_entry(ds, capability_id, risk_class, resolved)
+        declared = _declared_entry(ds, capability_id, risk_class, resolved,
+                                   require_accepted=target_requires_acceptance(resolved))
         if declared.entry is None:
             trial_repair = ""
             if resolved == TRIAL_TARGET and _recorder_can_repair(declared.condition):
@@ -3189,8 +3247,10 @@ def _decide_write_gate(op: Operation, *, target: Optional[str] = None,
             return _refuse(
                 f"gated operation refused: capability not DECLARED for test target {resolved!r} "
                 "— a LIVE_BOUNDED write requires a descriptor entry whose declared_test_target "
-                f"exactly matches {resolved!r} at risk_class {risk_class!r} (acceptance is NOT "
-                f"required pre-acceptance, but a DECLARATION is). What is on disk instead: "
+                f"exactly matches {resolved!r} at risk_class {risk_class!r}. A DECLARATION is "
+                "always required; approval is required too for a target that leaves its change "
+                "in place, and is deliberately NOT required for the supervised trial's own "
+                f"target, which is what produces approval. What is on disk instead: "
                 f"{declared.diagnosis} {declared.repair}{trial_repair}",
                 condition=declared.condition,
                 op_kind=op.op_kind, risk_class=risk_class, **declared.detail_facts())
