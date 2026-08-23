@@ -158,26 +158,49 @@ class AnAbortedBootstrapLeavesNoLedgerAtAll(unittest.TestCase):
                 f"status={view.status!r}, holds={len(view.holds)}")
 
 
-class OwnerIsNotCauseIsAPINNEDGAPNotAFix(unittest.TestCase):
-    """A migrated marker takes its class from a QUEUE LOOKUP ON ITS OWNER. PINNED, NOT FIXED.
+class OwnerIsNotCauseIsCLOSED(unittest.TestCase):
+    """★ THE GAP THIS CLASS PINNED IS CLOSED. Neither writer takes a hold's class from a queue
+    lookup on the marker's declared owner any more; both classify from the marker's OWN typed
+    provenance, through one shared function.
 
-    ★ READ THIS BEFORE CHANGING WHAT `bootstrap_hold_ledger` RECORDS AS A HOLD CLASS. The first
+    THE PIN DID ITS JOB, WHICH IS WHY THIS DOCSTRING KEEPS THE OLD WORDING RATHER THAN DELETING
+    IT. Its whole purpose was that correcting the behaviour had to be a deliberate act with a
+    design behind it. It went red, and the design behind it was reviewed by two independent
+    advisors -- a round that refuted the author's own first proposal (matching a marker's
+    ``paused_at`` against a queue entry's ``requested_at``) as fail-OPEN, since a shared
+    serialized SECOND is not a shared CAUSE, and replaced it with classification from the
+    marker's own typed provenance. The class is RENAMED rather than removed so a reader arriving
+    from `git log -S`, or from the register that tracks this defect family, lands on the record
+    instead of an absence.
+
+    ~~"A migrated marker takes its class from a QUEUE LOOKUP ON ITS OWNER. PINNED, NOT FIXED.
+    READ THIS BEFORE CHANGING WHAT `bootstrap_hold_ledger` RECORDS AS A HOLD CLASS. The first
     test below asserts behaviour that is WRONG on purpose, so that correcting it is a deliberate
-    act with a design behind it rather than a tidy-up. If you are here because it went red, that
-    is the mechanism working: read the rest of this docstring before keeping your change.
+    act with a design behind it rather than a tidy-up."~~ -- superseded 2026-08-24.
 
-    ★★ AND THE REASON IT IS PINNED RATHER THAN FIXED IS MEASURED, NOT ASSUMED. The obvious repair
-    -- have the migration record `unknown` -- was WRITTEN, APPLIED, AND FOUND INERT. Both writers
-    run in the SAME reconcile pass: the migration at one statement, the per-capability recorder at
-    the next. `derive_hold_id` includes the hold CLASS, so changing the class changes the id, and
-    a changed id reads to the recorder as "the cause MOVED" -- which resolves the migrated hold
-    and opens a `consent` one in its place. Observed directly:
+    ★★ THE MEASURED INERTNESS THAT KEPT IT PINNED IS STILL THE REASON THE FIX HAS TWO HALVES, and
+    this paragraph is preserved verbatim because it is the evidence that a one-sided repair does
+    not work. The obvious repair -- have the migration record `unknown` -- was WRITTEN, APPLIED,
+    AND FOUND INERT. Both writers run in the SAME reconcile pass: the migration at one statement,
+    the per-capability recorder at the next. `derive_hold_id` includes the hold CLASS, so changing
+    the class changes the id, and a changed id reads to the recorder as "the cause MOVED" -- which
+    resolves the migrated hold and opens a `consent` one in its place. Observed directly:
 
         after BOOTSTRAP: [('unknown', 'hold-c0c8f16ca')]
         after RECORDER : [('consent', 'hold-7ec672799')]
 
     A test that drove only the migration would have gone green while end-to-end behaviour was
     unchanged. The repair was reverted rather than shipped.
+
+    SO THE SHIPPED FIX IS BOTH HALVES AT ONCE: one classifier over the marker's typed provenance
+    consumed by BOTH writers (so the class, and therefore the id, cannot diverge between them),
+    AND a downgrade ban in the recorder (`hold_classification.may_supersede`) so that even where
+    an id does move, an active `unknown` or `integrity` hold is never replaced by a `consent` one.
+
+    WHERE THE END-TO-END COVERAGE LIVES: `test_hold_marker_provenance.py`, whose
+    `TheRealThreeStatementSequence` drives the reconcile branch's own three statements in its own
+    order. These two tests cover the writers individually and are deliberately not the whole
+    proof -- driving one writer alone is exactly what made the previous attempt look fixed.
     """
 
     ORIGINAL_INTENT = """A migrated marker becomes `unknown`, never `consent` from a queue lookup.
@@ -216,7 +239,18 @@ class OwnerIsNotCauseIsAPINNEDGAPNotAFix(unittest.TestCase):
             "state": "paused_live_write", "paused_op_kinds": list(op_kinds),
         }, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
-    def test_a_marker_whose_OWNER_has_a_consent_queue_entry_becomes_CONSENT__WRONG_ON_PURPOSE(self):
+    def test_a_marker_whose_OWNER_has_a_consent_queue_entry_is_NOT_made_CONSENT_by_it(self):
+        """RETARGETED, not weakened: the same fixture, the same call, the OPPOSITE assertion.
+
+        `self._project` writes a marker carrying NEITHER signature -- no integrity provenance and
+        no consent reason -- so its own evidence establishes nothing, and `unknown` is what "the
+        pause is real and its cause cannot be established" means. The consent queue entry beside
+        it is now irrelevant to the class, which is the entire point: it proves the OWNER has a
+        queued cause, never that the MARKER was written by it.
+
+        `unknown` refuses and no trial can release it. That is the fail-closed direction, and
+        guessing `consent` here is what made an unresolved cause dischargeable.
+        """
         from external_write import lifecycle_state as ls
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -234,21 +268,15 @@ class OwnerIsNotCauseIsAPINNEDGAPNotAFix(unittest.TestCase):
             self.assertEqual(view.status, hl.STATUS_OK)
             self.assertEqual(len(view.holds), 1)
             hold = view.holds[0]
-            # THE GAP, PINNED. `consent` is what ships today and it is not defensible: the queue
-            # entry proves the OWNER has a queued cause, never that the MARKER was written by it.
-            # `consent` is also the one class a supervised trial may be admitted through, so this
-            # hold is DISCHARGEABLE when the truth may be that the code is measurably broken.
-            #
-            # WHAT A REAL FIX NEEDS, so the next attempt does not repeat the inert one: BOTH
-            # writers must stop deriving a dischargeable class from an owner-level lookup, or the
-            # recorder must not supersede a cause-unestablished hold with one. And the honest
-            # class for a marker whose cause cannot be established is `unknown` -- which means the
-            # ledger cannot classify at all until markers carry their own cause evidence. That is
-            # the typed per-marker projection work, not a one-line change here.
             self.assertEqual(
+                hold.hold_class, hl.HOLD_UNKNOWN,
+                "the migration is deriving a dischargeable class from an owner-level queue "
+                "lookup again -- this marker's own evidence establishes no cause")
+            self.assertNotEqual(
                 hold.hold_class, hl.HOLD_CONSENT,
-                "the migration stopped taking its class from a queue lookup on the marker's "
-                "owner -- see this class's docstring; that is a REVIEWED change, not a cleanup")
+                "stated separately and on purpose: `consent` is the ONE class a supervised "
+                "trial may be admitted through, so this is the assertion with a live write "
+                "behind it, not a vocabulary check")
 
     def test_the_migration_still_records_the_hold_ITSELF(self):
         """POSITIVE CONTROL. If the bootstrap simply stopped recording, the assertion above would
@@ -265,19 +293,21 @@ class OwnerIsNotCauseIsAPINNEDGAPNotAFix(unittest.TestCase):
                              "the migrated hold lost the operation kinds it must refuse")
             self.assertEqual(hl.union_op_kinds(view), frozenset({"k1", "k2"}))
 
-    def test_the_recorder_uses_the_same_owner_level_lookup__ALSO_PINNED(self):
-        """The recorder makes the SAME join, and an earlier version of this file claimed it was
-        defensible because the recorder is contemporaneous. That claim is at best arguable and is
-        recorded as such rather than asserted.
+    def test_the_recorder_ALSO_stopped_using_the_owner_level_lookup(self):
+        """RETARGETED. The recorder made the SAME join, and the argument that it was defensible
+        because it is *contemporaneous* is now settled against.
 
-        The argument FOR it: the recorder writes a hold for the pass that is ensuring the marker
-        right now, so the queue state it reads is genuinely why the capability is held now.
+        ~~"The argument FOR it: the recorder writes a hold for the pass that is ensuring the
+        marker right now, so the queue state it reads is genuinely why the capability is held
+        now."~~ -- superseded. The argument AGAINST it was already recorded here and is what
+        carried: `_ensure_paused_marker` MERGES onto an existing marker precisely because
+        upgrade-time markers pre-exist, and a RESOLVED integrity entry is invisible to the queue
+        classifier. So a contemporaneous pass can be ensuring a marker that embodies an
+        unresolved integrity cause while the live queue reduces to consent-only.
 
-        The argument AGAINST it, and it is why this is not settled: `_ensure_paused_marker`
-        MERGES onto an existing marker precisely because upgrade-time markers pre-exist, and a
-        RESOLVED integrity entry is invisible to the classifier. So a contemporaneous pass can be
-        ensuring a marker that embodies an unresolved integrity cause while the live queue reduces
-        to consent-only -- and the recorder will call that hold `consent`.
+        NOTE THIS PROJECT HAS NO MARKER AT ALL, deliberately -- and that is the sharpest form of
+        the defect. The recorder used to answer `consent` here purely from the queue, for a
+        capability whose pause carries no evidence whatsoever.
         """
         from external_write import lifecycle_state as ls
         with tempfile.TemporaryDirectory() as tmp:
@@ -288,10 +318,12 @@ class OwnerIsNotCauseIsAPINNEDGAPNotAFix(unittest.TestCase):
                       "reason": "approval withdrawn"}]
             ls._record_hold_in_ledger(root, "beta", queue, ["k9"])
             holds = hl.active_holds(str(root)).holds
-            self.assertEqual(len(holds), 1)
-            self.assertEqual(holds[0].hold_class, hl.HOLD_CONSENT,
-                             "the contemporaneous recorder changed; this test pins that it did "
-                             "NOT, so a later change is a deliberate act with a review behind it")
+            self.assertEqual(len(holds), 1, "the recorder stopped recording at all")
+            self.assertEqual(holds[0].hold_class, hl.HOLD_UNKNOWN,
+                             "the recorder is deriving a class from the queue again")
+            self.assertNotEqual(holds[0].hold_class, hl.HOLD_CONSENT,
+                                "a capability with no marker was given the one dischargeable "
+                                "class on the strength of a queue entry alone")
 
 
 if __name__ == "__main__":

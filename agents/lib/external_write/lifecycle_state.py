@@ -287,6 +287,26 @@ ACCEPTANCE_LOG_REL = "security/capability_acceptance_log.jsonl"
 # no import needed" rationale as ACCEPTANCE_LOG_REL above.
 PHASE_ID_KEY = "phase_id"
 PAUSED_MECHANISMS_DIR_REL = ".wizard/paused-mechanisms"
+#: THIS PATH'S OWN DECLARED REASON FOR PAUSING, and it is now an AUTHORIZATION INPUT rather
+#: than prose. `hold_classification.classify_marker_provenance` reads it as the CONSENT arm's
+#: positive signature: a marker carrying no integrity provenance and carrying this exact reason
+#: is a consent hold, which is the one class a supervised trial may be admitted through.
+#:
+#: PROMOTED TO A CONSTANT BECAUSE IT WAS SPELLED TWICE, in `_fresh_marker_state` and in
+#: `_merge_marker_state`, and two agreeing copies of a string drift only when someone edits one
+#: -- at which point two readers disagree about what a hold IS while every test still passes.
+#: That is the "two paths that must agree" shape, and it becomes a safety shape the moment this
+#: string decides a class. Both sites now reference this name.
+#:
+#: THE INTEGRITY SIDE IS DELIBERATELY *NOT* A CONSTANT HERE. Its reason is written by
+#: `upgrade_reconcile`, which is TOOLKIT-side and cannot be imported from this emitted package,
+#: so a constant here would be a second spelling of it rather than a single source. The
+#: integrity arm therefore keys on that writer's four STRUCTURAL provenance fields instead
+#: (`hold_classification.MARKER_INTEGRITY_PROVENANCE_FIELDS`), which are plain dict keys and
+#: need no import to name. Measured across both integrity writers --
+#: `_write_paused_live_write_state` and `_safe_pause_entrypoint` -- and both carry all four.
+CONSENT_PAUSE_REASON = (
+    "capability descriptor not accepted; migration pending (reconcile_state)")
 
 
 class ReconcileStateError(Exception):
@@ -458,7 +478,7 @@ def _fresh_marker_state(canonical_id: str, desired_op_kinds: List[str]) -> Dict[
         "state": "paused_live_write",
         "paused_op_kinds": desired_op_kinds,
         "paused_at": _utcnow_iso(),
-        "reason": "capability descriptor not accepted; migration pending (reconcile_state)",
+        "reason": CONSENT_PAUSE_REASON,
         "credentials_preserved": True,
         "migration_status": "pending",
     }
@@ -488,8 +508,10 @@ def _merge_marker_state(existing: Dict[str, Any], canonical_id: str,
     merged.setdefault("entrypoint_relpath", None)
     merged.setdefault("state", "paused_live_write")
     merged.setdefault("paused_at", _utcnow_iso())
-    merged.setdefault(
-        "reason", "capability descriptor not accepted; migration pending (reconcile_state)")
+    #: ``setdefault`` AND NOT AN ASSIGNMENT, and that is now load-bearing for classification as
+    #: well as for diagnostics: an upgrade-time integrity marker keeps its OWN reason here, so a
+    #: merged marker still classifies ``integrity`` rather than being restamped as consent.
+    merged.setdefault("reason", CONSENT_PAUSE_REASON)
     merged.setdefault("credentials_preserved", True)
     merged.setdefault("migration_status", "pending")
     return merged
@@ -576,7 +598,20 @@ def bootstrap_hold_ledger(root, migration_queue) -> Dict[str, Any]:
         if not op_kinds:
             continue
         facts = _hc.capability_hold_facts(migration_queue, capability_id)
-        hold_class = facts.hold_class or _hl.HOLD_UNKNOWN
+        #: ★ THE CLASS COMES FROM THE MARKER, THE EVIDENCE STILL COMES FROM THE QUEUE, and the
+        #: split is the whole repair. This used to read ``facts.hold_class`` -- a queue lookup on
+        #: the marker's declared OWNER -- which is the seam ``hold_ledger``'s own opening
+        #: rationale forbids: "owner is not cause". The queue entries remain genuine EVIDENCE of
+        #: a queued cause and are still recorded as such; what they may not do is DECIDE the
+        #: class, because a resolved integrity entry is invisible to the queue classifier while
+        #: the marker still carries the integrity provenance.
+        #:
+        #: ONE CLASSIFIER, CONSUMED BY BOTH WRITERS. ``_record_hold_in_ledger`` calls the same
+        #: function over the same marker, which is what stops the previous repair's measured
+        #: INERTNESS: ``derive_hold_id`` hashes the class, so two writers disagreeing about it
+        #: move the id, and the recorder then reads the move as "the cause MOVED", resolves the
+        #: protected hold and opens a dischargeable ``consent`` one in its place.
+        hold_class = _hc.resolve_hold_class(holds.marker_state.get(capability_id), facts)
         evidence = list(facts.evidence) if facts.evidence else [
             {"derived_from": "pause_marker", "capability_id": capability_id,
              "op_kinds": op_kinds}]
@@ -627,18 +662,60 @@ def _record_hold_in_ledger(root, canonical_id: str, migration_queue, paused_op_k
     try:
         from external_write import hold_classification as _hc
         from external_write import hold_ledger as _hl
+        from external_write import write_gate as _wg
         facts = _hc.capability_hold_facts(migration_queue, canonical_id)
         if facts.hold_class is None:
+            # NOTHING QUEUED ABOUT THIS CAPABILITY -- unchanged, and deliberately still keyed on
+            # the QUEUE. This is not a class decision; it is "is there anything to record", and
+            # the only caller reaches this line inside its `migration_open` branch, so an entry
+            # exists there by construction. Widening it to record from a marker alone would
+            # change WHICH capabilities get a hold, which is a different decision from what
+            # class their hold has, and it is not this repair's.
             return
         view = _hl.active_holds(_project_root_of(root))
         if view.status in (_hl.STATUS_UNREADABLE, _hl.STATUS_MALFORMED):
             return
+        # ★ THE CLASS COMES FROM THE MARKER, THROUGH THE ONE LOADER. Owner is not cause: a queue
+        # entry for this capability proves it has a queued cause, never that its MARKER was
+        # written by that cause. Read through `_load_capability_holds` rather than
+        # `_read_existing_marker_state` on purpose -- the loader carries the corroborated-only
+        # rule (a declared id disagreeing with its filename is CORRUPT) and the fail-closed
+        # refusals, and a direct single-marker read has neither, so a mis-stamped marker could
+        # supply provenance for a capability it was not written about.
+        #
+        # `None` FROM THE LOADER IS FAIL-CLOSED, NOT AN ERROR: it means the marker directory as a
+        # whole could not be read, and the classifier answers `unknown` for a missing mapping.
+        # That is not a new brick -- one unreadable marker ALREADY refuses every write at the
+        # gate -- it is the same refusal expressed in the log. What it must never become is an
+        # owner-derived `consent`, which is the one class a trial can discharge.
+        _holds = _wg._load_capability_holds(
+            str(Path(_project_root_of(root)) / PAUSED_MECHANISMS_DIR_REL))
+        hold_class = _hc.resolve_hold_class(
+            _holds.marker_state.get(canonical_id) if _holds is not None else None, facts)
+        # The CYCLE still derives from the queue evidence, exactly as the migration's does, so
+        # the two writers agree on the id and the recorder recognises the migration's own hold
+        # instead of reading it as a moved cause.
         cycle_id = _hl.derive_cycle_id(list(facts.evidence))
-        hold_id = _hl.derive_hold_id(canonical_id, cycle_id, facts.hold_class,
+        hold_id = _hl.derive_hold_id(canonical_id, cycle_id, hold_class,
                                      list(paused_op_kinds))
         if any(h.hold_id == hold_id for h in view.holds):
             return
         existing_holds = _hl.active_holds_for(view, canonical_id)
+        # ★★ THE DOWNGRADE BAN, AND WITHOUT IT EVERYTHING ABOVE IS INERT. `derive_hold_id` hashes
+        # the class, so the moment an existing hold's class differs from this one the id moves and
+        # the loop below reads it as "the cause MOVED" -- resolving the protected hold and opening
+        # the replacement. That is right for a genuine cause move and catastrophic for a
+        # downgrade, and it is precisely how the previous attempt at this repair was measured
+        # inert: migration writes `unknown`, recorder replaces it with `consent`, one statement
+        # later, suite green.
+        #
+        # ABORT THE WHOLE RECORDING rather than open the new hold beside the protected one. Two
+        # holds can legitimately coexist -- the reducer keys by id -- but adding a dischargeable
+        # `consent` hold next to an unresolved `integrity` one is the widening this exists to
+        # prevent. The protected hold stands and the log is untouched.
+        if any(not _hc.may_supersede(existing.hold_class, hold_class)
+               for existing in existing_holds):
+            return
         transitions = []
         for existing in existing_holds:
             # The cause MOVED: a fresh revocation or a new violation produces a new cycle, so the
@@ -654,7 +731,11 @@ def _record_hold_in_ledger(root, canonical_id: str, migration_queue, paused_op_k
             transitions.append({"kind": _hl.EVENT_HOLD_RESOLVED, "hold_id": existing.hold_id})
         transitions.append({
             "kind": _hl.EVENT_HOLD_OPENED, "hold_id": hold_id,
-            "capability_id": canonical_id, "hold_class": facts.hold_class,
+            # THE MARKER'S CLASS, and the SAME value the id above was derived from. Reading
+            # `facts.hold_class` here while deriving the id from the marker's class would write a
+            # hold whose recorded class disagrees with its own identity -- the "two paths that
+            # must agree" shape inside one dict literal.
+            "capability_id": canonical_id, "hold_class": hold_class,
             "op_kinds": list(paused_op_kinds), "cycle_id": cycle_id,
             "cause_evidence": list(facts.evidence)})
         _hl.append_events(_project_root_of(root), transitions=transitions,

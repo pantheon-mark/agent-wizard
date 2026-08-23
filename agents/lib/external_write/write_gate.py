@@ -299,6 +299,27 @@ class CapabilityHolds(NamedTuple):
                   ``canonical_id``. Holds EVERYTHING, which is the pre-scoping behaviour
                   preserved exactly -- a hold that cannot be attributed cannot be ruled out
                   as applying to you, so it must not be narrowed.
+    marker_state: each attributed marker's OWN parsed object, verbatim and UN-INTERPRETED,
+                  keyed by the capability that declared it. NOTHING in this gate's decision
+                  reads it. It exists so a hold's CAUSE CLASS can be established from the
+                  marker's own typed provenance instead of from a queue lookup on the marker's
+                  declared OWNER -- "a marker's ``canonical_id`` says WHOSE file it is, never
+                  WHICH cause it represents", which is ``hold_ledger``'s own founding sentence
+                  and was contradicted by its own migration.
+
+                  DELIBERATELY UN-INTERPRETED, AND THAT IS THE WHOLE POINT. This loader hands
+                  over what the marker SAID and declares nothing about what any field MEANS;
+                  ``hold_classification`` is the single authority on meaning. A field list here
+                  would be a second copy of that authority -- two sets that must agree, which
+                  is this family's most-repeated defect -- and it would also make this module
+                  import the classifier -- an edge `ast` finds nowhere in this module today,
+                  at module scope OR inside a function (control: the same walk does find
+                  `hold_classification`'s own import of `hold_ledger`, so the zero is real).
+
+                  An UNATTRIBUTED marker contributes NOTHING here, by construction: it has no
+                  declared capability to key on, and keying it by its FILENAME would be
+                  identity inferred from incidental structure. Its op_kinds still land in
+                  ``unattributed`` and still hold everything.
 
     IDENTITY IS NEVER INFERRED FROM THE MARKER'S FILENAME. A marker is named
     ``<canonical_id>.json`` by construction, so a stem would usually be right -- and
@@ -310,6 +331,13 @@ class CapabilityHolds(NamedTuple):
     #: fail-closed shape checks read each marker's declared id.
     scoped: Dict[str, frozenset]
     unattributed: frozenset
+    #: PARSED, NOT AUTHORIZING, for the same reason ``scoped`` is. REQUIRED rather than
+    #: defaulted on purpose: a default would let a construction site that forgot to populate it
+    #: return silent emptiness, and every capability would then classify ``unknown`` and refuse
+    #: every trial globally -- fail-closed, but SILENTLY, which is the direction that reads as
+    #: "safely fixed". Required means a forgotten site fails loudly at the call. Both
+    #: construction sites are in this module and both are updated.
+    marker_state: Dict[str, Dict[str, Any]]
 
     @property
     def all_op_kinds(self) -> frozenset:
@@ -426,6 +454,21 @@ def _load_capability_holds(paused_root: str) -> Optional["CapabilityHolds"]:
     EVERY fail-closed property below is unchanged. The ONLY change is that the accumulated
     value keeps its attribution.
 
+    ★ WIDENED AGAIN, AND THE SAME SENTENCE APPLIES: every fail-closed property below is
+    unchanged, and the only change is that the accumulated value ALSO keeps each attributed
+    marker's own parsed object (``CapabilityHolds.marker_state``). Nothing in this gate's
+    decision reads it. It exists so a hold's CAUSE CLASS can be established from the marker's
+    own typed provenance rather than from a queue lookup on the marker's declared OWNER --
+    ``hold_ledger``'s own founding sentence says "owner is not cause", and both of its ledger
+    writers contradicted it.
+
+    THIS IS A WIDENING OF THE ONE LOADER AND NOT A SECOND PARSER, deliberately. The provenance
+    comes from the SAME pass, the SAME ``json.load``, and behind the SAME refusals -- including
+    the corroborated-only rule, so a marker whose declared id disagrees with its filename
+    refuses the whole directory instead of supplying provenance for a capability it was not
+    written about. A caller reading one marker directly would bypass both that rule and the
+    refusals, which is precisely the second-answer shape this loader exists to prevent.
+
     Returns:
       * an EMPTY ``CapabilityHolds`` when ``paused_root`` is genuinely ABSENT
         (``os.stat`` raises ``FileNotFoundError``), or exists as a directory
@@ -481,7 +524,7 @@ def _load_capability_holds(paused_root: str) -> Optional["CapabilityHolds"]:
     #: branch did not, so an absent marker directory returned a bare `frozenset()` into a
     #: caller that then read `.unattributed` off it. Caught by the suite (371 errors of one
     #: kind), and recorded because "I changed the description and one branch" is the shape.
-    _EMPTY = CapabilityHolds(scoped={}, unattributed=frozenset())
+    _EMPTY = CapabilityHolds(scoped={}, unattributed=frozenset(), marker_state={})
     try:
         st = os.stat(paused_root)
     except FileNotFoundError:
@@ -504,6 +547,11 @@ def _load_capability_holds(paused_root: str) -> Optional["CapabilityHolds"]:
 
     scoped: Dict[str, set] = {}
     unattributed: set = set()
+    #: Each attributed marker's own parsed object. Accumulated in the SAME pass, from the SAME
+    #: parse, behind the SAME fail-closed checks -- never a second read of the directory. A
+    #: second parse would be a second answer to what a marker says, which is the property this
+    #: loader's own docstring exists to guarantee.
+    marker_state: Dict[str, Dict[str, Any]] = {}
     for name in names:
         path = os.path.join(paused_root, name)
         try:
@@ -537,11 +585,23 @@ def _load_capability_holds(paused_root: str) -> Optional["CapabilityHolds"]:
             if owner != name[:-len(".json")]:
                 return None
             scoped.setdefault(owner, set()).update(kinds)
+            #: AFTER the corroboration check, never before. A marker whose declared id
+            #: disagrees with its filename has already refused the whole directory above, so
+            #: no mis-stamped marker can supply provenance for a capability it was not written
+            #: about. This is also why the recorder must come through THIS loader rather than
+            #: reading one marker directly -- a direct read has no corroboration rule.
+            #:
+            #: A SECOND MARKER FOR ONE CAPABILITY CANNOT ARISE: the sanctioned writer names
+            #: every marker ``<canonical_id>.json`` and the corroboration check above enforces
+            #: that, so ``owner`` is unique across this listing by construction. The plain
+            #: assignment is therefore not silently dropping a rival marker's provenance.
+            marker_state[owner] = data
         else:
             unattributed.update(kinds)
     return CapabilityHolds(
         scoped={k: frozenset(v) for k, v in scoped.items()},
-        unattributed=frozenset(unattributed))
+        unattributed=frozenset(unattributed),
+        marker_state=marker_state)
 
 
 # ---------------------------------------------------------------------------

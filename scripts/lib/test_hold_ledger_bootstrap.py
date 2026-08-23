@@ -34,7 +34,19 @@ class BootstrapBase(unittest.TestCase):
         self.markers = self.root / ls.PAUSED_MECHANISMS_DIR_REL
         self.markers.mkdir(parents=True, exist_ok=True)
 
-    def _marker(self, capability_id, op_kinds=("k1",), declared=None, raw=None):
+    def _marker(self, capability_id, op_kinds=("k1",), declared=None, raw=None,
+                provenance=None):
+        """``provenance`` is the marker's OWN cause evidence, and it is the axis a hold's class
+        is now taken from -- ``None`` means the marker declares no cause at all.
+
+        ★ IT USED TO BE ABSENT ENTIRELY, and that is why several tests in this file were named
+        for a class their fixture could not produce. `_marker("alpha")` wrote no ``reason`` and no
+        integrity fields, so a test called "a consent marker becomes a CONSENT hold" was in fact
+        asserting that a marker with NO evidence takes its class from a QUEUE LOOKUP ON ITS
+        OWNER -- the defect, encoded as a passing test. The fixture and the code were consistent
+        and wrong together. Pass ``provenance="consent"`` or ``"integrity"`` to build a marker
+        that really carries what the test's name says.
+        """
         p = self.markers / f"{capability_id}.json"
         if raw is not None:
             p.write_text(raw, encoding="utf-8")
@@ -42,6 +54,19 @@ class BootstrapBase(unittest.TestCase):
         body = {"canonical_id": capability_id if declared is None else declared,
                 "mechanism_id": capability_id, "paused_op_kinds": list(op_kinds),
                 "state": "paused_live_write"}
+        if provenance == "consent":
+            # The consent path's own declared reason, read off the module that writes it.
+            body["reason"] = ls.CONSENT_PAUSE_REASON
+        elif provenance == "integrity":
+            # The upgrade-time integrity writers' four structural fields, quantified over the
+            # DECLARED set rather than hand-listed, so a field added to the declaration is
+            # covered here without editing this fixture.
+            from external_write import hold_classification as _hc
+            for field in sorted(_hc.MARKER_INTEGRITY_PROVENANCE_FIELDS):
+                body[field] = "x"
+            body["reason"] = "external-write gate violation detected on upgrade"
+        elif provenance is not None:
+            raise AssertionError(f"unknown provenance shape {provenance!r}")
         p.write_text(json.dumps(body, indent=2, sort_keys=True), encoding="utf-8")
         return p
 
@@ -52,7 +77,11 @@ class BootstrapBase(unittest.TestCase):
 class ItDerivesHolds(BootstrapBase):
 
     def test_a_consent_marker_becomes_a_CONSENT_hold_with_the_queue_as_its_evidence(self):
-        self._marker("alpha", op_kinds=("k1", "k2"))
+        """The marker now really is a consent marker -- it carries this path's own declared
+        reason. The queue entry is still required (a marker may not be the sole authority for
+        the dischargeable class) and is still the hold's recorded EVIDENCE; what it no longer
+        does is decide the class."""
+        self._marker("alpha", op_kinds=("k1", "k2"), provenance="consent")
         report = ls.bootstrap_hold_ledger(self.root, [CONSENT_ENTRY])
         self.assertTrue(report["created"], report["reason"])
         v = self._view()
@@ -65,7 +94,9 @@ class ItDerivesHolds(BootstrapBase):
         self.assertTrue(h.cause_evidence, "the hold carries no evidence")
 
     def test_an_integrity_marker_becomes_an_INTEGRITY_hold(self):
-        self._marker("beta")
+        """An integrity marker is one carrying the upgrade writers' structural provenance --
+        not one whose OWNER happens to have an integrity queue entry."""
+        self._marker("beta", provenance="integrity")
         ls.bootstrap_hold_ledger(self.root, [INTEGRITY_ENTRY])
         self.assertEqual(self._view().holds[0].hold_class, hl.HOLD_INTEGRITY)
 
@@ -79,7 +110,8 @@ class ItDerivesHolds(BootstrapBase):
                          "a pause with no recorded cause was guessed to be releasable")
 
     def test_several_markers_become_several_holds_each_with_its_own_class(self):
-        self._marker("alpha"); self._marker("beta")
+        self._marker("alpha", provenance="consent")
+        self._marker("beta", provenance="integrity")
         ls.bootstrap_hold_ledger(self.root, [CONSENT_ENTRY, INTEGRITY_ENTRY])
         got = {h.capability_id: h.hold_class for h in self._view().holds}
         self.assertEqual(got, {"alpha": hl.HOLD_CONSENT, "beta": hl.HOLD_INTEGRITY})

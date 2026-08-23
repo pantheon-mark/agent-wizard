@@ -198,6 +198,198 @@ class CapabilityHoldFacts(NamedTuple):
     evidence: Tuple[Any, ...]
 
 
+#: THE INTEGRITY WRITERS' OWN STRUCTURAL SIGNATURE, and it is a signature rather than a guess.
+#: Measured by `ast` over both trees, across BOTH producers of an integrity pause marker --
+#: ``upgrade_reconcile._write_paused_live_write_state`` and
+#: ``upgrade_reconcile._safe_pause_entrypoint`` -- and all four fields appear in both. The
+#: consent path (``lifecycle_state._fresh_marker_state`` / ``_merge_marker_state``) writes NONE
+#: of them, verified on a copy of the real operator estate's own markers: two markers, zero
+#: integrity fields between them.
+#:
+#: WHY STRUCTURAL FIELDS RATHER THAN THE INTEGRITY WRITER'S ``reason`` STRING. That writer is
+#: TOOLKIT-side and cannot be imported from this emitted package, so keying on its reason would
+#: mean re-spelling it here -- a second copy of an authorization input across a channel
+#: boundary, which is strictly worse than keying on dict keys that need no import to name.
+#:
+#: WHY PRESENCE AND NOT TRUTHINESS. A present-but-empty ``violations`` still means an integrity
+#: writer wrote this marker. Reading an empty list as "no integrity" would be the fail-open
+#: direction on a malformed record.
+MARKER_INTEGRITY_PROVENANCE_FIELDS = frozenset({
+    "violations",
+    "from_version",
+    "to_version",
+    "paused_content_sha256",
+})
+
+
+def classify_marker_provenance(marker_state: Any) -> str:
+    """THE ONE ANSWER to "what CAUSE does this pause marker embody?", from the marker itself.
+
+    ★ WHY THIS EXISTS, and it is the correction of a defect this module's own neighbour named.
+    ``hold_ledger``'s opening rationale reads: *"a marker's ``canonical_id`` says WHOSE file it
+    is, never WHICH cause it represents. Owner is not cause. Two designs died on that seam."*
+    Both ledger writers then took each marker's declared OWNER, looked that capability up in the
+    pending-migration queue, and used the resulting class as THE MARKER'S class. A queue entry
+    for capability A proves A has a queued cause; it never proves A's MARKER was written by it.
+
+    THE DIVERGENCE IS REAL, NOT THEORETICAL. An upgrade-time writer creates a marker carrying
+    its own diagnostic fields; ``_merge_marker_state`` deliberately PRESERVES those foreign
+    fields (its docstring: a full rewrite *"would silently destroy which-upgrade-introduced-the-
+    violation context"*); and a RESOLVED entry is invisible to ``classify_queue_entry``. So the
+    live queue can reduce to consent-only while the marker still carries integrity provenance.
+
+    AND IT MATTERS EXACTLY WHERE IT DOES: ``consent`` is the ONE class a supervised trial may be
+    admitted through, so a hold classified ``consent`` on owner-level coincidence is
+    DISCHARGEABLE when the truth may be that the capability's code is measurably broken.
+
+    ★ A TIMESTAMP JOIN WAS PROPOSED FIRST AND IS DEAD. Matching the marker's ``paused_at`` to a
+    queue entry's ``requested_at`` proves the two records share a serialized SECOND, not a
+    shared CAUSE -- so an older marker embodying an unresolved integrity cause and a later,
+    unrelated consent entry inside the same second MATCH, and the match records ``consent``.
+    That is fail-OPEN at an authorization boundary. The opposite direction fails too: a
+    precision change or a second-boundary straddle turns every contemporaneous hold into
+    ``unknown`` and locks trials out globally. Both directions fail and the costs are not
+    comparable. **A timestamp coincidence is never an authorization input.** Do not re-propose
+    it; and note the write-ORDER asymmetry that makes calibration impossible anyway -- the
+    upgrade path writes the MARKER BEFORE the queue entry, while the lifecycle path queues the
+    entry and writes no marker there at all.
+
+    THREE ARMS, EACH A POSITIVE DECLARATION, SILENCE REFUSES:
+
+      * any field from ``MARKER_INTEGRITY_PROVENANCE_FIELDS`` PRESENT -> ``integrity``
+      * else this path's own declared reason (``lifecycle_state.CONSENT_PAUSE_REASON``)
+        -> ``consent``
+      * else -> ``unknown``
+
+    INTEGRITY OUTRANKS CONSENT, matching ``capability_hold_facts``' own fail-closed precedence
+    (unknown > integrity > consent). The sanctioned writers cannot produce a marker carrying
+    both signatures -- the merge only ``setdefault``s a reason -- so such a marker is malformed,
+    and ``integrity`` is the fail-closed reading of it.
+
+    ``unknown`` IS NOT AN ERROR VALUE, IT IS A FACT: *the pause is real and its cause cannot be
+    established.* It refuses, and no consent trial can release it. Guessing ``consent`` from
+    missing evidence would invent a releasable state, which is the whole defect being closed
+    here. A machine must never manufacture the one dischargeable class in order to restore
+    reachability -- the honest remedy for an unestablishable cause is a recorded human
+    adjudication, which is deliberately NOT built here (it is an event-model change to a
+    released ledger and travels with the authority cutover).
+
+    NEVER RAISES. This sits in front of a write-authorizing decision on a best-effort recorder
+    that must not break a reconcile which has always worked; a malformed marker returns
+    ``unknown`` rather than aborting. Note the ``bool`` exclusion below is unnecessary here (a
+    ``bool`` is not a mapping) and is not written -- unlike ``classify_queue_entry``, which
+    needs it because ``True``/``False`` are ``int``s and would sail through its string tests.
+    """
+    if not isinstance(marker_state, dict):
+        return HOLD_UNKNOWN
+    #: KEY PRESENCE, never a truthiness test. See the constant's own note.
+    if MARKER_INTEGRITY_PROVENANCE_FIELDS & set(marker_state):
+        return HOLD_INTEGRITY
+    #: The consent path's declared reason, IMPORTED from the module that writes it rather than
+    #: re-spelled -- a second spelling of a string that decides a class is the "two paths that
+    #: must agree" shape at an authorization surface.
+    if marker_state.get("reason") == _lifecycle.CONSENT_PAUSE_REASON:
+        return HOLD_CONSENT
+    return HOLD_UNKNOWN
+
+
+def resolve_hold_class(marker_state: Any, queue_facts: Any) -> str:
+    """THE ONE FUNCTION BOTH LEDGER WRITERS CALL. The marker decides the class; the queue may
+    only WEAKEN it, never strengthen it.
+
+    ★ WHY THE QUEUE IS STILL AN INPUT AT ALL, having just been removed as the decider. Because
+    dropping it entirely would be a fail-OPEN WIDENING, and that has to be said plainly rather
+    than discovered by a reader diffing behaviour. Before this repair, a marker with NO queue
+    entry produced ``unknown`` -- ``facts.hold_class or HOLD_UNKNOWN``, with ``None`` meaning
+    "the queue says nothing about this capability". If the class came from the marker ALONE, a
+    marker carrying the consent reason with no queue entry behind it would newly resolve to
+    ``consent``, which is the one class a supervised trial may discharge. A previously-refusing
+    hold would have become releasable, on a change whose entire purpose is the opposite.
+
+    THE RULE, therefore, is asymmetric ON PURPOSE:
+
+      * ``integrity`` and ``unknown`` need the MARKER only. Both refuse; neither can be
+        discharged by a trial, so no corroboration is owed before recording them. Refusing on
+        one source is never the fail-open direction.
+      * ``consent`` needs the marker's declared consent reason AND queue evidence about this
+        capability. **A marker may never be the SOLE authority for the dischargeable class.**
+
+    So this is strictly no weaker than what shipped, at every input, and strictly stronger where
+    the marker carries integrity provenance the queue cannot see.
+
+    NOTE WHAT IS *NOT* CLAIMED. The queue evidence is a presence check, not a match: it does not
+    prove the queue entry caused THIS marker -- nothing available here can, which is the whole
+    finding. It is a second condition on the releasable class, and its honest name is
+    corroboration. Full continuous corroboration (typed per-marker projections bound to a hold by
+    id and fingerprint, markers as a refusal-only tripwire that can never authorize) is the
+    authority cutover's, and is deliberately not built here.
+
+    ``queue_facts`` is a ``CapabilityHoldFacts`` or anything with an ``evidence`` attribute; a
+    value without one contributes NO corroboration, which is the fail-closed reading.
+    """
+    hold_class = classify_marker_provenance(marker_state)
+    if hold_class != HOLD_CONSENT:
+        return hold_class
+    if not getattr(queue_facts, "evidence", None):
+        return HOLD_UNKNOWN
+    return hold_class
+
+
+#: THE CLASSES A MACHINE MAY NOT DISCHARGE ITS WAY OUT OF. ``consent`` is the one class a
+#: supervised trial may be admitted through; these two refuse, and nothing automatic may convert
+#: them into the one that does not.
+PROTECTED_HOLD_CLASSES = frozenset({HOLD_UNKNOWN, HOLD_INTEGRITY})
+
+
+def may_supersede(existing_hold_class: Any, new_hold_class: Any) -> bool:
+    """May a hold of ``new_hold_class`` replace an ACTIVE hold of ``existing_hold_class``?
+
+    ★ WHY A SEPARATE GUARD EXISTS AT ALL, given that both writers now classify from the same
+    marker. Because ``derive_hold_id`` hashes the hold CLASS, so the instant two writers -- or
+    two RUNS -- disagree about a class, the id moves, and the recorder's own "the cause MOVED"
+    path resolves the live hold and opens the replacement. That path is correct for a genuine
+    cause move and catastrophic for a downgrade: it is exactly how the previous repair was
+    measured INERT, with the migration writing ``unknown`` and the recorder replacing it with an
+    owner-derived ``consent`` one statement later.
+
+    Sharing one classifier makes the disagreement unlikely; this REFUSES the downgrade on the
+    sanctioned path even when it happens. Bounded honestly, because this package's ceiling is
+    build-time plus operator-as-approver and nothing here is a runtime guarantee: a caller that
+    reaches `hold_ledger.append_events` directly can still write whatever class it likes. What
+    this makes impossible is nothing; what it makes REFUSED is the recorder's own path, which is
+    the only path that writes a hold in the reconcile flow. A shape with no failure mode would be better than a guard, and it is
+    not available here: the id must depend on the class (a payload or cause change has to yield
+    a new identity), and a pre-existing ledger written by an older build can hold a class this
+    run would classify differently. So the two halves are complementary, not redundant.
+
+    THE RULE, and it is a DOWNGRADE ban rather than a freeze: an active ``unknown`` or
+    ``integrity`` hold may never be replaced by a ``consent`` one. Everything else is permitted,
+    including ``unknown`` -> ``integrity`` (a cause that becomes establishable must be allowed
+    to become establishable) and ``consent`` -> anything (consent is the weakest class and holds
+    nothing back that a stronger one would not).
+
+    FAIL-CLOSED ON AN UNRECOGNISED EXISTING CLASS. An older classifier meeting a newer bundle's
+    hold refuses to supersede it: resolving a record whose meaning this build cannot read is the
+    fail-open direction, and this module's whole doctrine is that an unreadable thing refuses.
+    A non-string, a ``bool`` (which is an ``int``, and would otherwise compare its way through)
+    and an unknown vocabulary word all refuse.
+    """
+    if isinstance(existing_hold_class, bool) or not isinstance(existing_hold_class, str):
+        return False
+    #: THE LEDGER'S OWN VALIDATION SET, read off the already-imported module rather than
+    #: re-spelled here. `hold_ledger` is the leaf and is where this set enforces every event's
+    #: class, so it is the single source; a local `{HOLD_CONSENT, HOLD_INTEGRITY, HOLD_UNKNOWN}`
+    #: would be the duplicate-that-agrees this package has already had to remove once. And the
+    #: access is an ATTRIBUTE on a package-level module import, never
+    #: `from external_write.hold_ledger import ...` -- that form is a `sealed_kernel_import`
+    #: violation in this module's zone, as the import note above records.
+    if existing_hold_class not in _hold_ledger._HOLD_CLASSES:
+        return False
+    if existing_hold_class in PROTECTED_HOLD_CLASSES and new_hold_class == HOLD_CONSENT:
+        return False
+    return True
+
+
 def capability_hold_facts(entries: Any, canonical_id: str) -> CapabilityHoldFacts:
     """Reduce every entry about ``canonical_id`` to one class plus the evidence behind it.
 
