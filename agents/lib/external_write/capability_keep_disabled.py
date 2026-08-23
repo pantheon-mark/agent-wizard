@@ -490,6 +490,68 @@ def settled_capability_decisions(project_root: str) -> Dict[str, Dict[str, Any]]
     return settled
 
 
+#: The decision states in which offering "leave this capability switched off" is APPROPRIATE.
+#:
+#: POSITIVE, and the standing rule is why: a denylist of states that suppress the offer would
+#: make every state invented later eligible by default, which is the fail-open direction at a
+#: surface that records an operator's consent.
+#:
+#: What is NOT here, and why each one is excluded rather than merely absent:
+#:   * a standing re-approval request -- offering the opposite decision to an operator who has
+#:     already asked to earn the capability back is the OTHER HALF of how two opposed records
+#:     came to bind at once. One surface reported the capability off while another cleared its
+#:     marker on the strength of the request, and the offer that produced the first record was
+#:     still being presented to a capability that had made the second.
+#:   * an unresolved conflict -- the offer would settle one direction without resolving the
+#:     conflict the operator was actually asked to settle, and the conflict would vanish
+#:     without them settling it.
+#:   * a state that cannot be established -- recording a decision against a state nobody can
+#:     read is how a second binding record gets created. Fail-closed.
+#:
+#: What IS here and might look surprising: a decision that STOPPED BINDING -- the operator
+#: genuinely owes a decision again there, so hiding the offer would hide work rather than prevent
+#: a conflict. Verified reachable through the reader on a real path, not assumed.
+#:
+#: ★ AND ONE MEMBER IS STRUCTURALLY UNREACHABLE THROUGH THE READER THIS FILTER CALLS, WHICH IS
+#: RECORDED RATHER THAN LEFT TO LOOK LIKE COVERAGE. ``not_established`` cannot be returned by
+#: ``decision_for``: when the log is absent that reader falls through to the read-only legacy
+#: projection, and the projection always answers with a real decision state, so the log-absent
+#: case is always overridden. Measured by enumerating what the reader actually returns on the
+#: real paths -- ``none`` and ``unreadable`` -- not by reading the branch.
+#:
+#: It is KEPT anyway, deliberately, and the reason is not symmetry. This set is also correct for
+#: a caller holding a view from the log reducer alone, where that state IS produced; and if the
+#: reader ever stops projecting, omitting it here would suppress the offer on EVERY project that
+#: has no log -- which is every installed one -- i.e. the check-that-bricks-everything shape,
+#: arriving silently. A test pins the unreachability so that a change to the reader surfaces as
+#: a failure rather than as a quietly re-activated branch.
+OFFER_ELIGIBLE_DECISION_STATES = frozenset()  # populated below, after the reader's names exist
+
+
+def filter_offers_against_standing_decisions(project_root: str,
+                                             offers: Dict[str, Dict[str, Any]]
+                                             ) -> Dict[str, Dict[str, Any]]:
+    """Drop the offers that a standing opposite decision makes inappropriate.
+
+    APPLIED AT THE PRODUCER, NOT AT A CALL SITE, and that is the load-bearing choice. The offer
+    carries the paste-ready command, so every consumer of it must receive the same filtered set;
+    filtering at one consumer leaves the next one free to re-open the gap, which is exactly the
+    shape that let two surfaces disagree in the first place.
+
+    It reads the ONE decision reader. It does not re-derive a direction, because two
+    implementations of one authorization decision is the shape this package keeps finding at the
+    bottom of its defects.
+    """
+    from external_write import operator_decision_log as _odl
+
+    kept: Dict[str, Dict[str, Any]] = {}
+    for capability_id, offer in offers.items():
+        view = _odl.decision_for(project_root, capability_id)
+        if view.status in OFFER_ELIGIBLE_DECISION_STATES:
+            kept[capability_id] = offer
+    return kept
+
+
 def pending_capability_decisions(project_root: str) -> Dict[str, Dict[str, Any]]:
     """``capability_id -> offer`` for every capability with an OPEN, UNSETTLED re-trial entry
     -- the decisions the operator still owes.
@@ -531,7 +593,7 @@ def pending_capability_decisions(project_root: str) -> Dict[str, Dict[str, Any]]
             "decision_ref": decision_ref,
             "command": keep_disabled_command(mechanism_id, decision_ref=decision_ref),
         }
-    return offers
+    return filter_offers_against_standing_decisions(str(root), offers)
 
 
 # ---------------------------------------------------------------------------
@@ -737,3 +799,23 @@ if __name__ == "__main__":  # pragma: no cover
           "This is settled -- nothing is waiting on you for it any more. It is still listed "
           "as switched off, and it does not run. Nothing was switched on.")
     _sys.exit(EXIT_RECORDED)
+
+
+def _populate_offer_eligible_states() -> None:
+    """Bind the eligible set to the reader's OWN state names rather than to string literals.
+
+    A re-spelled state name is a second copy of a classification decision, and it fails silently
+    -- a typo simply never matches, so the offer is suppressed everywhere or nowhere with nothing
+    to show why. Deferred to a call rather than done at module scope because the reader imports
+    this module, so a module-scope import here would be a cycle.
+    """
+    global OFFER_ELIGIBLE_DECISION_STATES
+    from external_write import operator_decision_log as _odl
+    OFFER_ELIGIBLE_DECISION_STATES = frozenset({
+        _odl.DECISION_NONE,
+        _odl.DECISION_NOT_ESTABLISHED,
+        _odl.DECISION_REDECISION_REQUIRED,
+    })
+
+
+_populate_offer_eligible_states()

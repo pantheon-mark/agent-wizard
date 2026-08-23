@@ -1141,3 +1141,228 @@ class TheTwoShippedSentences(unittest.TestCase):
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
+
+
+class TheKeepDisabledOfferIsNotPresentedAgainstAStandingOppositeDecision(unittest.TestCase):
+    """The offer to settle a capability OFF must not be handed to an operator who has already
+    asked to earn it back, and must not be a way to sidestep an unresolved conflict.
+
+    THIS IS THE OTHER HALF OF HOW BOTH RECORDS CAME TO BIND AT ONCE. One surface reported a
+    capability switched off while another cleared its marker on the strength of a re-approval
+    request -- and the offer that produced the first record was still being presented to a
+    capability that had already made the second. Suppressing it at the PRODUCER rather than at a
+    call site is deliberate: the offer carries the paste-ready command, so every consumer of it
+    must get the same filtered set or the next consumer re-opens the gap.
+
+    THE ELIGIBLE SET IS POSITIVE, and the standing rule is why: a denylist of states that
+    suppress the offer would make every state invented later eligible by default.
+    """
+
+    def setUp(self):
+        from external_write import capability_keep_disabled as kd
+        from external_write import operator_decision_log as odl
+        self.kd, self.odl = kd, odl
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self._orig = kd.pending_capability_decisions
+        self._orig_reduce = odl.decision_for
+
+    def _reducer_says(self, status):
+        from external_write import operator_decision_log as odl
+        def fake(project_root, capability_id, **kw):
+            return odl.OperatorDecisionView(
+                status=status, capability_id=capability_id,
+                envelope_status=odl.STATUS_OK)
+        odl.decision_for = fake
+        self.addCleanup(lambda: setattr(odl, "decision_for", self._orig_reduce))
+
+    def _one_raw_offer(self):
+        """One offer, injected at the seam the filter wraps, so this class tests the FILTER and
+        not the offer builder's own inputs (which have their own tests)."""
+        return {"alpha": {"command": "python3 ... --capability alpha", "entry": {}}}
+
+    def test_the_offer_SURVIVES_when_nothing_opposes_it(self):
+        """POSITIVE CONTROL FIRST. Without this every emptiness below proves nothing."""
+        self._reducer_says(self.odl.DECISION_NONE)
+        kept = self.kd.filter_offers_against_standing_decisions(
+            str(self.root), self._one_raw_offer())
+        self.assertEqual(set(kept), {"alpha"})
+
+    def test_the_offer_is_SUPPRESSED_for_a_capability_asking_to_re_approve(self):
+        self._reducer_says(self.odl.DECISION_REAPPROVAL_REQUESTED)
+        kept = self.kd.filter_offers_against_standing_decisions(
+            str(self.root), self._one_raw_offer())
+        self.assertEqual(kept, {})
+
+    def test_the_offer_is_SUPPRESSED_while_a_conflict_stands(self):
+        """Otherwise the offer is a way to settle one direction without resolving the conflict
+        the operator was asked to settle."""
+        self._reducer_says(self.odl.DECISION_CONFLICT)
+        kept = self.kd.filter_offers_against_standing_decisions(
+            str(self.root), self._one_raw_offer())
+        self.assertEqual(kept, {})
+
+    def test_the_offer_is_SUPPRESSED_when_the_decision_cannot_be_established(self):
+        """Fail-closed: recording a decision against a state we cannot read is how a second
+        binding record gets created."""
+        self._reducer_says(self.odl.DECISION_UNREADABLE)
+        kept = self.kd.filter_offers_against_standing_decisions(
+            str(self.root), self._one_raw_offer())
+        self.assertEqual(kept, {})
+
+    def test_the_offer_SURVIVES_a_decision_that_stopped_binding(self):
+        """The operator genuinely owes a decision again here, so hiding the offer would hide
+        work rather than prevent a conflict."""
+        self._reducer_says(self.odl.DECISION_REDECISION_REQUIRED)
+        kept = self.kd.filter_offers_against_standing_decisions(
+            str(self.root), self._one_raw_offer())
+        self.assertEqual(set(kept), {"alpha"})
+
+    def test_the_offer_SURVIVES_when_the_log_is_not_established_yet(self):
+        """★ THIS STATE IS UNREACHABLE THROUGH THE READER, AND SAYING SO IS THE POINT.
+
+        This test passes only because it substitutes the reader. On the real path
+        ``decision_for`` NEVER returns ``not_established``: when the log is absent it falls
+        through to the read-only legacy projection, which always answers with a real decision
+        state. So this asserts a defence-in-depth branch, not live coverage, and the class below
+        pins the unreachability itself so a change to the reader surfaces as a failure rather
+        than as a quietly re-activated branch."""
+        self._reducer_says(self.odl.DECISION_NOT_ESTABLISHED)
+        kept = self.kd.filter_offers_against_standing_decisions(
+            str(self.root), self._one_raw_offer())
+        self.assertEqual(set(kept), {"alpha"})
+
+    def test_the_eligible_set_is_a_POSITIVE_frozenset(self):
+        """A denylist would make every state invented later eligible by default."""
+        eligible = self.kd.OFFER_ELIGIBLE_DECISION_STATES
+        self.assertIsInstance(eligible, frozenset)
+        self.assertNotIn(self.odl.DECISION_REAPPROVAL_REQUESTED, eligible)
+        self.assertNotIn(self.odl.DECISION_CONFLICT, eligible)
+        self.assertNotIn(self.odl.DECISION_UNREADABLE, eligible)
+
+
+class WhatTheDecisionReaderCanActuallyRETURNIsMeasured(unittest.TestCase):
+    """The eligible set above is only meaningful over the states the reader can produce.
+
+    Enumerated by RUNNING the reader on real paths rather than by reading its branches, because
+    "which values can reach this predicate" is a question about behaviour and a branch that looks
+    live can be shadowed by an earlier one -- which is exactly what happened here.
+    """
+
+    def _reader_states_on_real_paths(self):
+        from external_write import operator_decision_log as odl
+        seen = set()
+        with tempfile.TemporaryDirectory() as d:                     # nothing at all
+            seen.add(odl.decision_for(d, "alpha").status)
+        with tempfile.TemporaryDirectory() as d:                     # established, empty
+            odl.establish_log(d, initial_events=[])
+            seen.add(odl.decision_for(d, "alpha").status)
+        with tempfile.TemporaryDirectory() as d:                     # log exists, broken
+            p = Path(d) / odl.LOG_REL
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("{not json", encoding="utf-8")
+            seen.add(odl.decision_for(d, "alpha").status)
+        return seen
+
+    def test_the_reader_never_returns_not_established(self):
+        """The log-absent state is always overridden by the legacy projection. If this test ever
+        fails, the reader changed and the eligible set's unreachable member became LIVE -- read
+        its comment before deciding that is fine."""
+        from external_write import operator_decision_log as odl
+        seen = self._reader_states_on_real_paths()
+        self.assertNotIn(odl.DECISION_NOT_ESTABLISHED, seen)
+        self.assertTrue(seen, "POSITIVE CONTROL: the probe must observe SOME state")
+
+    def test_a_decision_that_stopped_binding_IS_reachable(self):
+        """The other surprising member of the eligible set, asserted reachable rather than
+        assumed -- an eligible state nothing can produce is dead configuration."""
+        from external_write import operator_decision_log as odl
+        with tempfile.TemporaryDirectory() as d:
+            odl.establish_log(d, initial_events=[{
+                "kind": odl.EVENT_BEGIN_REAPPROVAL, "capability_id": "alpha",
+                "retrial_cycle_id": "cyc-1", "authorization_snapshot_sha256": "a" * 64,
+                "operator_confirmation": "want it back"}])
+            view = odl.decision_for(d, "alpha", current_snapshot_sha256="b" * 64)
+        self.assertEqual(view.status, odl.DECISION_REDECISION_REQUIRED)
+
+    def test_a_CONFLICT_is_reachable_on_the_LEGACY_path_every_installed_project_is_on(self):
+        """So the suppression is not theoretical: it fires on the population that exists today."""
+        from external_write import operator_decision_log as odl
+        from external_write import capability_keep_disabled as kd
+        from external_write import capability_reapproval as ra
+        orig = (kd.settled_capability_decisions, ra.reapproval_requests)
+        try:
+            kd.settled_capability_decisions = lambda r: {"alpha": {"s": "kd"}}
+            ra.reapproval_requests = lambda r: {"alpha": {"s": "ra"}}
+            with tempfile.TemporaryDirectory() as d:
+                self.assertEqual(odl.decision_for(d, "alpha").status, odl.DECISION_CONFLICT)
+        finally:
+            kd.settled_capability_decisions, ra.reapproval_requests = orig
+
+
+class TheOfferBUILDERActuallyAPPLIESTheFilter(unittest.TestCase):
+    """★ THE FILTER EXISTING AND THE PRODUCER CALLING IT ARE TWO DIFFERENT CLAIMS.
+
+    Written because a mutation removing the filter's application at the producer's return SURVIVED
+    the whole suite: every test above drove the filter FUNCTION directly, so the wiring was
+    unpinned. A mechanism that is correct and uncalled is the shape this package has a hard
+    invariant against, and testing the function while leaving its one call site unasserted is how
+    that shape survives review.
+
+    So this drives the real ``pending_capability_decisions`` against a real queue entry, and
+    substitutes only the two things whose own behaviour is tested elsewhere: the authorization
+    snapshot builder (which legitimately refuses a capability with no module on disk, so without
+    this no offer would be built at all and the filter could not be observed) and the decision
+    reader (whose per-state answers are pinned in its own suite).
+    """
+
+    def setUp(self):
+        from external_write import capability_keep_disabled as kd
+        from external_write import operator_decision_log as odl
+        self.kd, self.odl = kd, odl
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        q = self.root / "agents" / "handoffs" / "pending_migrations.json"
+        q.parent.mkdir(parents=True, exist_ok=True)
+        q.write_text(json.dumps([{
+            "mechanism_id": "alpha", "kind": "acceptance_repudiated",
+            "requested_at": "2026-08-01T00:00:00Z",
+        }]), encoding="utf-8")
+        self._orig = (kd.authorization_snapshot, kd.settled_capability_decisions,
+                      odl.decision_for)
+        self.addCleanup(self._restore)
+        kd.authorization_snapshot = lambda root, cap: {"capability_id": cap, "retrial_event": {}}
+        kd.settled_capability_decisions = lambda root: {}
+
+    def _restore(self):
+        (self.kd.authorization_snapshot, self.kd.settled_capability_decisions,
+         self.odl.decision_for) = self._orig
+
+    def _reader_says(self, status):
+        odl = self.odl
+        self.odl.decision_for = lambda project_root, capability_id, **kw: \
+            odl.OperatorDecisionView(status=status, capability_id=capability_id,
+                                     envelope_status=odl.STATUS_OK)
+
+    def test_the_REAL_producer_builds_an_offer_when_nothing_opposes_it(self):
+        """POSITIVE CONTROL FIRST -- and here it is load-bearing twice over: it proves the queue
+        entry is one the real predicate accepts AND that the substitutions did not break the
+        builder. Without it the suppression below could mean "nothing was ever built"."""
+        self._reader_says(self.odl.DECISION_NONE)
+        offers = self.kd.pending_capability_decisions(str(self.root))
+        self.assertEqual(set(offers), {"alpha"})
+        self.assertTrue(offers["alpha"]["command"], "the offer must carry its paste-ready command")
+
+    def test_the_REAL_producer_SUPPRESSES_the_offer_against_a_standing_reapproval(self):
+        self._reader_says(self.odl.DECISION_REAPPROVAL_REQUESTED)
+        self.assertEqual(self.kd.pending_capability_decisions(str(self.root)), {})
+
+    def test_the_REAL_producer_SUPPRESSES_the_offer_while_a_conflict_stands(self):
+        self._reader_says(self.odl.DECISION_CONFLICT)
+        self.assertEqual(self.kd.pending_capability_decisions(str(self.root)), {})
+
+    def test_the_REAL_producer_SUPPRESSES_the_offer_when_the_state_is_unreadable(self):
+        self._reader_says(self.odl.DECISION_UNREADABLE)
+        self.assertEqual(self.kd.pending_capability_decisions(str(self.root)), {})
