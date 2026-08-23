@@ -218,11 +218,22 @@ class ScaffoldEmitterTests(unittest.TestCase):
         staging, _ = self._emit()
         sess = (staging / "start-session.sh").read_text()
         # Tolerate flags between --model and --effort (e.g. --fallback-model for the 1M
-        # high tier) — the captured tail after `--effort high` must still be the kickoff prompt.
-        m = re.search(r'^\s*claude --model "\$MODEL".*?--effort high(.*)$', sess, re.M)
+        # high tier) — the captured tail after the effort flag must still be the kickoff prompt.
+        #
+        # ★ THE EFFORT *VALUE* IS NOT MATCHED, AND THAT IS THE FIX FOR AN ANCHOR ON INCIDENTAL
+        # STRUCTURE. This regex required the literal `--effort high`. That value is a prescribed
+        # setting which moves when the recommended tier moves, while this test's subject is the
+        # KICKOFF PROMPT -- so pinning the value here would fail this test for a reason that has
+        # nothing to do with what it asserts, on the first bundle cut that changes the tier. The
+        # value's own contract (that it is one of the CLI's accepted levels) is a different
+        # claim, asserted separately below.
+        m = re.search(r'^\s*claude --model "\$MODEL".*?--effort (\S+)(.*)$', sess, re.M)
         self.assertIsNotNone(m, "could not find the claude launch line")
+        self.assertIn(m.group(1), ("low", "medium", "high", "xhigh", "max"),
+                      f"--effort {m.group(1)!r} is not one of the levels the CLI accepts, so the "
+                      "launch would fail on the flag before the operator sees anything")
         self.assertTrue(
-            m.group(1).strip(),
+            m.group(2).strip(),
             "start-session.sh launches `claude` with no kickoff prompt — the operator faces "
             "a silent prompt and the startup-sequence orientation never fires",
         )

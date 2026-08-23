@@ -243,11 +243,11 @@ echo ""
 
 # ── Launch Claude Code ────────────────────────────────────────────────────────
 
-# --effort high: this system's sessions reason at the high tier (the wizard resolved
+# --effort xhigh: this system's sessions reason at the high tier (the wizard resolved
 # MODEL_HIGH above). Extended-thinking budgets are not a CLI flag; --effort is the
 # supported knob for session reasoning effort (low|medium|high|xhigh|max).
 # --fallback-model: degrade to the standard-context model if the 1M-context [1m] variant
 # is unavailable on this account/plan, so launch never hard-fails over the context window.
 # The trailing positional argument is the kickoff prompt (the session's first message),
 # so the session orients + surfaces the next step instead of waiting at a blank prompt.
-claude --model "$MODEL" --fallback-model "$FALLBACK_MODEL" --effort high "$KICKOFF"
+claude --model "$MODEL" --fallback-model "$FALLBACK_MODEL" --effort xhigh "$KICKOFF"
