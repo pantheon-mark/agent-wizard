@@ -348,12 +348,41 @@ def _field_snapshot(entry: Optional[Dict[str, Any]], key: str) -> Dict[str, Any]
     return {"present": True, "value": entry[key]}
 
 
-def _capability_module_sha256(root: Path, canonical_id: str) -> Optional[str]:
-    path = root / CAPABILITIES_DIR_REL / f"{canonical_id}{CAPABILITY_FILE_SUFFIX}"
+def _capability_module_sha256(root: Path, canonical_id: str) -> str:
+    """The capability module's bytes, or a REFUSAL. Never a null that hashes like a value.
+
+    ★ THIS RETURNED ``None`` ON ANY ``OSError`` AND THE SNAPSHOT HASHED THAT ``None`` AS
+    ORDINARY CONTENT. So an unreadable module produced a STABLE, deterministic snapshot digest,
+    and a compare-and-swap against it kept matching on every later call -- the pin silently not
+    happening, in the one field a decision that moves a capability TOWARD being on may not
+    ignore. The sibling re-approval store's own docstring gives that field as the reason its
+    binding is stricter than this module's.
+
+    It also made ``authorization_snapshot``'s own promise false. That docstring says it raises
+    "when a file that exists cannot be read -- never a snapshot of a picture it could not see",
+    and it kept that promise for the descriptor set and the acceptance log and broke it here.
+
+    WHY REFUSING IS SAFE RATHER THAN A NEW WAY TO GET STUCK, measured before it was written:
+    the offers builder ALREADY wraps its call in ``except CapabilityKeepDisabledError: continue``
+    with a comment describing exactly this case, so an unreadable capability simply gets no
+    offer instead of one whose command could not run. The catch was written; only the raise was
+    missing. The recording path propagates, which is the point -- an operator would otherwise
+    have been refused by the STALE-REFERENCE branch instead, told the situation had changed
+    when what actually happened is that their code could not be read.
+
+    A DELETED module does not reach here: the identity index enumerates capability modules on
+    disk, so it fails to resolve first. That is incidental coverage, not a second guarantee.
+    """
+    relpath = f"{CAPABILITIES_DIR_REL}/{canonical_id}{CAPABILITY_FILE_SUFFIX}"
     try:
-        return hashlib.sha256(path.read_bytes()).hexdigest()
-    except OSError:
-        return None
+        return hashlib.sha256((root / relpath).read_bytes()).hexdigest()
+    except OSError as exc:
+        raise CapabilityKeepDisabledError(
+            "nothing was recorded -- this capability's own code could not be read, so the "
+            "picture you would be deciding about cannot be built and recording an answer "
+            "against it would put your decision on file against something nobody looked at. "
+            f"Nothing was changed. The file is {relpath} -- restore it, or fix its "
+            "permissions, then try again.") from exc
 
 
 def authorization_snapshot(project_root: str, capability_id: str) -> Dict[str, Any]:

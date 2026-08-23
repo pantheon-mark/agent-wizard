@@ -289,6 +289,99 @@ class TheAuthorizationSnapshot(unittest.TestCase):
 # 3. WHAT IT REFUSES -- silence must refuse, and a refusal writes NOTHING
 # ---------------------------------------------------------------------------
 
+class ASnapshotOfAPictureItCouldNotSee(unittest.TestCase):
+    """The module bytes are the one field this snapshot may not silently omit.
+
+    ``authorization_snapshot``'s own docstring promises it raises "when a file that exists
+    cannot be read -- never a snapshot of a picture it could not see". It kept that promise for
+    the descriptor set and the acceptance log and broke it for the capability module: the helper
+    that hashes those bytes turned any ``OSError`` into ``None``, and ``None`` was then hashed as
+    ordinary snapshot content. So an unreadable module produced a STABLE, deterministic digest,
+    and a compare-and-swap against it kept matching.
+
+    WHY THAT FIELD AND NOT ANOTHER. The sibling re-approval store binds to this snapshot
+    precisely because it pins the capability module's bytes -- its own docstring gives that as
+    the reason its binding is stricter than this module's. A decision to stay OFF may ignore the
+    code; a decision to move TOWARD on may not. A null digest that binds forever is that
+    stricter binding silently not happening.
+
+    The offers builder already caught this refusal and skipped, with a comment describing this
+    exact case. The catch was written; only the raise was missing.
+    """
+
+    def test_an_UNREADABLE_capability_module_refuses_rather_than_hashing_a_null(self):
+        # THE DISCRIMINATING ARM: the file is still THERE, so the identity index resolves and
+        # the only thing that fails is reading the bytes.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(tmp)
+            module = root / CAP_RELPATH
+            module.chmod(0o000)
+            try:
+                with self.assertRaises(keep_disabled.CapabilityKeepDisabledError) as caught:
+                    keep_disabled.authorization_snapshot(str(root), CAP_ID)
+            finally:
+                module.chmod(0o644)
+            self.assertIn(CAP_RELPATH, str(caught.exception))
+
+    def test_a_DELETED_capability_module_refuses_too(self):
+        # ★ A GUARD, NOT A RED, and it is labelled because it went green before the fix. The
+        # deleted case is already covered by a DIFFERENT mechanism: the identity index
+        # enumerates capability modules on disk, so a missing file makes the id unresolvable
+        # and `_resolve_canonical_id` refuses first. This test does not exercise the byte read.
+        #
+        # It stays because that coverage is incidental to the enumeration: if identity
+        # resolution ever stops looking at disk, this case falls through to the byte read, and
+        # this assertion is what keeps it refusing.
+        #
+        # CARRIED, NOT FIXED HERE: that refusal reads "does not name a capability in this
+        # project", which is false for a capability that IS in the descriptor set and IS on the
+        # repair queue. Correcting it means changing a message used by every caller of the
+        # identity resolver, which is wider than this change.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(tmp)
+            (root / CAP_RELPATH).unlink()
+            with self.assertRaises(keep_disabled.CapabilityKeepDisabledError):
+                keep_disabled.authorization_snapshot(str(root), CAP_ID)
+
+    def test_the_operator_is_refused_FOR_THE_RIGHT_REASON_not_as_a_stale_reference(self):
+        # ★ RETARGETED AFTER THE FIRST RUN, and the reason is the point. Asserting only that
+        # this refuses was VACUOUS: it already refused, via the stale-reference branch, because
+        # a null module digest differs from the reference taken while the file was readable.
+        # Refused for a reason that is not true -- the situation had not changed; the code
+        # could not be read -- and an operator told "something has changed" will go looking for
+        # a change. So the assertion is on WHICH refusal, which only the snapshot builder's own
+        # can satisfy.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(tmp)
+            ref = keep_disabled.snapshot_digest(
+                keep_disabled.authorization_snapshot(str(root), CAP_ID))
+            module = root / CAP_RELPATH
+            module.chmod(0o000)
+            try:
+                with self.assertRaises(keep_disabled.CapabilityKeepDisabledError) as caught:
+                    keep_disabled.keep_capability_disabled(
+                        str(root), CAP_ID, decision_ref=ref,
+                        operator_confirmation="Leave it off.")
+            finally:
+                module.chmod(0o644)
+            self.assertIn(CAP_RELPATH, str(caught.exception))
+            self.assertNotIn("has changed since that command was printed",
+                             str(caught.exception))
+
+    def test_no_offer_is_printed_for_a_capability_whose_module_cannot_be_read(self):
+        # Routed through the catch that already existed, whose comment says inventing an offer
+        # whose command could not run would be naming a repair that cannot be performed.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(tmp)
+            self.assertIn(CAP_ID, keep_disabled.pending_capability_decisions(str(root)))
+            module = root / CAP_RELPATH
+            module.chmod(0o000)
+            try:
+                self.assertEqual(keep_disabled.pending_capability_decisions(str(root)), {})
+            finally:
+                module.chmod(0o644)
+
+
 class WhatItRefuses(unittest.TestCase):
 
     def _ref(self, root):
