@@ -496,6 +496,71 @@ def _same_transition(durable: Any, requested: Dict[str, Any]) -> bool:
     return list(durable.get("op_kinds") or []) == list(requested.get("op_kinds") or [])
 
 
+def establish_ledger(project_root: str, *, initial_holds: List[Any]) -> List[str]:
+    """CREATE the ledger. The ONLY operation permitted against an ABSENT one, and it never merges.
+
+    Separated from :func:`append_events` because conflating the two let a log be created as a
+    side effect of recording one hold -- see the refusal in that function for the full path and
+    why an understating ledger is fail-open once this log is the authority.
+
+    ``initial_holds`` MAY BE EMPTY, deliberately. "This authority is established and nothing is
+    held" is a different fact from "this authority does not exist yet", and only the first can be
+    stated by a project whose markers hold nothing. :attr:`HoldLedgerView.trustworthy` already
+    draws that line -- ABSENT is not trustworthy -- so a project with no holds needs a way to be
+    OK-and-empty rather than absent.
+
+    REFUSES once a ledger exists in ANY state, including one that cannot be read: creating over an
+    unreadable log would destroy holds nobody could enumerate, and merging into a log whose head
+    was never read is the lost update the exclusive lock exists to prevent.
+
+    The whole batch is validated against the END STATE before anything lands, exactly as an append
+    is, so an establishment cannot produce a log this module would then refuse to read.
+    """
+    if not isinstance(initial_holds, list):
+        raise HoldLedgerError(
+            "establishing a hold ledger needs a list of initial holds (possibly empty); "
+            "nothing was written")
+    checked = [_validated_transition(t) for t in initial_holds]
+
+    with _exclusive(project_root):
+        status, events, reason = _read_envelope(project_root)
+        if status != STATUS_ABSENT:
+            raise HoldLedgerError(
+                f"a hold ledger already exists here (status {status!r}); this creates one and "
+                "never merges into one. Nothing was written.")
+
+        candidate: List[Dict[str, Any]] = []
+        prev: Optional[str] = None
+        new_ids: List[str] = []
+        for t in checked:
+            new_id = t.get("event_id") or f"hev-{_now_iso_z()}-{os.urandom(6).hex()}"
+            event: Dict[str, Any] = {
+                "kind": t["kind"], "event_id": new_id, "prev_event_id": prev,
+                "hold_id": t["hold_id"], "at": _now_iso_z(),
+            }
+            if t["kind"] == EVENT_HOLD_OPENED:
+                event.update({
+                    "capability_id": t.get("capability_id"),
+                    "hold_class": t.get("hold_class"),
+                    "op_kinds": list(t["op_kinds"]),
+                    "cycle_id": t.get("cycle_id"),
+                    "cause_evidence": list(t.get("cause_evidence") or []),
+                })
+            candidate.append(event)
+            new_ids.append(new_id)
+            prev = new_id
+
+        probe = _reduce(candidate)
+        if probe.status != STATUS_OK:
+            raise HoldLedgerError(
+                f"that would establish a hold ledger this module could not read: {probe.reason}. "
+                "Nothing was written.")
+        _atomic_write(_ledger_path(project_root),
+                      json.dumps({"schema": SCHEMA, "events": candidate},
+                                 indent=2, sort_keys=True, ensure_ascii=False) + '\n')
+        return new_ids
+
+
 def append_events(project_root: str, *, transitions: List[Any],
                   expected_head_event_id: Optional[str]) -> List[str]:
     """THE commit. Append N transitions as ONE transaction: one lock, one compare-and-swap, one
@@ -537,6 +602,28 @@ def append_events(project_root: str, *, transitions: List[Any],
             raise HoldLedgerError(
                 f"the hold ledger cannot be appended to because it cannot be trusted: {reason}. "
                 "Nothing was written.")
+        # ★ APPENDING IS NOT CREATING, and until this refusal existed it was. An ABSENT ledger
+        # reduces to an EMPTY event list, which reduces to OK with a ``None`` head -- and ``None``
+        # is exactly the head a first-time caller supplies. So every check below passed and the
+        # append CREATED the log.
+        #
+        # THAT DEFEATED :func:`bootstrap_hold_ledger`'s whole safety argument. It aborts rather
+        # than derive a partial ledger, on the stated ground that it "can never afterwards
+        # complete a log it partly wrote" -- true of that function, and false of the system,
+        # because its caller records one capability's hold on the very next statement and THAT
+        # created the log. A project whose bootstrap declined to write an understating ledger
+        # ended up with one anyway: present, reducing OK, reporting trustworthy, holding one
+        # capability while its markers held several.
+        #
+        # Understating a hold set is fail-OPEN at a write-authorizing surface. It is masked while
+        # the gate unions this log WITH the markers, and it stops being masked the moment this log
+        # is the authority -- which is the point of establishing it properly instead.
+        if status == STATUS_ABSENT:
+            raise HoldLedgerError(
+                "there is no hold ledger to append to; one must be established first. Nothing "
+                "was written. Creating a log as a side effect of recording a single hold is how "
+                "a ledger comes to understate what is held, so this refuses rather than "
+                "creates -- see establish_ledger.")
         view = _reduce(events)
         if view.status != STATUS_OK:
             raise HoldLedgerError(

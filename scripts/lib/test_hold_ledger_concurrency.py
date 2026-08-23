@@ -67,6 +67,15 @@ class TheLedgerSurvivesREALConcurrentWriters(unittest.TestCase):
         self.root = Path(self._tmp.name)
         self._script = self.root / "_worker.py"
         self._script.write_text(_WORKER.format(lib=str(_AGENTS_LIB)), encoding="utf-8")
+        # ★ THE LEDGER IS ESTABLISHED BEFORE THE RACE, AND THAT IS THE SUBJECT NARROWING RATHER
+        # THAN THE TEST WEAKENING. This file is about N writers APPENDING concurrently -- that
+        # each one's event lands, that the chain stays unbroken, that no id repeats. Previously
+        # the first worker to win the lock also CREATED the log, so the race silently conflated
+        # "who creates" with "who appends next", and a creation race is a different question with
+        # a different answer: exactly one winner and N-1 refusals, not N successes.
+        #
+        # Creation is now its own operation, so the append race is now purely an append race.
+        hl.establish_ledger(str(self.root), initial_holds=[])
 
     def _run_all(self):
         procs = [

@@ -591,7 +591,11 @@ def bootstrap_hold_ledger(root, migration_queue) -> Dict[str, Any]:
             "the pause markers name no operation kind, so there is no hold to derive")
         return report
     try:
-        _hl.append_events(str(root), transitions=transitions, expected_head_event_id=None)
+        # ESTABLISH, never append. Appending against an absent ledger used to CREATE one, so this
+        # derivation and a single per-capability record were the same operation as far as the log
+        # was concerned -- which is how a bootstrap that aborted to avoid understating could be
+        # followed, one statement later, by a log that understated.
+        _hl.establish_ledger(str(root), initial_holds=transitions)
     except Exception as exc:
         report["reason"] = (
             f"deriving the holds failed: {exc!r}. NOTHING was written -- the whole derivation is "

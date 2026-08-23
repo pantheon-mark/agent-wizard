@@ -53,6 +53,44 @@ class Base(unittest.TestCase):
         self.root = Path(self._tmp.name)
 
 
+class EstablishedBase(Base):
+    """A project whose ledger EXISTS and holds nothing.
+
+    ★ THIS BASE EXISTS BECAUSE APPENDING STOPPED CREATING. These classes are about commit
+    semantics -- chaining, batching, compare-and-swap, append-only-ness -- and every one of them
+    used to reach its first append against a project that had no ledger at all, which SILENTLY
+    CREATED one. That was the defect: a log could come into existence as a side effect of
+    recording a single hold, so a derivation that had deliberately aborted rather than understate
+    could be completed one statement later by a different writer.
+
+    An established-and-empty ledger has a ``None`` head, exactly as an absent one reduced to, so
+    every first append in these classes still passes ``expected_head_event_id=None`` unchanged.
+    What changed is that the project now legitimately HAS the authority these tests append to.
+
+    ``Base`` itself is deliberately NOT changed: its own subclasses assert that an ABSENT ledger
+    is not OK and not trustworthy, and establishing one in the shared fixture would delete the
+    distinction those tests exist to hold.
+    """
+
+    def setUp(self):
+        super().setUp()
+        hl.establish_ledger(str(self.root), initial_holds=[])
+        self._established_bytes = (self.root / hl.LEDGER_REL).read_bytes()
+
+    def assertLedgerUnchanged(self, why="a refused write changed the log"):
+        """★ THE ASSERTION THAT REPLACED "the file does not exist", AND IT IS STRICTLY STRONGER.
+
+        These tests assert that a REFUSED write wrote nothing. While appending could create the
+        log, "nothing was written" and "no file exists" were the same observation, so the weaker
+        one was what got asserted. Now that the fixture legitimately HAS a ledger, absence can no
+        longer stand in -- and the honest form turns out to be better: BYTE-IDENTICAL to what was
+        there before the refusal. A file that exists and was rewritten with the same holds would
+        have passed the old check trivially and fails this one.
+        """
+        self.assertEqual((self.root / hl.LEDGER_REL).read_bytes(),
+                         self._established_bytes, why)
+
+
 class TheFourStatusesAreDistinct(Base):
 
     def test_ABSENT_is_not_ok_and_is_not_trustworthy(self):
@@ -200,7 +238,7 @@ class TheTwoQUESTIONSAreTwoFUNCTIONS(Base):
         self.assertEqual(hl.contributing_holds(self.view, "unheld"), ())
 
 
-class Appending(Base):
+class Appending(EstablishedBase):
 
     def test_it_appends_and_chains(self):
         first = hl.append_event(str(self.root), kind=hl.EVENT_HOLD_OPENED, hold_id="h1",
@@ -257,7 +295,7 @@ class Appending(Base):
         with self.assertRaises(hl.HoldLedgerError):
             hl.append_event(str(self.root), kind=hl.EVENT_HOLD_RESOLVED, hold_id="ghost",
                             expected_head_event_id=None)
-        self.assertFalse((self.root / hl.LEDGER_REL).exists(), "a refused append created the log")
+        self.assertLedgerUnchanged("a refused append created the log")
 
     def test_an_unknown_kind_is_refused_before_any_lock_or_write(self):
         with self.assertRaises(hl.HoldLedgerError):
@@ -266,7 +304,7 @@ class Appending(Base):
 
 
 
-class ACauseThatMOVEDIsONETransaction(Base):
+class ACauseThatMOVEDIsONETransaction(EstablishedBase):
     """Resolving the old hold and opening its replacement is ONE commit, not two.
 
     THE FAIL-OPEN THIS FORBIDS. When a cause moves, the recorder resolves the prior hold and
@@ -351,7 +389,7 @@ class ACauseThatMOVEDIsONETransaction(Base):
                          "without its replacement is the fail-open this transaction prevents")
 
 
-class TheBatchCommitIsONEWrite(Base):
+class TheBatchCommitIsONEWrite(EstablishedBase):
     """``append_events`` -- the one commit implementation, exercised directly.
 
     First red here is "the symbol does not exist", which is the correct first red for a function
@@ -384,7 +422,7 @@ class TheBatchCommitIsONEWrite(Base):
     def test_an_EMPTY_batch_is_REFUSED_rather_than_silently_succeeding(self):
         with self.assertRaises(hl.HoldLedgerError):
             hl.append_events(str(self.root), transitions=[], expected_head_event_id=None)
-        self.assertFalse((self.root / hl.LEDGER_REL).exists())
+        self.assertLedgerUnchanged()
 
     def test_a_batch_whose_END_STATE_would_be_malformed_is_refused_ENTIRELY(self):
         """The second transition is illegal, so the FIRST must not land either."""
@@ -393,8 +431,7 @@ class TheBatchCommitIsONEWrite(Base):
                 str(self.root),
                 transitions=[self._open("h1", "c1"), self._open("h1", "c1")],
                 expected_head_event_id=None)
-        self.assertFalse((self.root / hl.LEDGER_REL).exists(),
-                         "a refused batch created the ledger")
+        self.assertLedgerUnchanged("a refused batch created the ledger")
 
     def test_a_STALE_head_refuses_the_WHOLE_batch(self):
         hl.append_events(str(self.root), transitions=[self._open("h1", "c1")],
@@ -431,7 +468,7 @@ class TheBatchCommitIsONEWrite(Base):
 # ---------------------------------------------------------------------------------------------
 
 
-class TheLedgerACTUALLYREFUSESThroughTheRealGate(Base):
+class TheLedgerACTUALLYREFUSESThroughTheRealGate(EstablishedBase):
 
     def setUp(self):
         super().setUp()
@@ -575,15 +612,14 @@ class WhyTheGatesTrustworthyGuardIsBeltAndBraces(Base):
                                  "longer redundant and must now be proven to fire")
 
 
-class TheLedgerItselfRefusesAClasslessHold(Base):
+class TheLedgerItselfRefusesAClasslessHold(EstablishedBase):
 
     def test_appending_an_open_event_with_NO_class_is_refused_and_writes_nothing(self):
         with self.assertRaises(hl.HoldLedgerError):
             hl.append_event(str(self.root), kind=hl.EVENT_HOLD_OPENED, hold_id="h1",
                             expected_head_event_id=None, capability_id="A",
                             hold_class=None, op_kinds=["k1"], cycle_id="c1")
-        self.assertFalse((self.root / hl.LEDGER_REL).exists(),
-                         "a classless hold created the log")
+        self.assertLedgerUnchanged("a classless hold created the log")
 
     def test_appending_an_open_event_with_an_UNRECOGNISED_class_is_refused(self):
         with self.assertRaises(hl.HoldLedgerError):
@@ -599,7 +635,7 @@ class TheLedgerItselfRefusesAClasslessHold(Base):
                             hold_class=hl.HOLD_CONSENT, op_kinds=[], cycle_id="c1")
 
 
-class TheLedgerREFUSESWhatItCannotFaithfullyRecord(Base):
+class TheLedgerREFUSESWhatItCannotFaithfullyRecord(EstablishedBase):
     """Payload validation and event identity. Every case here was found by external review.
 
     The shape common to all of them: the log accepted something it could not faithfully mean,
@@ -620,8 +656,7 @@ class TheLedgerREFUSESWhatItCannotFaithfullyRecord(Base):
                             hold_class=hl.HOLD_INTEGRITY,
                             op_kinds="gmail.labels.modify",
                             cycle_id="c1")
-        self.assertFalse((self.root / hl.LEDGER_REL).exists(),
-                         "a string op_kinds created the log")
+        self.assertLedgerUnchanged("a string op_kinds created the log")
 
     def test_a_NON_LIST_cause_evidence_is_REFUSED_rather_than_reduced_to_its_keys(self):
         with self.assertRaises(hl.HoldLedgerError):
@@ -629,7 +664,7 @@ class TheLedgerREFUSESWhatItCannotFaithfullyRecord(Base):
                             expected_head_event_id=None, capability_id="A",
                             hold_class=hl.HOLD_CONSENT, op_kinds=["k1"], cycle_id="c1",
                             cause_evidence={"cause": "x"})
-        self.assertFalse((self.root / hl.LEDGER_REL).exists())
+        self.assertLedgerUnchanged()
 
     def test_a_BLANK_op_kind_inside_the_list_is_REFUSED(self):
         with self.assertRaises(hl.HoldLedgerError):
@@ -736,7 +771,7 @@ class TheLedgerREFUSESWhatItCannotFaithfullyRecord(Base):
         self.assertEqual([h.hold_id for h in view.holds], ["h2"])
 
 
-class AChangedPAYLOADUnderTheSameCauseMustMoveTheHold(Base):
+class AChangedPAYLOADUnderTheSameCauseMustMoveTheHold(EstablishedBase):
     """Same cause, different enforcement payload: the ledger must not keep the stale one."""
 
     Q = [{"mechanism_id": "alpha", "kind": "acceptance_stale", "status": "pending"}]
@@ -807,7 +842,7 @@ class DerivedIdentityDoesNotDependOnINCIDENTALORDER(Base):
                             "CONTROL: a genuinely different payload must still differ")
 
 
-class ACapabilityMayHaveMORETHANONEHoldAndAllOfThemMustClear(Base):
+class ACapabilityMayHaveMORETHANONEHoldAndAllOfThemMustClear(EstablishedBase):
     """The reducer keys by hold id, so two active holds for one capability are a VALID state.
 
     Found by external review, and the inconsistency was between the model and its callers rather
@@ -869,7 +904,7 @@ class ACapabilityMayHaveMORETHANONEHoldAndAllOfThemMustClear(Base):
         self.assertEqual(sorted(view.holds[0].op_kinds), ["k3"])
 
 
-class TheLogIsAPPENDONLYAndNothingElseAssertedThat(Base):
+class TheLogIsAPPENDONLYAndNothingElseAssertedThat(EstablishedBase):
     """History is the contract, and every other test in this file reads the REDUCED state.
 
     Found by external review, and it is the sharpest of its test findings: an implementation that
