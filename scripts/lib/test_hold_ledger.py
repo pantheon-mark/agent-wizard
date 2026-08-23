@@ -947,5 +947,71 @@ class TheLogIsAPPENDONLYAndNothingElseAssertedThat(Base):
         self.assertIsNotNone(prev)
 
 
+
+class TheHelpersRefuseAnUNTRUSTWORTHYViewRatherThanReturningEmpty(unittest.TestCase):
+    """`union_op_kinds` and `contributing_holds` read `view.holds` directly, and an untrustworthy
+    view carries `holds=()`. So a caller who forgot to check `status` first got an EMPTY union
+    from an UNREADABLE ledger and read it as "nothing is holding anything" — the exact inversion
+    this module's own docstring says the type exists to make impossible to write by accident.
+
+    INSERTED BEFORE THE `__main__` BLOCK ON PURPOSE. Appending after it leaves the class
+    undiscovered when the file is run as a script, which happened once in this cut already.
+
+    NO LIVE CALLER WAS AFFECTED — all three were measured guarded before this was written. This
+    closes the SHAPE, and the last test here is what keeps it from closing anything else: the
+    one route that must NOT become a refusal is a project that predates the ledger module, and
+    that route never reaches these helpers at all.
+    """
+
+    def _view(self, status):
+        return hl.HoldLedgerView(status=status, holds=(), head_event_id=None,
+                                 reason="fixture")
+
+    def test_union_refuses_an_unreadable_view(self):
+        with self.assertRaises(hl.HoldLedgerError):
+            hl.union_op_kinds(self._view(hl.STATUS_UNREADABLE))
+
+    def test_union_refuses_a_malformed_view(self):
+        with self.assertRaises(hl.HoldLedgerError):
+            hl.union_op_kinds(self._view(hl.STATUS_MALFORMED))
+
+    def test_union_refuses_an_ABSENT_view_too_and_that_is_deliberate(self):
+        # ABSENT is not "no holds" — it means this authority has not been established yet, which
+        # the view's own `trustworthy` property already encodes. A caller that wants the legacy
+        # projection must choose it, not receive it by accident from an empty frozenset.
+        with self.assertRaises(hl.HoldLedgerError):
+            hl.union_op_kinds(self._view(hl.STATUS_ABSENT))
+
+    def test_contributing_holds_refuses_the_same_three(self):
+        for status in (hl.STATUS_UNREADABLE, hl.STATUS_MALFORMED, hl.STATUS_ABSENT):
+            with self.subTest(status=status):
+                with self.assertRaises(hl.HoldLedgerError):
+                    hl.contributing_holds(self._view(status), "some.op_kind")
+
+    def test_a_TRUSTWORTHY_view_still_answers(self):
+        # POSITIVE CONTROL. Without it the four refusals above are satisfied by a function that
+        # raises unconditionally, which would brick every reader of a healthy ledger.
+        hold = hl.ActiveHold(hold_id="h1", cycle_id="c1", capability_id="cap",
+                             hold_class=hl.HOLD_CONSENT,
+                             op_kinds=frozenset({"a.b", "c.d"}), cause_evidence=())
+        ok = hl.HoldLedgerView(status=hl.STATUS_OK, holds=(hold,),
+                               head_event_id="e1", reason="")
+        self.assertEqual(hl.union_op_kinds(ok), frozenset({"a.b", "c.d"}))
+        self.assertEqual(hl.contributing_holds(ok, "a.b"), (hold,))
+        self.assertEqual(hl.contributing_holds(ok, "nope"), ())
+
+    def test_the_GATE_is_unaffected_because_it_short_circuits_before_asking(self):
+        # The one live caller on the authorization path checks `trustworthy` and returns an empty
+        # frozenset itself, so it never reaches the raise — and its own `except Exception` arm
+        # would absorb one anyway. This asserts the composed behaviour rather than trusting that
+        # reading, because "no live caller is affected" is the claim this change rests on.
+        import tempfile as _tf
+        with _tf.TemporaryDirectory() as root:
+            sec = Path(root) / "security"
+            sec.mkdir(parents=True, exist_ok=True)
+            (sec / "capability_hold_ledger.json").write_text("{ not json", encoding="utf-8")
+            self.assertEqual(write_gate._ledger_held_op_kinds(root), frozenset())
+
+
 if __name__ == "__main__":
     unittest.main()

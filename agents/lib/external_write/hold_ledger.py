@@ -301,12 +301,45 @@ def active_holds(project_root: str) -> HoldLedgerView:
     return _reduce(events)
 
 
+def _require_trustworthy(view: HoldLedgerView, question: str) -> None:
+    """REFUSE to answer a question about holds from a view that cannot be trusted.
+
+    ★ A SHAPE FIX, NOT A BUG FIX, and the difference is stated so nobody reads this as a
+    discovered fail-open. An untrustworthy view carries ``holds=()``, so a reader that walked it
+    got an EMPTY answer from an UNREADABLE or MALFORMED ledger and could read that as "nothing is
+    holding anything" -- the exact inversion this module's own docstring says
+    :class:`HoldLedgerView` exists to make impossible to write by accident. It said so while
+    leaving the two functions that DO the walking trusting the caller to have checked.
+
+    EVERY live caller was measured guarded before this was added, so nothing was fail-open in
+    practice. What was wrong was the shape: the guarantee depended on each reader remembering,
+    and a shape with no failure mode beats a guard on a shape that has one.
+
+    ``ABSENT`` refuses too, deliberately. It does not mean "no holds"; it means this authority
+    has not been established yet, which is why :attr:`HoldLedgerView.trustworthy` is False for
+    it. A caller that wants the legacy projection in that case must CHOOSE it -- the gate does
+    exactly that, checking the view itself and returning an empty set of its own -- rather than
+    receive it by accident from a helper that answered anyway. That route is a project which
+    predates this module, and turning it into a refusal would brick every one of them.
+    """
+    if not view.trustworthy:
+        raise HoldLedgerError(
+            f"refusing to answer {question} from a hold ledger that cannot be trusted "
+            f"(status {view.status!r}): {view.reason}. An empty answer here would read as "
+            "'nothing is holding anything', which is the opposite of what an unreadable "
+            "ledger means.")
+
+
 def union_op_kinds(view: HoldLedgerView) -> FrozenSet[str]:
     """The COARSE, ATTRIBUTION-FREE union -- what an ordinary write is refused against.
 
     Deliberately takes no capability and returns no attribution. A caller cannot accidentally
     narrow a hold through this function because there is nothing here to narrow it with.
+
+    REFUSES an untrustworthy view rather than returning an empty union -- see
+    :func:`_require_trustworthy`.
     """
+    _require_trustworthy(view, "which operation kinds are held")
     out: set = set()
     for hold in view.holds:
         out.update(hold.op_kinds)
@@ -319,7 +352,11 @@ def contributing_holds(view: HoldLedgerView, op_kind: str) -> Tuple[ActiveHold, 
     A SEPARATE call from :func:`union_op_kinds`, on purpose. This one exposes identity and class,
     and it exists only for the narrowly-authorised exception that may act on them. Keeping the two
     questions in two functions is what stops the ordinary path from reaching the attributed answer.
+
+    REFUSES an untrustworthy view rather than returning an empty tuple -- see
+    :func:`_require_trustworthy`.
     """
+    _require_trustworthy(view, f"which holds contribute {op_kind!r}")
     return tuple(h for h in view.holds if op_kind in h.op_kinds)
 
 
