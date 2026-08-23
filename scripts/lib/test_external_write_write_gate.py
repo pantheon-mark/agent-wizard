@@ -965,16 +965,20 @@ _TRIAL_VALUE_UNSET = object()  # distinct from None, which is itself a value und
 
 
 def _trial_pair_entries(*, with_trial_key, ordinary="bounded_sample",
-                        trial_value=_TRIAL_VALUE_UNSET):
+                        trial_value=_TRIAL_VALUE_UNSET, accepted=False):
     """Two descriptor sets that differ in EXACTLY ONE respect: whether the entry carries the
     additive trial key (and, when it does, what value it holds). Everything else — id, risk
     class, cap, acceptance, the ordinary declaration — is identical, so anything that refuses
     one arm for an unrelated reason refuses BOTH and the paired assertion fails rather than
     passing vacuously."""
-    # Accepted, so the ordinary bounded arm reaches the funnel this helper is about. Acceptance
-    # is one of the things held IDENTICAL across the two arms, so flipping it changes neither
-    # the single-difference property nor what either arm proves.
-    entry = _accepted_entry(accepted=True, declared_test_target=ordinary,
+    # ★ THE DEFAULT IS UNACCEPTED, AND RESTORING IT IS A CORRECTION. It was flipped to True so
+    # the ordinary BOUNDED arm would reach the funnel, and that flip silently removed the
+    # coverage a reviewer then had to point out: the case this helper exists for is an
+    # UNACCEPTED capability whose ordinary declaration is `bounded_sample` and which has ADDED a
+    # trial declaration -- the conjunction that proves `native_undo` stays reachable before
+    # acceptance. With acceptance handed to every arm, that conjunction was never exercised.
+    # Only the callers that ask for the bounded arm pass accepted=True now.
+    entry = _accepted_entry(accepted=accepted, declared_test_target=ordinary,
                             risk_class="irreversible_external", blast_radius_cap=2)
     if with_trial_key:
         entry[write_gate.TRIAL_DECLARATION_KEY] = (
@@ -1047,7 +1051,8 @@ class TestAdditiveTrialDeclaration(unittest.TestCase):
         for with_trial_key in (False, True):
             with self.subTest(with_trial_key=with_trial_key):
                 r, led = self._run(
-                    _trial_pair_entries(with_trial_key=with_trial_key), "bounded_sample")
+                    _trial_pair_entries(with_trial_key=with_trial_key, accepted=True),
+                    "bounded_sample")
                 self.assertPermitted(r, led)
 
         # ★ AND END TO END, through the REAL ordinary entrypoint. Restored after the
@@ -1058,7 +1063,10 @@ class TestAdditiveTrialDeclaration(unittest.TestCase):
         # see a key that broke the ordinary path. Deliberately the ordinary target
         # only: the trial target is not something this entrypoint may name at all now,
         # and that refusal has its own test.
-        entry = _trial_pair_entries(with_trial_key=True)
+        # accepted=True on THIS arm only: it drives the ordinary BOUNDED target end to end, and
+        # a persisting bounded write now needs approval. The unaccepted default stays where it
+        # matters -- the arms above that prove `native_undo` is still reachable before approval.
+        entry = _trial_pair_entries(with_trial_key=True, accepted=True)
         self.assertIn(write_gate.TRIAL_DECLARATION_KEY, entry[0],
                       "the arm below is only about the key if the key is present")
         led = InvocationLedger()
@@ -2506,7 +2514,14 @@ def _a3_gate(target, ds, capability_id, *, surface=BOUND_SURFACE, cap=25):
         bound_surface=(COPY_SURFACE if target == "copy" else surface))
 
 
-class TestTheDiagnosisChangesNoOutcome(unittest.TestCase):
+class TestTheDiagnosisChangesNoOutcomeExceptWhereAcceptanceNowDoes(unittest.TestCase):
+    """★ THE CLASS NAME CARRIES AN EXCEPTION NOW, AND IT HAS TO. It was
+    `TestTheDiagnosisChangesNoOutcome`, and the whole grid below existed to prove that naming
+    each refusal changed WHICH sentence an operator reads and nothing about WHAT is permitted.
+    One row's outcome has since genuinely moved -- a declared-but-unaccepted persisting bounded
+    write now refuses -- so a class asserting "no outcome" while asserting an outcome change is
+    a test suite that misleads its next reader. Renamed rather than left, and the original name
+    is recorded here so the finding it was written for stays findable."""
     """THE BOUND. A3 is a diagnosis change, not an authorization change: the permit/refuse
     outcome of every case in the grid is exactly what the pre-change rule gave, while the
     REASONS differentiate.

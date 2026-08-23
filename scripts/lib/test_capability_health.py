@@ -1851,9 +1851,6 @@ class TestNoConsumerReadsTheKindBlindBypassMap(unittest.TestCase):
             "green over nothing")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class TheSelfHealSaysWhetherItActuallyRan(ReconcileOnReadTestBase):
     """The repair pass that runs before a status read returns a TYPED outcome, and until now
@@ -1943,3 +1940,7 @@ class TheSelfHealSaysWhetherItActuallyRan(ReconcileOnReadTestBase):
             self.assertIs(
                 capability_health.check_capabilities_with_self_heal(self.project_root),
                 sentinel)
+
+
+if __name__ == "__main__":
+    unittest.main()

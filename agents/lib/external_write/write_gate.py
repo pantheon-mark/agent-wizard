@@ -2200,8 +2200,8 @@ def posture_permits_marker_release(op_kinds: Iterable[str], *,
             return PostureVerdict(
                 False, CONDITION_POSTURE_LIVE_BOUNDED_DECLARED,
                 "this capability declares a test surface that writes to the real outside "
-                "system and leaves the change in place, and that surface does not require "
-                "approval. Releasing the pause would open it, so the pause stays.")
+                "system and leaves the change in place. Releasing the pause would open it, so "
+                "the pause stays.")
 
     return PostureVerdict(
         True, None,
@@ -2587,6 +2587,16 @@ def _select_capability_entry(descriptor_set: Sequence[Dict[str, Any]],
                "recorded_risk_classes": recorded})
 
 
+def _entry_is_accepted(entry: Dict[str, Any]) -> bool:
+    """THE one answer to "is this ALREADY-SELECTED descriptor entry accepted?"
+
+    Deliberately takes an entry and not a descriptor set, so asking it cannot re-run a
+    selection. Both live lookups below select ONCE and then ask this; neither infers
+    acceptance from the other's selection, and neither selects twice.
+    """
+    return entry.get("accepted") is True
+
+
 def _covering_entry(descriptor_set: Sequence[Dict[str, Any]], capability_id: Optional[str],
                     risk_class: str) -> _EntrySelection:
     """Return the accepted descriptor entry that COVERS this capability, or which
@@ -2603,7 +2613,7 @@ def _covering_entry(descriptor_set: Sequence[Dict[str, Any]], capability_id: Opt
     selection = _select_capability_entry(descriptor_set, capability_id, risk_class)
     if selection.entry is None:
         return selection
-    if selection.entry.get("accepted") is not True:
+    if not _entry_is_accepted(selection.entry):
         return _EntrySelection(
             condition=CONDITION_CAPABILITY_NOT_ACCEPTED,
             diagnosis=(
@@ -2666,13 +2676,20 @@ def _declared_entry(descriptor_set: Sequence[Dict[str, Any]], capability_id: Opt
     if declared_for_target:
         if not require_accepted:
             return selection
-        # THE ACCEPTANCE DECISION IS NOT RE-IMPLEMENTED HERE. `_covering_entry` owns "is this
-        # entry accepted?" and is asked. The identity+risk join above has already succeeded, so
-        # the ONLY thing that call can add is the acceptance check -- which is why a None entry
-        # from it here means exactly "declared but not accepted" and nothing else.
-        covered = _covering_entry(descriptor_set, capability_id, risk_class)
-        if covered.entry is not None:
-            return covered
+        # ONE SELECTION, and this comment replaces one that was wrong. It read: "`_covering_entry`
+        # owns 'is this entry accepted?' and is asked ... the ONLY thing that call can add is the
+        # acceptance check." Calling `_covering_entry` here ran `_select_capability_entry` a
+        # SECOND time, so on a mutable Sequence the declaration and the acceptance could be
+        # satisfied by DIFFERENT snapshots -- an accepted entry that declares something else
+        # authorizing a target an unaccepted entry declared. Reproduced by a reviewer against a
+        # stateful sequence; the disk loader returns a plain list, so the shipped path was
+        # stable, but the gate's signature accepts any Sequence and the claim was unsound.
+        #
+        # The decision is still not re-implemented: `_entry_is_accepted` is the one answer, and
+        # it takes an ENTRY, so asking it cannot re-select. `_covering_entry` asks the same
+        # function about its own selection.
+        if _entry_is_accepted(entry):
+            return selection
         return _EntrySelection(
             condition=CONDITION_LIVE_BOUNDED_NOT_ACCEPTED,
             diagnosis=(
@@ -2689,9 +2706,13 @@ def _declared_entry(descriptor_set: Sequence[Dict[str, Any]], capability_id: Opt
                 f"not replace the {target!r} target already chosen. 2) Run the trial, which "
                 "makes the change and puts it back and is the only thing that produces the "
                 "evidence approval needs. 3) Take the operator's approval through the "
-                f"acceptance ceremony. 4) The {target!r} run then works. If this capability "
-                "cannot undo its own writes one at a time, the trial will say so, and there "
-                "is no approved route for it to change real data until it can."),
+                f"acceptance ceremony. 4) Ask for the {target!r} run again. Approval is what "
+                "this refusal is about, and it is the only thing these steps remove; a run "
+                "still has to satisfy every other requirement it always had -- a limit on how "
+                "much it may change, and a durable record of how much it has used. If one of "
+                "those is missing the next refusal will name it. If this capability cannot "
+                "undo its own writes one at a time, the trial will say so, and there is no "
+                "approved route for it to change real data until it can."),
             facts={"capability_id": capability_id, "requested_test_target": target})
     declared = entry.get("declared_test_target")
     if isinstance(declared, str) and declared:
