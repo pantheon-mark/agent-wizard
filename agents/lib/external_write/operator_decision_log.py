@@ -258,14 +258,35 @@ class OperatorDecisionView:
         would turn every installed project red on upgrade. A ``CONFLICT`` does not withhold it
         either: one legacy import must not turn a whole project red.
 
-        A LEGACY STORE THAT EXISTS AND CANNOT BE READ DOES withhold it, and that is a second
-        axis rather than a second reading of the first: on the projected path this log is
-        legitimately ABSENT while the store answering is broken, so the envelope alone would
-        report a broken project as a fine one.
+        ★ A BROKEN LEGACY STORE DOES **NOT** WITHHOLD IT, and that is a re-scoping made against
+        a measured precedent rather than a preference. An earlier form of this property returned
+        ``False`` whenever ``source_unreadable`` was set -- a value derived from ONE file. The
+        consuming health surface carries a correction in its own docstring recording that exactly
+        that fold once turned an unrelated, perfectly healthy capability RED, because a one-file
+        value was OR'd into every record, and concluding that a fail-closed check whose input set
+        is one file must not be able to brick a whole project's health read.
+
+        SO THE TWO QUESTIONS ARE SEPARATED RATHER THAN THE FACT DROPPED. The unreadability is
+        reported on :attr:`decision_read_error`, scoped to the surface it is about, and the
+        decision itself still refuses with ``UNREADABLE`` -- a consumer branching on status never
+        sees ``NONE`` for a store it could not read. What is withheld project-wide is withheld
+        only for the object whose scope IS the project: this log.
         """
-        if self.source_unreadable:
-            return False
         return self.envelope_status in (STATUS_OK, STATUS_ABSENT)
+
+    @property
+    def decision_read_error(self) -> bool:
+        """SCOPED: a decision store that exists and could not be read. Report it HERE.
+
+        Deliberately NOT folded into :attr:`normal_status_allowed`. The consuming health surface
+        carries a measured correction saying that exact fold once turned an unrelated, perfectly
+        healthy capability RED, because a value computed from ONE file was OR'd into every record
+        -- and that a fail-closed check whose input set is one file must not be able to brick a
+        whole project's health read. The unreadability is not swallowed; it is reported on the
+        surface it is actually about.
+        """
+        return self.source_unreadable or self.envelope_status in (
+            STATUS_UNREADABLE, STATUS_MALFORMED)
 
     @property
     def is_decided_off(self) -> bool:

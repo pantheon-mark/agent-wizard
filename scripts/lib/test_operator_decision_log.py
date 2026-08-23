@@ -554,9 +554,18 @@ class TheProjectionAnswersUntilTheLogIsEstablished(Base):
         self.assertEqual(view.source, odl.SOURCE_LEGACY)
         self.assertTrue(view.normal_status_allowed)
 
-    def test_an_UNREADABLE_legacy_store_refuses_and_withholds_normal_status(self):
-        """A store that EXISTS and cannot be read is a different fact from an absent log, and
-        the envelope alone cannot express it -- the log is legitimately absent here."""
+    def test_an_UNREADABLE_legacy_store_refuses_at_the_DECISION_and_reports_it_SCOPED(self):
+        """A store that EXISTS and cannot be read is a different fact from an absent log, and the
+        envelope alone cannot express it -- the log is legitimately absent here.
+
+        ★ RETARGETED, NOT WEAKENED, AND THE REASON IS MEASURED ELSEWHERE. This test first
+        asserted that an unreadable legacy store withholds PROJECT-WIDE normal status. The health
+        surface that will consume this view carries a correction in its own docstring saying that
+        exact shape already turned an unrelated, perfectly healthy capability RED, because a
+        one-file value was OR'd into every record -- and that a fail-closed check whose input set
+        is one file must not be able to brick a whole project's health read. So the fact is
+        reported on a SCOPED field, the decision itself still REFUSES, and the project-wide
+        question is left to the conjuncts that can actually answer it."""
         p = Path(self.root) / kd.DECISIONS_REL
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text("{not json", encoding="utf-8")
@@ -564,8 +573,22 @@ class TheProjectionAnswersUntilTheLogIsEstablished(Base):
         self.assertEqual(view.status, odl.DECISION_UNREADABLE)
         self.assertEqual(view.source, odl.SOURCE_LEGACY)
         self.assertTrue(view.source_unreadable)
-        self.assertFalse(view.normal_status_allowed)
+        self.assertTrue(view.decision_read_error,
+                        "the unreadability must be reported on the scoped field")
+        self.assertTrue(view.normal_status_allowed,
+                        "one unreadable file must not withhold the whole project's status")
         self.assertEqual(view.envelope_status, odl.STATUS_ABSENT)
+
+    def test_a_broken_LOG_does_still_withhold_normal_status(self):
+        """POSITIVE CONTROL on the re-scoping: the project-wide withholding is not deleted, it is
+        confined to the object whose scope actually is the project -- this log itself."""
+        self.log_path().parent.mkdir(parents=True, exist_ok=True)
+        self.log_path().write_text("{not json", encoding="utf-8")
+        view = odl.decision_for(self.root, CAP)
+        self.assertEqual(view.status, odl.DECISION_UNREADABLE)
+        self.assertEqual(view.source, odl.SOURCE_LOG)
+        self.assertFalse(view.normal_status_allowed)
+        self.assertTrue(view.decision_read_error)
 
     def test_an_UNREADABLE_reapproval_store_refuses_too(self):
         p = Path(self.root) / ra.REQUESTS_REL
