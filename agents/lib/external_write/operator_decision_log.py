@@ -74,7 +74,7 @@ import sys
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 
 from external_write import durable_write
 
@@ -108,6 +108,9 @@ __all__ = [
     "SOURCE_LOG",
     "SOURCE_LEGACY",
     "decision_for",
+    "project_decisions",
+    "ProjectDecisionsView",
+    "UNAVAILABLE",
     "establish_log",
     "append_events",
     "reduce_for",
@@ -153,6 +156,27 @@ DECISION_CONFLICT = "conflict"
 DECISION_REDECISION_REQUIRED = "redecision_required"
 DECISION_UNREADABLE = "unreadable"
 DECISION_NOT_ESTABLISHED = "not_established"
+
+class _Unavailable:
+    """A value that was ASKED FOR and could not be established.
+
+    Distinct from ``None`` on purpose, and the distinction is the whole reason it exists.
+    ``None`` means "not supplied, do not check this binding", whose disposition is to treat the
+    recorded decision as still binding -- the conservative reading when nobody asked. "Asked, and
+    the current value cannot be computed" has the OPPOSITE conservative reading: the legacy
+    readers either raise or drop the record, so the decision stops binding and the operator is
+    asked again. One value carrying both meanings would make the safe case and the unsafe case
+    indistinguishable at the branch that decides between them.
+    """
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:  # pragma: no cover - diagnostic only
+        return "UNAVAILABLE"
+
+
+#: The one instance. Compared with ``is``, never with ``==``.
+UNAVAILABLE = _Unavailable()
 
 #: Which store answered a read. Named constants rather than bare strings because a consumer
 #: branching on the source is branching on trust, and a typo in a bare string fails open.
@@ -419,7 +443,7 @@ def _direction_of(event: Dict[str, Any]) -> Optional[str]:
 def _reduce_for_capability(events: List[Any], capability_id: str, envelope_status: str,
                            envelope_reason: str, *,
                            current_snapshot_sha256: Optional[str],
-                           current_retrial_event: Optional[str]) -> OperatorDecisionView:
+                           current_retrial_event: Optional[Dict[str, Any]]) -> OperatorDecisionView:
     """REDUCE FIRST, THEN VALIDATE -- and never fall back to an older event.
 
     The reduction is over the whole ordered event list for this capability and yields exactly the
@@ -483,6 +507,15 @@ def _reduce_for_capability(events: List[Any], capability_id: str, envelope_statu
     # --- VALIDATE THE RESULT, and only the result ---------------------------------------------
     if direction == EVENT_BEGIN_REAPPROVAL:
         bound = _digest_field(latest, "authorization_snapshot_sha256")
+        if current_snapshot_sha256 is UNAVAILABLE:
+            return OperatorDecisionView(
+                status=DECISION_REDECISION_REQUIRED, capability_id=capability_id,
+                envelope_status=envelope_status, retrial_cycle_id=cycle,
+                effective_event_id=head_id, capability_head_event_id=head_id,
+                log_head_event_id=log_head,
+                reason=("the authorization this request was bound to cannot be established at "
+                        "all now, so whether the request still binds cannot be shown and the "
+                        "operator decides again"))
         if current_snapshot_sha256 is not None and bound is not None \
                 and current_snapshot_sha256 != bound:
             return OperatorDecisionView(
@@ -494,6 +527,15 @@ def _reduce_for_capability(events: List[Any], capability_id: str, envelope_statu
                         "no longer binds and the operator decides again"))
     else:
         bound_event = latest.get("retrial_event")
+        if current_retrial_event is UNAVAILABLE:
+            return OperatorDecisionView(
+                status=DECISION_REDECISION_REQUIRED, capability_id=capability_id,
+                envelope_status=envelope_status, retrial_cycle_id=cycle,
+                effective_event_id=head_id, capability_head_event_id=head_id,
+                log_head_event_id=log_head,
+                reason=("the re-trial entry this decision was bound to cannot be established at "
+                        "all now, so whether the decision still binds cannot be shown and the "
+                        "operator decides again"))
         if current_retrial_event is not None and bound_event is not None \
                 and current_retrial_event != bound_event:
             return OperatorDecisionView(
@@ -515,7 +557,7 @@ def _reduce_for_capability(events: List[Any], capability_id: str, envelope_statu
 
 def reduce_for(project_root: str, capability_id: str, *,
                current_snapshot_sha256: Optional[str] = None,
-               current_retrial_event: Optional[str] = None) -> OperatorDecisionView:
+               current_retrial_event: Optional[Dict[str, Any]] = None) -> OperatorDecisionView:
     """THE reader. Every consumer calls this and projects the result.
 
     ``current_snapshot_sha256`` and ``current_retrial_event`` are the CURRENT values of the things
@@ -615,7 +657,7 @@ def _legacy_projection(project_root: str, capability_id: str) -> OperatorDecisio
 
 def decision_for(project_root: str, capability_id: str, *,
                  current_snapshot_sha256: Optional[str] = None,
-                 current_retrial_event: Optional[str] = None) -> OperatorDecisionView:
+                 current_retrial_event: Optional[Dict[str, Any]] = None) -> OperatorDecisionView:
     """★ THE ONE READER EVERY CONSUMER CALLS. Nothing else reads a decision store.
 
     The log when it is established; the read-only projection of the two legacy stores when it is
@@ -633,6 +675,125 @@ def decision_for(project_root: str, capability_id: str, *,
     if view.status != DECISION_NOT_ESTABLISHED:
         return view
     return _legacy_projection(project_root, capability_id)
+
+
+class ProjectDecisionsView:
+    """ONE evaluation of every capability that has an operator decision, projected many ways.
+
+    Built because the three consuming questions -- which capabilities are decided off, who still
+    owes a decision, and what the settled records say -- are three DIFFERENT questions that were
+    each answered by their own read. Answering them from one evaluation is what makes it
+    impossible for them to disagree with each other, which is the defect this whole unit exists
+    to close, one layer up from the two stores.
+    """
+
+    __slots__ = ("views", "source", "read_error", "normal_status_allowed", "reason")
+
+    def __init__(self, *, views: Dict[str, OperatorDecisionView], source: str,
+                 read_error: bool, normal_status_allowed: bool, reason: str = "") -> None:
+        self.views = dict(views)
+        self.source = source
+        self.read_error = read_error
+        self.normal_status_allowed = normal_status_allowed
+        self.reason = reason
+
+    @property
+    def decided_off_ids(self) -> "FrozenSet[str]":
+        """The membership question: which capabilities the operator has decided stay off.
+
+        A CONFLICT is NOT in this set, and that is a deliberate behaviour change in the
+        conservative direction. Two records binding at once used to read as a clean settled-off,
+        which suppressed the pending-migration notice for that capability. It now reads as an
+        unresolved decision, so the notice comes back -- nothing becomes green that was not, and
+        something stops being green that should not have been.
+        """
+        return frozenset(cid for cid, v in self.views.items() if v.is_decided_off)
+
+    @property
+    def awaiting_operator_ids(self) -> "FrozenSet[str]":
+        """Capabilities where the operator has something to do: an unresolved conflict, or a
+        decision whose binding moved and must be re-made."""
+        return frozenset(cid for cid, v in self.views.items() if v.awaits_operator)
+
+
+def _current_bindings(project_root: str, capability_id: str):
+    """The CURRENT values the two directions bind to, from the modules that own them.
+
+    Returns ``(retrial_event, snapshot_digest)``, each either the real value or
+    :data:`UNAVAILABLE`. Never ``None``: this function was asked, so "could not establish" is a
+    different answer from "nobody asked" and must not be spelled the same way.
+
+    Both are derived through the owning module's own helpers rather than re-read here. The
+    snapshot builder legitimately REFUSES for a capability whose module it cannot see, and that
+    refusal is read as unavailable rather than swallowed -- which is the same disposition the
+    legacy reader already takes for it.
+    """
+    from external_write import capability_keep_disabled as _kd
+
+    try:
+        event = _kd.retrial_event_of(_kd.retrial_entry_for(project_root, capability_id))
+        event = event if event is not None else UNAVAILABLE
+    except _kd.CapabilityKeepDisabledError:
+        event = UNAVAILABLE
+    try:
+        digest = _kd.snapshot_digest(
+            _kd.authorization_snapshot(project_root, capability_id))
+    except _kd.CapabilityKeepDisabledError:
+        digest = UNAVAILABLE
+    return event, digest
+
+
+def project_decisions(project_root: str) -> ProjectDecisionsView:
+    """Evaluate every capability that has a decision, ONCE, and let consumers project it.
+
+    THE CANDIDATE POPULATION IS DERIVED, NEVER ENUMERATED HERE. From the log's own events when it
+    is established; from the two legacy readers' BOUND output when it is not. A capability present
+    in neither source has no decision to report, so it is absent rather than listed as undecided --
+    an enumeration of every capability in the project would be a list of things this authority has
+    nothing to say about.
+
+    AN UNREADABLE LOG ENUMERATES NOTHING AND SAYS SO. It must never read as "nothing decided",
+    which is the direction that hides a decision the operator owes.
+    """
+    status, events, reason = _read_envelope(project_root)
+
+    if status in (STATUS_UNREADABLE, STATUS_MALFORMED):
+        return ProjectDecisionsView(
+            views={}, source=SOURCE_LOG, read_error=True,
+            normal_status_allowed=False, reason=reason)
+
+    if status == STATUS_OK:
+        candidates = sorted({e["capability_id"] for e in events
+                             if isinstance(e, dict)
+                             and isinstance(e.get("capability_id"), str)
+                             and e["capability_id"].strip()})
+        views = {}
+        for cid in candidates:
+            event, digest = _current_bindings(project_root, cid)
+            views[cid] = _reduce_for_capability(
+                events, cid, status, reason,
+                current_snapshot_sha256=digest, current_retrial_event=event)
+        return ProjectDecisionsView(
+            views=views, source=SOURCE_LOG, read_error=False, normal_status_allowed=True)
+
+    # --- the log is ABSENT: project the two legacy stores, read-only -----------------------
+    from external_write import capability_keep_disabled as _kd
+    from external_write import capability_reapproval as _ra
+    try:
+        settled = _kd.settled_capability_decisions(project_root)
+        requests = _ra.reapproval_requests(project_root)
+    except (_kd.CapabilityKeepDisabledError, _ra.CapabilityReapprovalError) as exc:
+        # SCOPED, not project-wide. The consuming surface's own correction records that a
+        # one-file value OR'd into every record turned an unrelated healthy capability red.
+        return ProjectDecisionsView(
+            views={}, source=SOURCE_LEGACY, read_error=True,
+            normal_status_allowed=True,
+            reason=f"a decision store exists and cannot be read: {exc}")
+
+    candidates = sorted(set(settled) | set(requests))
+    return ProjectDecisionsView(
+        views={cid: _legacy_projection(project_root, cid) for cid in candidates},
+        source=SOURCE_LEGACY, read_error=False, normal_status_allowed=True)
 
 
 def _validated_transition(t: Any) -> Dict[str, Any]:
@@ -670,10 +831,19 @@ def _validated_transition(t: Any) -> Dict[str, Any]:
         # THE ASYMMETRY IS LOAD-BEARING. This act binds to the re-trial EVENT; its sibling binds to
         # the whole authorization snapshot. Dropping either binding would record the decision and
         # lose the thing that makes it stop binding when the world moves.
-        if not (isinstance(t.get("retrial_event"), str) and t["retrial_event"].strip()):
+        #
+        # ★ AND THE EVENT IS A MAPPING, NOT A STRING. This check demanded a string in the first
+        # version of this module, and every fixture supplied one -- so the pair was consistent and
+        # wrong together, with a green suite. The module that OWNS re-trial entries derives the
+        # event as ``{mechanism_id, kind, requested_at}``, its record stores that mapping under
+        # this exact key, and its own reader type-checks it with ``isinstance(..., dict)``. A
+        # string would have refused every real caller. The shape is taken from the governing
+        # surface rather than from what was convenient to write a test with.
+        event = t.get("retrial_event")
+        if not (isinstance(event, dict) and event):
             raise OperatorDecisionLogError(
-                "a keep-disabled decision must name the re-trial event it settles; nothing was "
-                "written")
+                "a keep-disabled decision must name the re-trial event it settles, as the "
+                "non-empty mapping the re-trial entry derives; nothing was written")
     elif kind == EVENT_BEGIN_REAPPROVAL:
         digest = t.get("authorization_snapshot_sha256")
         if not (isinstance(digest, str) and digest.strip()):
@@ -865,7 +1035,7 @@ def _assert_readable_end_state(candidate: List[Dict[str, Any]]) -> None:
 def append_events(project_root: str, *, transitions: List[Any],
                   expected_capability_head_event_id: Optional[str],
                   current_snapshot_sha256: Optional[str] = None,
-                  current_retrial_event: Optional[str] = None) -> List[str]:
+                  current_retrial_event: Optional[Dict[str, Any]] = None) -> List[str]:
     """THE commit. One lock, one compare-and-swap, one durable write.
 
     THE COMPARE-AND-SWAP IS PER CAPABILITY, and that is the whole point of it. A global log head

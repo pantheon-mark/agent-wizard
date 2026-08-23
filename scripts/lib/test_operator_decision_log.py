@@ -49,8 +49,16 @@ CAP = "inbox_management"
 OTHER = "upkeep_digest"
 
 
-def _keep_disabled(cycle="cyc-1", retrial_event="withdrawn-2026-08-01", event_id=None):
+#: The shape the module that OWNS re-trial entries derives, spelled the way it spells it. Every
+#: fixture here uses it, because a fixture of a shape the real record does not carry is how this
+#: file once agreed with a validator that would have refused every real caller.
+def _real_retrial_event(requested_at="2026-08-01T00:00:00Z"):
+    return {"mechanism_id": CAP, "kind": "acceptance_repudiated", "requested_at": requested_at}
+
+
+def _keep_disabled(cycle="cyc-1", retrial_event=None, event_id=None):
     """A requested KEEP_DISABLED transition. Binds to the retrial EVENT, per the asymmetry."""
+    retrial_event = _real_retrial_event() if retrial_event is None else retrial_event
     t = {
         "kind": odl.EVENT_KEEP_DISABLED,
         "capability_id": CAP,
@@ -226,8 +234,11 @@ class AnInvalidatedLatestEventNeverRevivesAnOlderOne(Base):
         self.assertEqual(view.status, odl.DECISION_REDECISION_REQUIRED)
 
     def test_a_keep_disabled_whose_retrial_event_moved_is_REDECISION_REQUIRED(self):
-        self.establish([_keep_disabled(cycle="cyc-1", retrial_event="withdrawn-2026-08-01")])
-        view = odl.reduce_for(self.root, CAP, current_retrial_event="stale-2026-08-20")
+        self.establish([_keep_disabled(
+            cycle="cyc-1", retrial_event=_real_retrial_event("2026-08-01T00:00:00Z"))])
+        view = odl.reduce_for(
+            self.root, CAP,
+            current_retrial_event=_real_retrial_event("2026-08-20T00:00:00Z"))
         self.assertEqual(view.status, odl.DECISION_REDECISION_REQUIRED)
 
     def test_an_INVALIDATED_reapproval_does_NOT_revive_an_earlier_keep_disabled(self):
@@ -661,6 +672,222 @@ class TheProjectionComposesTheTwoBoundReadersWithoutRederivingBinding(Base):
     def test_a_decision_for_ANOTHER_capability_does_not_project_onto_this_one(self):
         self._patch({OTHER: {"schema": "kd", "capability_id": OTHER}}, {})
         self.assertEqual(odl.decision_for(self.root, CAP).status, odl.DECISION_NONE)
+
+
+
+# ---------------------------------------------------------------------------
+# THE BOUND VALUE'S SHAPE IS THE REAL RECORD'S SHAPE, NOT A FIXTURE'S
+# ---------------------------------------------------------------------------
+
+class TheRetrialEventIsTheSHAPETheRealRecordCarries(Base):
+    """A keep-disabled decision binds to the re-trial EVENT, and that event is a MAPPING.
+
+    ★ THIS CLASS EXISTS BECAUSE THE FIRST VERSION OF THIS MODULE REQUIRED A STRING, and every
+    fixture in this file supplied one, so the pair was consistent and wrong together. The
+    governing surface is not the fixture: the module that owns re-trial entries derives the
+    event as ``{mechanism_id, kind, requested_at}``, its record stores that mapping under
+    exactly this key, and its own reader type-checks it with ``isinstance(..., dict)``. A
+    validator demanding a string would have refused every real caller -- the mechanism would
+    have been unusable at the only call site that matters, with a green suite.
+    """
+
+    def _real_shaped_event(self, requested_at="2026-08-01T00:00:00Z"):
+        """The shape the owning module derives, spelled the way it spells it."""
+        return {"mechanism_id": CAP, "kind": "acceptance_repudiated",
+                "requested_at": requested_at}
+
+    def test_a_keep_disabled_decision_ACCEPTS_the_real_mapping_shaped_event(self):
+        self.establish()
+        t = _keep_disabled()
+        t["retrial_event"] = self._real_shaped_event()
+        odl.append_events(self.root, transitions=[t],
+                          expected_capability_head_event_id=None)
+        self.assertEqual(odl.reduce_for(self.root, CAP).status, odl.DECISION_KEEP_DISABLED)
+
+    def test_the_binding_check_compares_MAPPINGS_and_a_moved_event_invalidates(self):
+        t = _keep_disabled()
+        t["retrial_event"] = self._real_shaped_event("2026-08-01T00:00:00Z")
+        self.establish([t])
+        moved = self._real_shaped_event("2026-08-20T00:00:00Z")
+        view = odl.reduce_for(self.root, CAP, current_retrial_event=moved)
+        self.assertEqual(view.status, odl.DECISION_REDECISION_REQUIRED)
+
+    def test_an_UNCHANGED_mapping_still_binds(self):
+        """POSITIVE CONTROL: the mapping comparison must not invalidate everything."""
+        same = self._real_shaped_event()
+        t = _keep_disabled()
+        t["retrial_event"] = same
+        self.establish([t])
+        view = odl.reduce_for(self.root, CAP, current_retrial_event=dict(same))
+        self.assertEqual(view.status, odl.DECISION_KEEP_DISABLED)
+
+    def test_a_retrial_event_that_is_NOT_a_mapping_is_refused(self):
+        """A string was what this module used to demand. It is now refused, because a string
+        cannot be the event the owning module derives and accepting one would record a decision
+        bound to something that does not exist."""
+        self.establish()
+        t = _keep_disabled()
+        t["retrial_event"] = "withdrawn-2026-08-01"
+        with self.assertRaises(odl.OperatorDecisionLogError) as ctx:
+            odl.append_events(self.root, transitions=[t],
+                              expected_capability_head_event_id=None)
+        self.assertIn("re-trial event", str(ctx.exception).lower())
+
+
+
+# ---------------------------------------------------------------------------
+# "NOT ASKED" AND "ASKED AND UNANSWERABLE" MUST NOT BOTH BE None
+# ---------------------------------------------------------------------------
+
+class AnUNESTABLISHABLEBindingDoesNotBind(Base):
+    """The conservative direction, taken from what the legacy readers already do.
+
+    When the current value a decision binds to cannot be computed at all -- an unreadable queue,
+    a capability module that is gone -- the legacy reader RAISES or reads it as "does not bind",
+    so the decision drops out and the operator is asked again. ``None`` already means "not
+    supplied, do not check", which is the OPPOSITE disposition, so a second meaning on the same
+    value would make the safe case and the unsafe case indistinguishable. A typed sentinel keeps
+    them apart.
+    """
+
+    def test_an_unestablishable_snapshot_makes_a_reapproval_stop_binding(self):
+        """★ THE REASON IS ASSERTED, NOT JUST THE STATUS, and that is a measured correction.
+
+        A mutation removing the sentinel branch left this test GREEN, because the ordinary
+        inequality check below it also refuses -- a sentinel compares unequal to any digest, so
+        it lands in the "the value moved" branch by accident. Two guards, one outcome, and the
+        status alone cannot tell which one answered. The sentinel branch says something the
+        other cannot: the value cannot be established AT ALL, which is a different thing to tell
+        an operator than "it changed". Asserting the reason is what makes its own contribution
+        falsifiable."""
+        self.establish([_begin_reapproval(cycle="cyc-1", digest="a" * 64)])
+        view = odl.reduce_for(self.root, CAP, current_snapshot_sha256=odl.UNAVAILABLE)
+        self.assertEqual(view.status, odl.DECISION_REDECISION_REQUIRED)
+        self.assertIn("cannot be established at all", view.reason)
+
+    def test_an_unestablishable_retrial_event_makes_a_keep_disabled_stop_binding(self):
+        """The other half, asserted the same way and for the same reason."""
+        self.establish([_keep_disabled(cycle="cyc-1")])
+        view = odl.reduce_for(self.root, CAP, current_retrial_event=odl.UNAVAILABLE)
+        self.assertEqual(view.status, odl.DECISION_REDECISION_REQUIRED)
+        self.assertIn("cannot be established at all", view.reason)
+
+    def test_a_value_that_MOVED_says_so_instead__the_two_refusals_are_distinguishable(self):
+        """POSITIVE CONTROL on the assertion above: the ordinary invalidation must NOT claim the
+        value was unestablishable, or the two guards would be indistinguishable in the other
+        direction too."""
+        self.establish([_begin_reapproval(cycle="cyc-1", digest="a" * 64)])
+        view = odl.reduce_for(self.root, CAP, current_snapshot_sha256="b" * 64)
+        self.assertEqual(view.status, odl.DECISION_REDECISION_REQUIRED)
+        self.assertNotIn("cannot be established at all", view.reason)
+        self.assertIn("has changed", view.reason)
+
+    def test_NOT_SUPPLIED_still_means_do_not_check(self):
+        """POSITIVE CONTROL: the sentinel must not collapse into None's meaning."""
+        self.establish([_keep_disabled(cycle="cyc-1")])
+        self.assertEqual(odl.reduce_for(self.root, CAP).status, odl.DECISION_KEEP_DISABLED)
+        self.assertIsNot(odl.UNAVAILABLE, None)
+
+
+# ---------------------------------------------------------------------------
+# ONE PROJECT-WIDE EVALUATION, PROJECTED MANY WAYS
+# ---------------------------------------------------------------------------
+
+class OneEvaluationProjectedManyWays(Base):
+    """The three consuming questions are answered from ONE evaluation, so they cannot disagree.
+
+    The candidate population is derived, never enumerated by hand: from the log's own events when
+    it is established, and from the two legacy readers' BOUND output when it is not. A capability
+    present in neither source has no decision to report, which is why it is absent rather than
+    listed as undecided."""
+
+    def _queue_a_matching_retrial_entry(self, requested_at="2026-08-01T00:00:00Z"):
+        """A re-trial queue entry of the family the owning module's own predicate accepts.
+
+        Built with a ``kind`` and NO ``writer_relpath``, which is what that predicate declares a
+        canonical-capability entry of this family to be -- taken from its contract rather than
+        guessed from a shape."""
+        q = Path(self.root) / "agents" / "handoffs" / "pending_migrations.json"
+        q.parent.mkdir(parents=True, exist_ok=True)
+        q.write_text(json.dumps([{
+            "mechanism_id": CAP, "kind": "acceptance_repudiated",
+            "requested_at": requested_at,
+        }]), encoding="utf-8")
+
+    def test_the_decided_off_set_is_what_the_membership_question_needs(self):
+        self._queue_a_matching_retrial_entry()
+        self.establish([_keep_disabled()])
+        p = odl.project_decisions(self.root)
+        self.assertEqual(p.decided_off_ids, frozenset({CAP}))
+        self.assertFalse(p.read_error)
+
+    def test_a_decision_with_NO_queue_entry_does_NOT_count_as_decided_off(self):
+        """★ THE SAME DISPOSITION THE LEGACY READER ALREADY TAKES, and it is why the sentinel
+        exists. That reader requires a CURRENT entry and drops the record when there is none, so
+        a decision whose entry has gone cannot be shown to still bind. Reporting it as settled
+        would present consent whose subject no longer exists."""
+        self.establish([_keep_disabled()])
+        p = odl.project_decisions(self.root)
+        self.assertNotIn(CAP, p.decided_off_ids)
+        self.assertEqual(p.views[CAP].status, odl.DECISION_REDECISION_REQUIRED)
+
+    def test_a_decision_whose_queue_entry_MOVED_does_not_count_either(self):
+        """POSITIVE CONTROL against the test above: an entry that EXISTS but names a different
+        event is a different refusal from an entry that is absent, and both must refuse."""
+        self._queue_a_matching_retrial_entry("2026-08-20T00:00:00Z")
+        self.establish([_keep_disabled()])
+        p = odl.project_decisions(self.root)
+        self.assertNotIn(CAP, p.decided_off_ids)
+        self.assertEqual(p.views[CAP].status, odl.DECISION_REDECISION_REQUIRED)
+
+    def test_a_CONFLICT_is_NOT_in_the_decided_off_set_and_IS_awaiting_the_operator(self):
+        """★ THE BEHAVIOUR CHANGE, AND IT IS THE CONSERVATIVE DIRECTION. Two records binding at
+        once used to read as a clean settled-off, which suppressed the pending-migration notice.
+        It now reads as an unresolved decision, so the notice comes back."""
+        self.establish([odl.legacy_conflict_event(
+            capability_id=CAP,
+            keep_disabled_record={}, keep_disabled_sha256="a" * 64,
+            reapproval_record={}, reapproval_sha256="b" * 64)])
+        p = odl.project_decisions(self.root)
+        self.assertNotIn(CAP, p.decided_off_ids)
+        self.assertIn(CAP, p.awaiting_operator_ids)
+
+    def test_the_candidate_population_comes_from_the_LOGs_own_events(self):
+        t = dict(_keep_disabled())
+        t["capability_id"] = OTHER
+        self.establish([_keep_disabled(), t])
+        p = odl.project_decisions(self.root)
+        self.assertEqual(set(p.views), {CAP, OTHER})
+
+    def test_an_UNREADABLE_log_reports_read_error_and_enumerates_NOTHING(self):
+        """It must never read as "nothing decided" -- that is the direction that hides a
+        decision the operator owes."""
+        self.log_path().parent.mkdir(parents=True, exist_ok=True)
+        self.log_path().write_text("{not json", encoding="utf-8")
+        p = odl.project_decisions(self.root)
+        self.assertTrue(p.read_error)
+        self.assertEqual(p.decided_off_ids, frozenset())
+        self.assertEqual(p.views, {})
+        self.assertFalse(p.normal_status_allowed)
+
+    def test_with_no_log_the_population_comes_from_the_two_LEGACY_readers(self):
+        orig = (kd.settled_capability_decisions, ra.reapproval_requests)
+
+        def restore():
+            kd.settled_capability_decisions, ra.reapproval_requests = orig
+        self.addCleanup(restore)
+        kd.settled_capability_decisions = lambda root: {CAP: {"schema": "kd"}}
+        ra.reapproval_requests = lambda root: {OTHER: {"schema": "ra"}}
+        p = odl.project_decisions(self.root)
+        self.assertEqual(set(p.views), {CAP, OTHER})
+        self.assertEqual(p.decided_off_ids, frozenset({CAP}))
+        self.assertEqual(p.source, odl.SOURCE_LEGACY)
+
+    def test_an_empty_project_enumerates_nothing_without_erroring(self):
+        p = odl.project_decisions(self.root)
+        self.assertEqual(p.views, {})
+        self.assertFalse(p.read_error)
+        self.assertTrue(p.normal_status_allowed)
 
 
 if __name__ == "__main__":
