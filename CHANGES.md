@@ -12,6 +12,35 @@ Entries appear newest-first.
 
 ---
 
+## Standing corrections
+
+Sentences in the dated entries below are the record of what was said at the time and are **never
+edited**. Where a later change made one of them untrue, the correction is recorded here, with the
+date it was made and the wording it corrects, so a reader who finds the old sentence can see that
+it has been overtaken rather than discovering it the hard way.
+
+### 2026-08-23 — a capped test on your real data now needs your approval FIRST
+
+**Corrects:** the `v0.10.1` entry of 2026-07-05, which reads *"it can now safely test it two new
+ways **before you accept it** — a small, capped batch on your real data (with a proven undo path),
+or a preview run that changes nothing at all."*
+
+**What is true now.** The **preview run that changes nothing** is unchanged and still needs no
+approval. The **small, capped batch on your real data** does: it writes to your real records, and
+a capped batch of real writes is still real writes. It now requires the capability to be approved,
+exactly as an ordinary live change does.
+
+**What this does not change.** A capped batch is still **capped** — the limit and your per-item
+approval bound it, and that bound is why it stays available at all rather than being withdrawn.
+The way to earn approval is unchanged and it is the supervised undo-and-put-back run, which is the
+route that was always intended to come first.
+
+**Why the correction rather than an edit.** The original sentence was true when it was published,
+and this file is the record of what your system told you. Rewriting it would remove the evidence
+that the behaviour changed.
+
+---
+
 ## 2026-08-17 — a capability that was switched off and waiting can now be settled instead of sitting on your list forever, and an ordinary live write can no longer wear a supervised trial's name (v0.25.0)
 
 **Public-facing change:** This release is about two things. What a capability must provide is now written down in one place and read by one reader, and a capability that is switched off and waiting is now something you can *settle* rather than something you are stuck with.
