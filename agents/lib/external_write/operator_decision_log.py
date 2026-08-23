@@ -105,6 +105,9 @@ __all__ = [
     "DECISION_REDECISION_REQUIRED",
     "DECISION_UNREADABLE",
     "DECISION_NOT_ESTABLISHED",
+    "SOURCE_LOG",
+    "SOURCE_LEGACY",
+    "decision_for",
     "establish_log",
     "append_events",
     "reduce_for",
@@ -150,6 +153,11 @@ DECISION_CONFLICT = "conflict"
 DECISION_REDECISION_REQUIRED = "redecision_required"
 DECISION_UNREADABLE = "unreadable"
 DECISION_NOT_ESTABLISHED = "not_established"
+
+#: Which store answered a read. Named constants rather than bare strings because a consumer
+#: branching on the source is branching on trust, and a typo in a bare string fails open.
+SOURCE_LOG = "log"
+SOURCE_LEGACY = "legacy"
 
 #: The command an operator runs to resolve an imported conflict. Named here as one constant
 #: because the rendered string and the parser must not spell it twice.
@@ -198,7 +206,7 @@ class OperatorDecisionView:
     __slots__ = (
         "status", "capability_id", "retrial_cycle_id", "effective_event_id",
         "capability_head_event_id", "log_head_event_id", "envelope_status", "reason",
-        "resolution_command", "evidence",
+        "resolution_command", "evidence", "source", "source_unreadable",
     )
 
     def __init__(self, *, status: str, capability_id: str, envelope_status: str,
@@ -208,7 +216,9 @@ class OperatorDecisionView:
                  log_head_event_id: Optional[str] = None,
                  reason: str = "",
                  resolution_command: Optional[str] = None,
-                 evidence: Optional[Dict[str, Any]] = None) -> None:
+                 evidence: Optional[Dict[str, Any]] = None,
+                 source: str = SOURCE_LOG,
+                 source_unreadable: bool = False) -> None:
         self.status = status
         self.capability_id = capability_id
         self.envelope_status = envelope_status
@@ -219,6 +229,15 @@ class OperatorDecisionView:
         self.reason = reason
         self.resolution_command = resolution_command
         self.evidence = dict(evidence or {})
+        #: Which store answered. ``legacy`` means this log is not established here and the
+        #: answer was PROJECTED read-only from the two pre-existing stores. Recorded on the view
+        #: so no consumer has to infer it, and so a surface that must not act on a projection
+        #: can tell without re-reading anything.
+        self.source = source
+        #: A store that EXISTS and could not be read. Distinct from ``envelope_status`` because
+        #: on the legacy path the log is legitimately ABSENT while a legacy store is broken --
+        #: two different objects, and collapsing them would report a broken project as a fine one.
+        self.source_unreadable = source_unreadable
 
     @property
     def trustworthy(self) -> bool:
@@ -238,7 +257,14 @@ class OperatorDecisionView:
         -- every project installed before this log existed has an absent one, and withholding there
         would turn every installed project red on upgrade. A ``CONFLICT`` does not withhold it
         either: one legacy import must not turn a whole project red.
+
+        A LEGACY STORE THAT EXISTS AND CANNOT BE READ DOES withhold it, and that is a second
+        axis rather than a second reading of the first: on the projected path this log is
+        legitimately ABSENT while the store answering is broken, so the envelope alone would
+        report a broken project as a fine one.
         """
+        if self.source_unreadable:
+            return False
         return self.envelope_status in (STATUS_OK, STATUS_ABSENT)
 
     @property
@@ -485,6 +511,107 @@ def reduce_for(project_root: str, capability_id: str, *,
         events, capability_id, status, reason,
         current_snapshot_sha256=current_snapshot_sha256,
         current_retrial_event=current_retrial_event)
+
+
+def _legacy_projection(project_root: str, capability_id: str) -> OperatorDecisionView:
+    """PROJECT the two pre-existing stores, READ-ONLY, while this log is not established.
+
+    WHY A PROJECTION AND NOT A LAZY MIGRATION. Writing the log on a status read is a crash
+    window: a read is the most frequent path there is, and a half-written authority created by
+    one is permanent, since this module never merges into a log whose head it did not read.
+    Migration is an explicit act; this is what answers until it happens.
+
+    IT RE-DERIVES NO BINDING. Both legacy readers already apply their own -- the terminal
+    decision binds to the re-trial event, the request binds to the whole authorization snapshot
+    -- and both RAISE on a store that exists and cannot be read. So this composes their bound
+    answers rather than reimplementing the two binding rules, which would be two more copies of
+    a decision that already has exactly one implementation each.
+
+    ONE SEMANTIC DIFFERENCE FROM THE LOG, AND IT IS THE LOG THAT IS BETTER. A legacy record that
+    has stopped binding simply does not appear in its reader's output, so it projects as "nothing
+    decided" -- the invalidation is silent. The log RETAINS the event and reports
+    ``REDECISION_REQUIRED``, which is why that state exists. This function cannot recover what
+    the old stores never kept, and it does not pretend to.
+    """
+    from external_write import capability_keep_disabled as _kd
+    from external_write import capability_reapproval as _ra
+
+    try:
+        settled = _kd.settled_capability_decisions(project_root)
+    except _kd.CapabilityKeepDisabledError as exc:
+        return OperatorDecisionView(
+            status=DECISION_UNREADABLE, capability_id=capability_id,
+            envelope_status=STATUS_ABSENT, source=SOURCE_LEGACY, source_unreadable=True,
+            reason=("this project's record of switched-off decisions exists and cannot be read, "
+                    f"so what the operator decided cannot be established: {exc}"))
+    try:
+        requests = _ra.reapproval_requests(project_root)
+    except _ra.CapabilityReapprovalError as exc:
+        return OperatorDecisionView(
+            status=DECISION_UNREADABLE, capability_id=capability_id,
+            envelope_status=STATUS_ABSENT, source=SOURCE_LEGACY, source_unreadable=True,
+            reason=("this project's record of re-approval requests exists and cannot be read, "
+                    f"so what the operator decided cannot be established: {exc}"))
+
+    kd_record = settled.get(capability_id)
+    ra_record = requests.get(capability_id)
+
+    if kd_record is not None and ra_record is not None:
+        # BOTH BIND. This is the state the two stores could reach and neither could see. It is
+        # reported unordered, because the stores carry no reliable total order and one of them
+        # REPLACES its per-capability record on every write, so no history exists to recover one
+        # from -- and the restrictive branch is terminal with no programmatic reversal, so
+        # picking it from ambiguous evidence would be a machine making an irreversible decision
+        # about the one thing the ambiguity is.
+        kd_digest = _kd.snapshot_digest(kd_record)
+        ra_digest = _kd.snapshot_digest(ra_record)
+        return OperatorDecisionView(
+            status=DECISION_CONFLICT, capability_id=capability_id,
+            envelope_status=STATUS_ABSENT, source=SOURCE_LEGACY,
+            resolution_command=_render_resolution_command(
+                capability_id, kd_digest, ra_digest),
+            reason=("two opposed decisions are on file for this capability and neither can be "
+                    "shown to have come first, so the operator decides which one stands"),
+            evidence={"keep_disabled_sha256": kd_digest, "reapproval_sha256": ra_digest})
+
+    if kd_record is not None:
+        return OperatorDecisionView(
+            status=DECISION_KEEP_DISABLED, capability_id=capability_id,
+            envelope_status=STATUS_ABSENT, source=SOURCE_LEGACY,
+            evidence={"kind": EVENT_KEEP_DISABLED,
+                      "source_sha256": _kd.snapshot_digest(kd_record)})
+    if ra_record is not None:
+        return OperatorDecisionView(
+            status=DECISION_REAPPROVAL_REQUESTED, capability_id=capability_id,
+            envelope_status=STATUS_ABSENT, source=SOURCE_LEGACY,
+            evidence={"kind": EVENT_BEGIN_REAPPROVAL,
+                      "source_sha256": _kd.snapshot_digest(ra_record)})
+    return OperatorDecisionView(
+        status=DECISION_NONE, capability_id=capability_id,
+        envelope_status=STATUS_ABSENT, source=SOURCE_LEGACY,
+        reason="no operator decision is on file for this capability")
+
+
+def decision_for(project_root: str, capability_id: str, *,
+                 current_snapshot_sha256: Optional[str] = None,
+                 current_retrial_event: Optional[str] = None) -> OperatorDecisionView:
+    """★ THE ONE READER EVERY CONSUMER CALLS. Nothing else reads a decision store.
+
+    The log when it is established; the read-only projection of the two legacy stores when it is
+    not. A consumer never chooses between them and never sees a raw record: the view carries
+    ``source`` so a surface that must not act on a projection can tell, without re-reading
+    anything and without a second implementation of the choice.
+
+    Both paths answer the SAME QUESTION with the SAME TYPE, which is the whole point. The defect
+    this closes was not that either store was wrong -- each was right about its own half. It was
+    that two surfaces asked two different halves and neither knew the other existed.
+    """
+    view = reduce_for(project_root, capability_id,
+                      current_snapshot_sha256=current_snapshot_sha256,
+                      current_retrial_event=current_retrial_event)
+    if view.status != DECISION_NOT_ESTABLISHED:
+        return view
+    return _legacy_projection(project_root, capability_id)
 
 
 def _validated_transition(t: Any) -> Dict[str, Any]:

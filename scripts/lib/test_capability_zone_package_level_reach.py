@@ -77,7 +77,16 @@ _KNOWN_PACKAGE_LEVEL_REACHES = {
     # a stdlib-only sibling in this same zone that holds no state. Listed because the rule
     # governs the FORM; recorded as low-risk because the alternative was a second copy of a
     # durability contract, which the standing single-implementation rule forbids outright.
-    "operator_decision_log.py": frozenset({"durable_write"}),
+    #
+    # ★ THE OTHER TWO EDGES ARE THE SAME CLASS AS THE ENTRY ABOVE THAT ALSO REACHES THEM, and
+    # they are function-local imports rather than module-scope ones -- which this measurement
+    # catches anyway, because it walks the whole tree rather than reading the header. Both are
+    # reached READ-ONLY, for two things: each store's declared relative path, and each store's
+    # own already-bound reader. Re-spelling either would be a second copy of a location decision
+    # and a second copy of a binding rule -- two implementations of decisions that have exactly
+    # one each today. The reach is the cheaper of the two prices.
+    "operator_decision_log.py": frozenset(
+        {"durable_write", "capability_keep_disabled", "capability_reapproval"}),
 }
 
 
@@ -131,7 +140,7 @@ class ThePackageLevelBypassDoesNotWidenSilently(unittest.TestCase):
         """The set comparison above already covers this. The count is a second, cheaper signal —
         and it is stated so a reader of a failure sees the size move, not only the membership."""
         total = sum(len(v) for v in _KNOWN_PACKAGE_LEVEL_REACHES.values())
-        self.assertEqual(total, 7, "the baseline's own edge count moved; re-measure and re-record")
+        self.assertEqual(total, 9, "the baseline's own edge count moved; re-measure and re-record")
         measured = sum(len(_package_level_reaches(p)) for p in _capability_zone_modules())
         self.assertEqual(measured, total, f"measured {measured} edges, baseline says {total}")
 

@@ -15,10 +15,14 @@ Deleting that one consumer removed the symptom. It did not make the two stores o
 
 WHAT THIS FILE PINS
 -------------------
-One append-only log, one reducer, one typed view, and SIX states -- because a readable log whose
+One append-only log, one reducer, one typed view, and SEVEN states -- because a readable log whose
 latest direction no longer binds is a different fact from an unreadable one and from an undecided
-one, and falling back to an older event when the latest is invalidated is a silent revival of a
-decision the operator did not re-make.
+one and from a log that does not exist yet, and falling back to an older event when the latest is
+invalidated is a silent revival of a decision the operator did not re-make.
+
+(This paragraph said SIX until the seventh state was added in the same session, which is what a
+count written into prose beside a set that grows does. The states are enumerated in the module's
+own docstring and nowhere else, and that is the only place a reader should count them.)
 
 The cross-product is the point. The root cause of the false green was named in these terms: no
 test exercised the cross-product of the two decision types. So the states are asserted over
@@ -36,6 +40,8 @@ _AGENTS_LIB = _REPO_ROOT / "wizard" / "agents" / "lib"
 if str(_AGENTS_LIB) not in sys.path:
     sys.path.insert(0, str(_AGENTS_LIB))
 
+from external_write import capability_keep_disabled as kd  # noqa: E402
+from external_write import capability_reapproval as ra  # noqa: E402
 from external_write import operator_decision_log as odl  # noqa: E402
 
 
@@ -531,6 +537,107 @@ class TheLegacyImportFabricatesNoPrecedence(Base):
             source_record={"schema": "y"}, source_sha256="c" * 64)
         self.assertEqual(ev["source_sha256"], "c" * 64)
         self.assertIsNone(ev["retrial_cycle_id"])
+
+
+
+# ---------------------------------------------------------------------------
+# THE ONE READER: the log when established, a READ-ONLY projection when not
+# ---------------------------------------------------------------------------
+
+class TheProjectionAnswersUntilTheLogIsEstablished(Base):
+    """Every installed project has no log, so without this the one reader answers
+    NOT_ESTABLISHED forever and no consumer could use it."""
+
+    def test_with_no_stores_at_all_the_projection_is_NONE_not_an_error(self):
+        view = odl.decision_for(self.root, CAP)
+        self.assertEqual(view.status, odl.DECISION_NONE)
+        self.assertEqual(view.source, odl.SOURCE_LEGACY)
+        self.assertTrue(view.normal_status_allowed)
+
+    def test_an_UNREADABLE_legacy_store_refuses_and_withholds_normal_status(self):
+        """A store that EXISTS and cannot be read is a different fact from an absent log, and
+        the envelope alone cannot express it -- the log is legitimately absent here."""
+        p = Path(self.root) / kd.DECISIONS_REL
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("{not json", encoding="utf-8")
+        view = odl.decision_for(self.root, CAP)
+        self.assertEqual(view.status, odl.DECISION_UNREADABLE)
+        self.assertEqual(view.source, odl.SOURCE_LEGACY)
+        self.assertTrue(view.source_unreadable)
+        self.assertFalse(view.normal_status_allowed)
+        self.assertEqual(view.envelope_status, odl.STATUS_ABSENT)
+
+    def test_an_UNREADABLE_reapproval_store_refuses_too(self):
+        p = Path(self.root) / ra.REQUESTS_REL
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("{not json", encoding="utf-8")
+        view = odl.decision_for(self.root, CAP)
+        self.assertEqual(view.status, odl.DECISION_UNREADABLE)
+        self.assertTrue(view.source_unreadable)
+
+    def test_the_LOG_wins_the_moment_it_is_established(self):
+        """A projection must never override an established authority."""
+        self.establish([_keep_disabled()])
+        view = odl.decision_for(self.root, CAP)
+        self.assertEqual(view.source, odl.SOURCE_LOG)
+        self.assertEqual(view.status, odl.DECISION_KEEP_DISABLED)
+
+
+class TheProjectionComposesTheTwoBoundReadersWithoutRederivingBinding(Base):
+    """The two readers' BINDING is their own tested contract. What is asserted here is the
+    COMPOSITION -- which is the thing that did not exist, and the reason both records could bind
+    at once with neither surface able to see the other."""
+
+    def _patch(self, settled, requests):
+        self._orig = (kd.settled_capability_decisions, ra.reapproval_requests)
+
+        def restore():
+            kd.settled_capability_decisions, ra.reapproval_requests = self._orig
+        self.addCleanup(restore)
+        kd.settled_capability_decisions = lambda root: dict(settled)
+        ra.reapproval_requests = lambda root: dict(requests)
+
+    def test_keep_disabled_only(self):
+        self._patch({CAP: {"schema": "kd", "capability_id": CAP}}, {})
+        self.assertEqual(odl.decision_for(self.root, CAP).status, odl.DECISION_KEEP_DISABLED)
+
+    def test_reapproval_only(self):
+        self._patch({}, {CAP: {"schema": "ra", "capability_id": CAP}})
+        self.assertEqual(odl.decision_for(self.root, CAP).status,
+                         odl.DECISION_REAPPROVAL_REQUESTED)
+
+    def test_BOTH_binding_is_CONFLICT_and_neither_is_named_the_winner(self):
+        """★ THE DEFECT, REPRODUCED THROUGH THE ONE READER. Before this, one surface read the
+        left store and another read the right one, and the machine could report a capability
+        switched off and the project running normally in one breath."""
+        self._patch({CAP: {"schema": "kd", "capability_id": CAP}},
+                    {CAP: {"schema": "ra", "capability_id": CAP}})
+        view = odl.decision_for(self.root, CAP)
+        self.assertEqual(view.status, odl.DECISION_CONFLICT)
+        self.assertNotEqual(view.status, odl.DECISION_KEEP_DISABLED)
+        self.assertNotEqual(view.status, odl.DECISION_REAPPROVAL_REQUESTED)
+
+    def test_the_projected_CONFLICT_also_renders_its_exit(self):
+        """A CONFLICT with no rendered command does not ship -- on EITHER path."""
+        self._patch({CAP: {"schema": "kd", "capability_id": CAP}},
+                    {CAP: {"schema": "ra", "capability_id": CAP}})
+        view = odl.decision_for(self.root, CAP)
+        self.assertTrue(view.resolution_command)
+        self.assertIn(view.evidence["keep_disabled_sha256"], view.resolution_command)
+        self.assertIn(view.evidence["reapproval_sha256"], view.resolution_command)
+
+    def test_the_two_projected_digests_DIFFER_so_the_exit_binds_to_two_real_records(self):
+        """A control: if both digests came out equal the rendered command would bind to nothing
+        distinguishable, and a mismatch check against it would be vacuous."""
+        self._patch({CAP: {"schema": "kd", "capability_id": CAP}},
+                    {CAP: {"schema": "ra", "capability_id": CAP}})
+        view = odl.decision_for(self.root, CAP)
+        self.assertNotEqual(view.evidence["keep_disabled_sha256"],
+                            view.evidence["reapproval_sha256"])
+
+    def test_a_decision_for_ANOTHER_capability_does_not_project_onto_this_one(self):
+        self._patch({OTHER: {"schema": "kd", "capability_id": OTHER}}, {})
+        self.assertEqual(odl.decision_for(self.root, CAP).status, odl.DECISION_NONE)
 
 
 if __name__ == "__main__":
