@@ -1135,8 +1135,11 @@ def authorize_operation(op: Operation, receipt: Any, *,
             "turns an ordinary write into one. If a trial is NOT what was "
             "wanted, then the bounded live write that PERSISTS rather than "
             f"reverting is {other_live_bounded}, and reaching it requires the "
-            "capability to declare THAT target; asking for this one instead "
-            "does not make an ordinary write reversible.",
+            "capability to declare THAT target AND to have been approved for "
+            "live use -- a write that leaves its change in place is not "
+            "something a capability can authorize for itself by declaring it. "
+            "Asking for this one instead does not make an ordinary write "
+            "reversible.",
             op_kind=op.op_kind, intent=intent, requested_target=target,
             resolved_target=resolved, trial_target=TRIAL_TARGET)
 

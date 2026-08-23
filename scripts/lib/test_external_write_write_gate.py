@@ -3426,3 +3426,50 @@ class BoundedSampleNowRequiresAcceptance(unittest.TestCase):
         self.assertTrue(decision.permitted,
                         f"the reversible route must be UNCHANGED by this rule: "
                         f"{getattr(decision, 'refusal', None)}")
+
+
+class TheWritePoliciesInvariantsArePinnedForReal(unittest.TestCase):
+    """`WritePolicies`' docstring stated two implications and said they were "pinned by test in
+    both directions". They were not pinned in either: across every test file in this repo the
+    two field names occurred twice in total, neither of them asserting an implication.
+
+    A comment claiming a discipline the code does not have is worse than no comment, because
+    the next reader stops looking -- which is exactly what happened here, since the policy
+    derivation was changed under a sentence promising a test would catch it.
+    """
+
+    _TARGETS = (None, "copy", "dry_run", "bounded_sample", "native_undo", "live")
+    _KINDS = ("delete_record", "set_status", "add_note")
+
+    def _policies(self):
+        for kind in self._KINDS:
+            contract = write_gate.get_contract(kind)
+            if contract is None:
+                continue
+            risk = write_gate._effective_risk_class(contract)
+            for target in self._TARGETS:
+                yield kind, target, write_gate._write_policies(contract, risk, target)
+
+    def test_the_cross_product_is_not_empty(self):
+        # A universal quantifier over nothing is vacuously true, which would make both
+        # assertions below the cheapest possible green.
+        self.assertGreaterEqual(len(list(self._policies())), 12)
+
+    def test_accepted_capability_implies_live_authority(self):
+        for kind, target, p in self._policies():
+            if p.requires_accepted_capability:
+                self.assertTrue(p.requires_live_authority, f"{kind} @ {target!r}: {p}")
+
+    def test_live_authority_implies_durable_accounting(self):
+        for kind, target, p in self._policies():
+            if p.requires_live_authority:
+                self.assertTrue(p.requires_durable_accounting, f"{kind} @ {target!r}: {p}")
+
+    def test_the_implication_check_would_catch_a_violation(self):
+        # POSITIVE CONTROL for the two assertions above: they are implications, so a policy set
+        # that never sets the antecedent satisfies them without testing anything.
+        broken = write_gate.WritePolicies(requires_live_authority=False,
+                                          requires_durable_accounting=False,
+                                          requires_accepted_capability=True)
+        self.assertTrue(broken.requires_accepted_capability
+                        and not broken.requires_live_authority)

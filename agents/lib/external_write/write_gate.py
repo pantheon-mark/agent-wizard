@@ -1997,12 +1997,25 @@ class WritePolicies:
                kind is refused rather than permitted uncounted: an absent limit
                is not an unlimited one.
     requires_accepted_capability: a COVERING, ACCEPTED descriptor entry must
-               exist — the standing-authority requirement, which a declared test
-               target deliberately does not need.
+               exist — the standing-authority requirement.
 
-    Invariants, pinned by test in both directions:
+               ★ THE CLAUSE THAT STOOD HERE IS STRUCK RATHER THAN DELETED: it read
+               "which a declared test target deliberately does not need", and that
+               stopped being true of every declared test target when a PERSISTING
+               one started needing approval. It is still true of the trial's own
+               target, which is the only live-bounded target a declaration alone
+               still reaches. `target_requires_acceptance` is the one answer.
+
+    Invariants:
       requires_accepted_capability => requires_live_authority
       requires_live_authority      => requires_durable_accounting
+
+    ★ THESE SAID "pinned by test in both directions" AND THEY WERE NOT PINNED AT ALL.
+    Measured over every test file in this repo: the two field names appeared twice in
+    total, once in an unrelated single assertion and once in a test about something
+    else. A comment claiming a discipline the code does not have is worse than no
+    comment, because the next reader stops looking. They ARE pinned now, over the
+    whole (contract x target) cross-product, by the test that carries this sentence.
     """
     requires_live_authority: bool = False
     requires_durable_accounting: bool = False
