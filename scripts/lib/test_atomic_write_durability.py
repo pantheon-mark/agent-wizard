@@ -36,12 +36,20 @@ for _p in (str(_SCRIPTS_LIB), str(_AGENTS_LIB)):
 
 import upgrade_reconcile as ur  # noqa: E402
 from external_write import lifecycle_state as ls  # noqa: E402
+from external_write import durable_write as dw  # noqa: E402
 
 #: Both atomic writers of durable safety state, and the module object each lives in so its own
 #: `os` can be instrumented.
+#: ★ THE INSTRUMENTED MODULE AND THE CALLED FUNCTION ARE NO LONGER THE SAME MODULE for the
+#: emitted entry, and that is the change rather than an accident. `lifecycle_state._atomic_write`
+#: is still the function an operator's code reaches; it now DELEGATES to the one shared durable
+#: replacement, so the module whose `os` performs the work -- and therefore the one worth
+#: instrumenting -- is `durable_write`. Instrumenting `lifecycle_state` after that change would
+#: observe nothing and read as "this writer fsyncs no directory", which is the exact false
+#: negative this file exists to prevent.
 _WRITERS = (
-    ("upgrade_reconcile._atomic_write (TOOLKIT)", ur, ur._atomic_write),
-    ("lifecycle_state._atomic_write (EMITTED)", ls, ls._atomic_write),
+    ("upgrade_reconcile._atomic_write (TOOLKIT, still its own copy)", ur, ur._atomic_write),
+    ("lifecycle_state._atomic_write -> durable_write (EMITTED, shared)", dw, ls._atomic_write),
 )
 
 
@@ -190,16 +198,26 @@ class EveryAtomicWriterFsyncsTheParentDirectory(unittest.TestCase):
             kwargs[name] = filler.get(name, "x")
         return cls(**kwargs)
 
-    def test_the_emitted_writers_docstring_still_names_the_class(self):
-        """The emitted writer's comment is what identified this as a CLASS rather than one bug --
-        *'the part the project's other atomic writers omit'*. Pinned so a later edit cannot quietly
-        drop the sentence that makes the next omission findable."""
-        src = (_AGENTS_LIB / "external_write" / "lifecycle_state.py").read_text(encoding="utf-8")
-        fn = next(n for n in ast.walk(ast.parse(src))
-                  if isinstance(n, ast.FunctionDef) and n.name == "_atomic_write")
-        doc = ast.get_docstring(fn) or ""
-        self.assertIn("PARENT DIRECTORY", doc.upper(),
-                      "the emitted atomic writer no longer documents the parent-directory fsync")
+    def test_the_shared_cores_docstring_still_names_the_class_WITH_ITS_COUNTS(self):
+        """The sentence that makes the next omission findable, RETARGETED and strengthened.
+
+        It used to be pinned on the emitted writer's own docstring, which read *"the part the
+        project's other atomic writers omit"*. That writer now delegates, and the sentence moved
+        to the shared core -- where it is no longer an unquantified universal but a census: how
+        many writers publish a file, how many omit the flush, how many perform it. The universal
+        form was measurably false for four of them, which is why the pin now demands the numbers
+        rather than the phrase.
+        """
+        doc = ast.get_docstring(
+            ast.parse((_AGENTS_LIB / "external_write" / "durable_write.py")
+                      .read_text(encoding="utf-8"))) or ""
+        upper = doc.upper()
+        self.assertIn("PARENT DIRECTORY", upper,
+                      "the shared durable writer no longer documents the parent-directory fsync")
+        for count in ("21", "16", "5"):
+            self.assertIn(count, doc,
+                          "the shared core no longer states the measured population; an "
+                          "unquantified claim here is what went stale last time")
 
 
 if __name__ == "__main__":

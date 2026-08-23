@@ -2023,7 +2023,10 @@ class TestS253ContractDelta(unittest.TestCase):
         # ModuleNotFoundError on the operator's first status read. The membership check in
         # `test_topology_enrollment` is what caught the omission while this was being built,
         # which is the second time that pair has worked in the order its comment describes.
-        self.assertEqual(len(agent_emitter._EXTERNAL_WRITE_LIB_FILES), 59)
+        # 59 -> 60: `durable_write.py` joined the emitted set. An emitted-lib file that is
+        # not listed here is one a fresh operator project never receives, which is what
+        # the enrollment tests caught when this module was first added and not declared.
+        self.assertEqual(len(agent_emitter._EXTERNAL_WRITE_LIB_FILES), 60)
 
     def test_emit_set_lists_the_cut19_acceptance_repudiation_entrypoint(self):
         # Cut 1.9 Task 13: acceptance_repudiation.py must be enrolled, or the operator

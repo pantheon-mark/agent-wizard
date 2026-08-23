@@ -60,6 +60,13 @@ _KNOWN_PACKAGE_LEVEL_REACHES = {
         {"_ext_write_state", "hold_ledger", "lifecycle_state", "writer_state_core"}),
     # Reaches the terminal keep-disabled records, which are declared SEALED_KERNEL.
     "capability_reapproval.py": frozenset({"capability_keep_disabled"}),
+    # ★ ADDED DELIBERATELY, AND IT IS THE WEAKEST ENTRY IN THIS SET. The other two reach
+    # DECLARED SEALED_KERNEL modules; this one reaches a stdlib-only sibling that is itself in
+    # the CAPABILITY zone and holds no state, no credential and no decision -- one durable file
+    # replacement, shared so that a durability contract is not spelled five times. It is listed
+    # because the rule governs the FORM, not because this reach carries the risk the other two
+    # do; recording that difference is the point of a baseline that is "not an approval".
+    "hold_ledger.py": frozenset({"durable_write"}),
 }
 
 
@@ -109,7 +116,7 @@ class ThePackageLevelBypassDoesNotWidenSilently(unittest.TestCase):
         """The set comparison above already covers this. The count is a second, cheaper signal —
         and it is stated so a reader of a failure sees the size move, not only the membership."""
         total = sum(len(v) for v in _KNOWN_PACKAGE_LEVEL_REACHES.values())
-        self.assertEqual(total, 5, "the baseline's own edge count moved; re-measure and re-record")
+        self.assertEqual(total, 6, "the baseline's own edge count moved; re-measure and re-record")
         measured = sum(len(_package_level_reaches(p)) for p in _capability_zone_modules())
         self.assertEqual(measured, total, f"measured {measured} edges, baseline says {total}")
 

@@ -212,15 +212,23 @@ DECLARED_PERSISTENCE_BOUNDARIES = frozenset({
     "trial_executor:_drive_unit:record_restored_verified",
     "trial_executor:_drive_unit:record_recovery_required",
     "trial_executor:run_trial:_atomic_write_json",
-    # -- the proof writer's interior ---------------------------------------
-    "trial_executor:_atomic_write_json:makedirs",
-    "trial_executor:_atomic_write_json:mkstemp",
-    "trial_executor:_atomic_write_json:fdopen",
-    "trial_executor:_atomic_write_json:write",
-    "trial_executor:_atomic_write_json:flush",
-    "trial_executor:_atomic_write_json:fsync",
-    "trial_executor:_atomic_write_json:replace",
-    "trial_executor:_atomic_write_json:remove",
+    # -- the proof writer's interior, WHICH MOVED RATHER THAN DISAPPEARED --
+    #    These eight used to derive from `trial_executor:_atomic_write_json`, which spelled the
+    #    temp/fsync/replace/fsync-parent sequence itself. It now delegates to the ONE shared
+    #    durable replacement, so the same eight boundaries derive from there. `makedirs` became
+    #    `mkdir` with the change from `os.makedirs` to `Path.mkdir`; nothing else moved.
+    #
+    #    THE SCANNED MODULE SET WAS WIDENED IN THE SAME EDIT. Without that, these eight would
+    #    simply have vanished from the derivation and the enumeration would have been "fixed" by
+    #    deleting them -- eight places this harness can fail the proof write, silently retired.
+    "durable_write:durable_replace:mkdir",
+    "durable_write:durable_replace:mkstemp",
+    "durable_write:durable_replace:fdopen",
+    "durable_write:durable_replace:write",
+    "durable_write:durable_replace:flush",
+    "durable_write:durable_replace:fsync",
+    "durable_write:durable_replace:replace",
+    "durable_write:durable_replace:remove",
     # -- the journal's own transitions and its write-once open -------------
     "trial_journal:_transition:_atomic_write_record",
     "trial_journal:open_trial_journal:_atomic_write_record",
@@ -332,12 +340,12 @@ KILL_POINT_COVERAGE = {
         "trial_executor:_drive_unit:record_recovery_required",),
     # --- proof emission ---------------------------------------------------
     "proof.before_mkstemp": ("trial_executor:run_trial:_atomic_write_json",
-                             "trial_executor:_atomic_write_json:mkstemp"),
-    "proof.after_mkstemp": ("trial_executor:_atomic_write_json:mkstemp",),
-    "proof.before_fsync": ("trial_executor:_atomic_write_json:fsync",),
-    "proof.before_replace": ("trial_executor:_atomic_write_json:replace",),
-    "proof.after_replace": ("trial_executor:_atomic_write_json:replace",),
-    "proof.after_dir_fsync": ("trial_executor:_atomic_write_json:fsync",),
+                             "durable_write:durable_replace:mkstemp"),
+    "proof.after_mkstemp": ("durable_write:durable_replace:mkstemp",),
+    "proof.before_fsync": ("durable_write:durable_replace:fsync",),
+    "proof.before_replace": ("durable_write:durable_replace:replace",),
+    "proof.after_replace": ("durable_write:durable_replace:replace",),
+    "proof.after_dir_fsync": ("durable_write:durable_replace:fsync",),
     # --- the blast-radius ledger, off-module but on the path --------------
     "ledger.before_replace": ("write_gate:reserve:replace",),
     "ledger.after_replace": ("write_gate:reserve:replace",),
@@ -401,9 +409,12 @@ BOUNDARIES_BRACKETED_BY_KILLED_POINTS = {
         "the file is present AND that the next process is not blocked by it. It "
         "carries no operator data and no durable record, so there is no third "
         "state to find",
-    "trial_executor:_atomic_write_json:makedirs":
-        "as above, for the proof writer; `proof.before_mkstemp` kills immediately "
-        "after it",
+    "durable_write:durable_replace:mkdir":
+        "as above, for the shared durable writer the proof now goes through; "
+        "`proof.before_mkstemp` kills immediately after it. (This entry and the four below "
+        "MOVED here from `trial_executor:_atomic_write_json` when that function stopped "
+        "spelling the sequence and began delegating. The reasoning transferred unchanged -- "
+        "only the key moved, and `os.makedirs` became `Path.mkdir`.)",
     "trial_journal:_atomic_write_record:fdopen":
         "inside the temp-file window. Both ends are killed at "
         "(`journal.after_mkstemp` and `open.before_replace` / "
@@ -418,16 +429,16 @@ BOUNDARIES_BRACKETED_BY_KILLED_POINTS = {
         "side leaves the same thing on disk (a process death does not discard the "
         "OS's copy) and publishes nothing, so the two instants are not "
         "distinguishable by this method -- see the module docstring's limits",
-    "trial_executor:_atomic_write_json:fdopen":
-        "inside the proof writer's temp-file window; both ends are killed at "
+    "durable_write:durable_replace:fdopen":
+        "inside the shared writer's temp-file window; both ends are killed at "
         "(`proof.after_mkstemp` and `proof.before_replace`), and every state "
         "reachable between them is an unpublished .tmp file with no artifact at "
         "the path acceptance reads from",
-    "trial_executor:_atomic_write_json:write":
-        "writes into the proof's temp file, so a kill here can only leave that "
-        "temp file short. Nothing reads it, and `proof.before_replace` asserts "
-        "the artifact is absent from the acceptance path",
-    "trial_executor:_atomic_write_json:flush":
+    "durable_write:durable_replace:write":
+        "writes into the temp file, so a kill here can only leave that temp file "
+        "short. Nothing reads it, and `proof.before_replace` asserts the artifact "
+        "is absent from the acceptance path",
+    "durable_write:durable_replace:flush":
         "as for the journal writer's flush: a process kill on either side of it "
         "leaves the same unpublished temp file, so the two instants are not "
         "distinguishable by process-kill injection",
@@ -444,9 +455,9 @@ BOUNDARIES_NOT_KILL_TESTED = {
         "state it produces -- temp file gone, prior record byte-intact -- is the "
         "state `apply_intent.before_replace` already asserts by another route "
         "(`test_a_killed_transition_leaves_the_prior_record_byte_intact`)",
-    "trial_executor:_atomic_write_json:remove":
-        "the same exception-only cleanup branch in the proof writer, for the same "
-        "reason. Its leftover-temp-file case IS covered, from the other side: "
+    "durable_write:durable_replace:remove":
+        "the same exception-only cleanup branch, now in the shared writer, for the "
+        "same reason. Its leftover-temp-file case IS covered, from the other side: "
         "`proof.after_mkstemp` asserts an unpublished temp file with the .tmp "
         "suffix and no artifact at the acceptance path",
 }
@@ -2204,7 +2215,12 @@ class BoundaryEnumerationTests(unittest.TestCase):
         "json.load", "json.loads", "json.dumps",
     })
 
-    MODULES = ("trial_executor", "trial_journal", "trial_recovery")
+    #: ``durable_write`` joined this set when the three fully-durable writers in this package
+    #: stopped each spelling the temp/fsync/replace/fsync-parent sequence and began delegating
+    #: to one shared core. The eight kill points that used to derive from
+    #: ``trial_executor._atomic_write_json`` did not disappear -- they MOVED, and a harness that
+    #: did not follow them would have quietly lost eight places it can fail the proof write.
+    MODULES = ("trial_executor", "trial_journal", "trial_recovery", "durable_write")
 
     # ------------------------------------------------------------------
     # Derivation helpers
@@ -2554,7 +2570,7 @@ def _shadow_publish(directory, payload):
         """
         self.assertEqual(
             sorted(BOUNDARIES_NOT_KILL_TESTED),
-            ["trial_executor:_atomic_write_json:remove",
+            ["durable_write:durable_replace:remove",
              "trial_journal:_atomic_write_record:remove"])
 
     def test_every_declared_kill_point_is_actually_exercised(self):

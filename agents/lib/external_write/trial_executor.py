@@ -192,9 +192,7 @@ through the sanctioned broker, and hands the result to `run_trial`. See
 Stdlib only — no third-party dependencies.
 """
 
-import os
 import shlex
-import tempfile
 from dataclasses import dataclass, replace as _dataclass_replace
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -214,6 +212,7 @@ if __package__ in (None, ""):  # pragma: no cover - only true when run as a scri
 # keeps a test able to substitute the journal's own entrypoint rather than a
 # local alias of it).
 from external_write import trial_journal
+from external_write import durable_write
 from external_write.adapter_registry import (
     get_dispatch, resolve_read_only_client, resolve_write_client,
 )
@@ -1089,14 +1088,15 @@ def _units_not_restored_on_disk(journal: Any,
 
 
 def _atomic_write_json(path: str, payload: Dict[str, Any]) -> None:
-    """Write `payload` to `path` durably: temp file in the same directory, write,
-    flush, fsync the contents, atomic `os.replace`, then fsync the directory.
+    """Serialize the proof, then hand it to the ONE durable replacement.
 
-    The same temp-file + fsync + replace pattern this package carries privately
-    in `trial_journal`, `lifecycle_state`, `_ext_write_state` and `run_envelope`,
-    with the directory fsync the journal added for the same reason: `os.fsync` on
-    the file makes the BYTES durable, while the rename that publishes them is a
-    directory-entry change that needs its own fsync.
+    ★ THIS DOCSTRING NAMED THE DUPLICATION AND THE DUPLICATION IS NOW PARTLY GONE. It read
+    "the same temp-file + fsync + replace pattern this package carries PRIVATELY in
+    `trial_journal`, `lifecycle_state`, `_ext_write_state` and `run_envelope`" -- an accurate
+    census of a defect, written at the site. The three fully-durable writers in this package
+    now delegate to ``durable_write`` instead of each spelling the sequence. The rest of the
+    population it named is NOT migrated and the count is stated rather than implied: **16**
+    writers across both trees still commit a rename they never flush.
 
     A torn proof would already fail the validator the ceremony runs, so this is
     not what makes the artifact trustworthy — it is what stops a half-written one
@@ -1109,29 +1109,8 @@ def _atomic_write_json(path: str, payload: Dict[str, Any]) -> None:
     and a non-finite float in one would otherwise be written as invalid JSON that
     a strict reader rejects.
     """
-    directory = os.path.dirname(os.path.abspath(path))
-    os.makedirs(directory, exist_ok=True)
-    text = serialize_journal_payload(payload)
-    fd, tmp = tempfile.mkstemp(prefix=".copy_run_proof.", suffix=".tmp",
-                               dir=directory)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(text)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-        dir_fd = os.open(directory, os.O_RDONLY)
-        try:
-            os.fsync(dir_fd)
-        finally:
-            os.close(dir_fd)
-    except Exception:
-        try:
-            if os.path.exists(tmp):
-                os.remove(tmp)
-        except OSError:
-            pass
-        raise
+    durable_write.durable_replace(
+        path, serialize_journal_payload(payload), tmp_prefix=".copy_run_proof.")
 
 
 # ---------------------------------------------------------------------------

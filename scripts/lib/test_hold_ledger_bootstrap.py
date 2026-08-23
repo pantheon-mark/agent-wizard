@@ -19,6 +19,7 @@ if str(_AGENTS_LIB) not in sys.path:
 
 from external_write import hold_ledger as hl  # noqa: E402
 from external_write import lifecycle_state as ls  # noqa: E402
+from external_write import durable_write as dw  # noqa: E402
 
 CONSENT_ENTRY = {"mechanism_id": "alpha", "kind": "acceptance_stale", "status": "pending"}
 INTEGRITY_ENTRY = {"mechanism_id": "beta", "kind": "external_write_gate_violation",
@@ -425,10 +426,16 @@ class TheENFORCINGMarkerIsWrittenBeforeTheSENTINEL(BootstrapBase):
             seen.append(fd)
             return real_fsync(fd)
 
-        ls.os.fsync = counting_fsync
-        self.addCleanup(lambda: setattr(ls.os, "fsync", real_fsync))
+        # ★ INSTRUMENT THE MODULE THAT DOES THE WORK, WHICH IS NO LONGER THE ONE CALLED.
+        # `_ensure_paused_marker` still reaches `lifecycle_state._atomic_write`; that function
+        # now DELEGATES to the one shared durable replacement, so `lifecycle_state` no longer
+        # holds an `os` to patch. Patching it would raise -- and had it merely returned nothing,
+        # this test would have reported ZERO fsyncs and read as "the directory was never
+        # flushed", which is precisely the finding it exists to make.
+        dw.os.fsync = counting_fsync
+        self.addCleanup(lambda: setattr(dw.os, "fsync", real_fsync))
         ls._ensure_paused_marker(self.root, "alpha", ["k1"])
-        ls.os.fsync = real_fsync
+        dw.os.fsync = real_fsync
         self.assertGreaterEqual(len(seen), 2,
                                 "only %d fsync(s) -- the file was synced but the directory "
                                 "entry that makes the rename durable was not" % len(seen))

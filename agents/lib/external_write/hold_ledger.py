@@ -35,7 +35,8 @@ back to the legacy projection deliberately rather than by accident.
 
 import json
 import os
-import tempfile
+
+from external_write import durable_write
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional, Tuple
@@ -128,32 +129,21 @@ def _ledger_path(project_root: str):
 
 
 def _atomic_write(path, text: str) -> None:
-    """Temp + fsync(file) + fsync(PARENT DIR) + os.replace.
+    """This log's name for the ONE durable replacement. See ``durable_write``.
 
-    The parent-directory fsync is the part the project's other atomic writers omit. Without it
-    the rename itself is not guaranteed durable across a crash, so a committed append can vanish
-    while its temp file is already gone -- a state transition with nothing on disk recording it.
+    Why the append matters enough to be durable: without the parent-directory fsync the rename
+    itself is not guaranteed across a crash, so a committed append can vanish while its temp
+    file is already gone -- a state transition with nothing on disk recording it.
+
+    ★ THIS DOCSTRING USED TO ASSERT A UNIVERSAL AND IT WAS NOT TRUE. It read "the
+    parent-directory fsync is the part the project's other atomic writers omit". Measured over
+    the tree: **21** functions publish a file with ``os.replace``/``os.rename``; **16** omit
+    that fsync and **5** perform it -- so the sentence was true of most and false of four,
+    including the sibling in this same package whose own docstring already recorded that it had
+    been repaired and that this sentence had gone stale. Corrected rather than deleted, because
+    a count stated as a universal is the shape this project keeps finding.
     """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=".hold_ledger.", suffix=".tmp", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(text)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp, str(path))
-        dir_fd = os.open(str(path.parent), os.O_RDONLY)
-        try:
-            os.fsync(dir_fd)
-        finally:
-            os.close(dir_fd)
-    except Exception:
-        try:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+    durable_write.durable_replace(path, text, tmp_prefix=".hold_ledger.")
 
 
 @contextmanager

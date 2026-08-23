@@ -149,6 +149,7 @@ _EXTERNAL_WRITE_LIB_FILES = (
     # The one authority for what is currently holding a capability back. Enrolled in the same
     # change that adds it: a module the gate imports at module scope and that is not physically
     # copied into an emitted package is an ImportError on the operator's first status read.
+    "durable_write.py",
     "hold_ledger.py",
     # The project-scoped lock covering the four stores a lifecycle change touches. Enrolled in
     # the same change that adds it, for exactly the reason the entry above states:

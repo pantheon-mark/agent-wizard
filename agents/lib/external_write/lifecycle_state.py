@@ -183,8 +183,6 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
-import os
-import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -198,6 +196,11 @@ if __package__ in (None, ""):  # pragma: no cover - only true when run as a scri
     _pkg_parent = str(Path(__file__).resolve().parent.parent)
     if _pkg_parent not in _bootstrap_sys.path:
         _bootstrap_sys.path.insert(0, _pkg_parent)
+
+# The ONE durable file replacement. Imported at module scope rather than lazily: it is
+# stdlib-only and imports no sibling, so it closes no cycle -- unlike the deferred sibling
+# imports elsewhere in this module, whose comments say why they are deferred.
+from external_write import durable_write
 
 from external_write.capability_identity import (  # noqa: E402
     build_capability_index,
@@ -325,35 +328,17 @@ def _utcnow_iso() -> str:
 
 
 def _atomic_write(path: Path, text: str) -> None:
-    """Write ``text`` to ``path`` atomically: temp file, fsync, replace, fsync PARENT DIRECTORY.
+    """This module's name for the ONE durable replacement. See ``durable_write``.
 
-    ★ THE PARENT-DIRECTORY FSYNC WAS MISSING, and this function is the one the hold ledger's own
-    atomic writer describes when it says the parent-directory fsync is "the part the project's
-    other atomic writers omit". Without it the RENAME itself is not guaranteed durable, so a
-    committed write can vanish across a crash while its temporary file is already gone -- for a
-    pause record, that is a refusal that was reported as written and is not on disk.
+    ★ THE PARENT-DIRECTORY FSYNC WAS ONCE MISSING HERE, and the repair is why the hold ledger's
+    own sentence about "the part the project's other atomic writers omit" had gone stale -- this
+    function was one of the writers it described, and it stopped being one. Both docstrings now
+    point at the shared core instead of each describing a sequence neither spells any more.
+    Without that fsync the RENAME itself is not guaranteed durable, so a committed write can
+    vanish across a crash while its temporary file is already gone -- for a pause record, that
+    is a refusal that was reported as written and is not on disk.
     """
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=".lifecycle_state.", suffix=".tmp", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(text)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, str(path))
-        dir_fd = os.open(str(path.parent), os.O_RDONLY)
-        try:
-            os.fsync(dir_fd)
-        finally:
-            os.close(dir_fd)
-    except Exception:
-        try:
-            if os.path.exists(tmp):
-                os.remove(tmp)
-        except OSError:
-            pass
-        raise
+    durable_write.durable_replace(path, text, tmp_prefix=".lifecycle_state.")
 
 
 def _load_descriptor_set(root: Path) -> List[Dict[str, Any]]:

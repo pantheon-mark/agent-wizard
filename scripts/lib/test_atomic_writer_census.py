@@ -137,12 +137,23 @@ class TheAtomicWriterPopulationDoesNotGrow(unittest.TestCase):
         """POSITIVE CONTROL. If the sweep found nothing the two assertions above would pass by
         vacuity, which is the failure mode that reads as 'no problem here'."""
         sites = _atomic_commit_sites()
-        self.assertGreaterEqual(len(sites), 20,
+        # ★ THE FLOOR MOVED DOWN, AND DOWN IS THE GOOD DIRECTION HERE. It was 20 against a
+        # population of 21. Three fully-durable writers in the emitted package stopped spelling
+        # the temp/fsync/replace/fsync-parent sequence and began delegating to ONE shared core,
+        # so the census legitimately sees 21 - 3 + 1 = 19. The floor exists to catch a BLIND
+        # sweep, not to ratchet the population, and a control that fails when the thing it
+        # measures improves is measuring the wrong thing. Lowered deliberately, with the reason,
+        # rather than the shrink being absorbed silently.
+        self.assertGreaterEqual(len(sites), 18,
                                 f"the census found only {len(sites)} atomic writers; it is blind")
         durable = [k for k, (_f, d) in sites.items() if d]
         self.assertTrue(durable, "no DURABLE writer was found; the detector cannot see one")
-        self.assertIn("wizard/agents/lib/external_write/lifecycle_state.py::_atomic_write",
-                      durable, "the known-durable emitted writer was not detected as durable")
+        # ★ THE ANCHOR MOVED WITH THE IMPLEMENTATION. It named `lifecycle_state._atomic_write`,
+        # which no longer spells the sequence and so is no longer IN this census at all -- an
+        # anchor pointing at a function the sweep cannot see would fail forever while claiming
+        # the detector is broken.
+        self.assertIn("wizard/agents/lib/external_write/durable_write.py::durable_replace",
+                      durable, "the known-durable shared writer was not detected as durable")
 
     def test_no_atomic_writer_imports_another__the_reason_a_fix_reaches_one_copy(self):
         """THE FINDING BEHIND THE BASELINE, asserted so it cannot quietly stop being true.
