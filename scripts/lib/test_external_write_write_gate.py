@@ -3497,26 +3497,32 @@ class TheRepairSentencesNameACommandThatExists(unittest.TestCase):
         self.assertIsNotNone(entry, "the manifest no longer owns this command")
         return entry.command_prefix
 
-    def _refusal_reason(self, ds, target):
+    def _refusal_reason(self, ds, target, expected_condition):
+        # WHICH refusal, pinned. Without it these two cases are told apart only by a substring,
+        # so a refusal that moved to an earlier gate would still satisfy the assertion while no
+        # longer testing the sentence this class is about. The repo's own corpus check caught
+        # exactly that omission here.
         op = _op("delete_record")
         d = evaluate_write_gate(op, target=target, descriptor_set=ds,
                                 cap_ledger=InvocationLedger(), capability_id=CAPABILITY_ID,
                                 bound_surface=BOUND_SURFACE)
         self.assertFalse(d.permitted)
+        self.assertEqual(d.refusal.detail[write_gate.REFUSAL_CONDITION_KEY],
+                         expected_condition)
         return d.refusal.detail["reason"]
 
     def test_the_unaccepted_bounded_refusal_names_the_manifests_own_prefix(self):
         reason = self._refusal_reason(
             [_accepted_entry(accepted=False, declared_test_target="bounded_sample",
                              risk_class="irreversible_external", blast_radius_cap=2)],
-            "bounded_sample")
+            "bounded_sample", write_gate.CONDITION_LIVE_BOUNDED_NOT_ACCEPTED)
         self.assertIn(self._prefix(), reason)
 
     def test_the_undeclared_trial_refusal_names_the_manifests_own_prefix(self):
         reason = self._refusal_reason(
             [_accepted_entry(accepted=False, declared_test_target="copy",
                              risk_class="irreversible_external", blast_radius_cap=2)],
-            write_gate.TRIAL_TARGET)
+            write_gate.TRIAL_TARGET, write_gate.CONDITION_TEST_TARGET_NOT_DECLARED)
         self.assertIn(self._prefix(), reason)
 
     def test_the_prefix_is_not_something_every_string_contains(self):
