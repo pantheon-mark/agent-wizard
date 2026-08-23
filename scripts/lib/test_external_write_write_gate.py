@@ -3473,3 +3473,55 @@ class TheWritePoliciesInvariantsArePinnedForReal(unittest.TestCase):
                                           requires_accepted_capability=True)
         self.assertTrue(broken.requires_accepted_capability
                         and not broken.requires_live_authority)
+
+
+class TheRepairSentencesNameACommandThatExists(unittest.TestCase):
+    """Two gate refusals tell the operator to run the trial-declaration recorder, and both spell
+    its invocation as a literal string. The manifest that OWNS that command spells it too, so the
+    prefix now lives in three places.
+
+    THIS IS A PIN, NOT A FIX, AND THE DIFFERENCE IS STATED BECAUSE IT MATTERS. An agreement pin
+    catches DIVERGENCE -- someone renames or moves the script -- and it does not catch
+    DUPLICATION, because a fresh copy agrees on the day it is written and only drifts later. The
+    honest fix is one spelling, and the gate cannot import the manifest to get it: the gate is
+    sealed-kernel and the manifest is not, so deriving it would cross a declared zone boundary
+    to remove a string duplication. Reasoning about import cycles while ignoring that boundary is
+    a mistake this codebase has already made once.
+
+    The realistic failure is the rename, and that is what this catches.
+    """
+
+    def _prefix(self):
+        from external_write import command_manifest
+        entry = command_manifest.find_command("record-trial-declaration")
+        self.assertIsNotNone(entry, "the manifest no longer owns this command")
+        return entry.command_prefix
+
+    def _refusal_reason(self, ds, target):
+        op = _op("delete_record")
+        d = evaluate_write_gate(op, target=target, descriptor_set=ds,
+                                cap_ledger=InvocationLedger(), capability_id=CAPABILITY_ID,
+                                bound_surface=BOUND_SURFACE)
+        self.assertFalse(d.permitted)
+        return d.refusal.detail["reason"]
+
+    def test_the_unaccepted_bounded_refusal_names_the_manifests_own_prefix(self):
+        reason = self._refusal_reason(
+            [_accepted_entry(accepted=False, declared_test_target="bounded_sample",
+                             risk_class="irreversible_external", blast_radius_cap=2)],
+            "bounded_sample")
+        self.assertIn(self._prefix(), reason)
+
+    def test_the_undeclared_trial_refusal_names_the_manifests_own_prefix(self):
+        reason = self._refusal_reason(
+            [_accepted_entry(accepted=False, declared_test_target="copy",
+                             risk_class="irreversible_external", blast_radius_cap=2)],
+            write_gate.TRIAL_TARGET)
+        self.assertIn(self._prefix(), reason)
+
+    def test_the_prefix_is_not_something_every_string_contains(self):
+        # POSITIVE CONTROL. Both assertions above are substring checks, and a prefix that
+        # happened to be empty or trivial would make them pass against anything.
+        prefix = self._prefix()
+        self.assertGreater(len(prefix), 20, prefix)
+        self.assertNotIn(prefix, "an unrelated sentence about capabilities and approval")
