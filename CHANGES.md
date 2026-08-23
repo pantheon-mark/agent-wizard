@@ -41,6 +41,33 @@ that the behaviour changed.
 
 ---
 
+## 2026-08-23 — your system now keeps one durable record of why each capability is switched off, and works the reason out from that capability's own pause record rather than from a related item that merely mentions it (v0.26.0)
+
+**Public-facing change:** This release is about one thing, and it decides what your system offers you. When a capability is switched off, *why* it is off matters: a capability whose code needs repair needs a different answer from one that is simply waiting for your approval again. Until now those two were recorded in separate places with nothing joining them, so your system could read one as the other.
+
+- **The reason is now read from the capability's own pause record.** When your system switched a capability off it wrote a pause record saying so — and, where the cause was a problem found in the code, that record also captured what was found. Your system was not reading any of that. It was instead looking up the capability in your pending list and taking whichever reason it found there. That list says the capability *has* something outstanding; it never says the pause was caused by it. The two genuinely come apart, because a problem found in the code can be resolved on the list while the pause record still carries the evidence of it. Your system now reads the pause record itself.
+- **Why that is a safety change and not tidying.** "Waiting for your approval" is the one reason a supervised try-out is allowed to settle — that is exactly what a try-out re-earns. "The code has a problem we found" must never be settled that way. Reading the first where the truth was the second would have let a real write to your outside system go ahead against code already known to be faulty. That is now prevented on the path your system actually uses.
+- **A reason that cannot be established now holds, instead of resolving itself the convenient way.** If a pause record does not say why, your system records that it does not know — and *does not know* keeps the capability off. It will not quietly turn an unknown or a code problem into "just needs approving again", which is the one reading that would let it proceed. Nothing about this is a guess in your favour.
+- **Your own decisions are recorded once, and stop being raised at you.** If you have already said you want a capability left switched off, that is now written down in one place and read from one place. You should stop being asked again about something you have answered. Relatedly, a capability that is actively asking to earn your approval back is no longer offered the "leave it off" option at the same moment — those are opposite situations and were sharing one presentation.
+- **Records that protect you are harder to lose.** Records your system writes about safety and approvals are now pushed all the way to disk before being treated as written. Previously one could be reported as saved while still only in memory, so a shutdown at the wrong instant could lose it. Nothing you do changes; the protection is simply more durable.
+- **A timing problem was closed.** Two things happening at once — a status check while an approval is being recorded, say — could interleave and leave a record half-written. That was reproduced rather than guessed at, and it is now prevented.
+- **Your session start-up script now launches at the current model generation and the higher reasoning setting.** It had fallen two generations behind. This one matters for a reason worth stating plainly: **editing that file in your own project does not stick.** It is a delivered file, rewritten from this bundle on every update, so an update is the only way this fix can reach you.
+
+**Still open, said rather than implied closed:**
+
+- **This release does not switch anything back on.** A capability that is off stays off. What changes is that the reason is now right, and the way forward you are offered follows from the right reason.
+- **A capability held because its code has a problem still needs that repair.** Reading the reason correctly does not perform it.
+- **The single durable record is not yet the sole authority.** For now your system still consults both it and the older pause records together, and refuses if either says a capability is held. Making the new record the only one consulted is deliberately a later release: it should not be the same update that first ships the record, so that the record has been in real use before anything depends on it alone.
+- **A decision you make to leave a capability off is still an ending, not a route back.** That is unchanged from the last release.
+- **A project whose every capability is switched off still reports overall red, permanently**, and no action you can take clears it. That is one status expressed twice, and the switched-off part is deliberate.
+- **A pause is still recorded per kind of operation** rather than per capability, so it can hold more than the one capability that caused it. That coarseness is deliberate.
+
+This is a safety fix (`v0.26.0`, minor-additive, operator-explicit as always). Foundation documents are byte-identical to `v0.25.0`. Enforcement ceiling unchanged: build-time checks plus your own approval, never a runtime sandbox. A backup is taken before anything is written, and your data, rules, credentials, logs and approvals are not touched.
+
+`Source-Meta-Commit:` `<PENDING>` (private build repo; cut `<PENDING>`) · public repo commit `<PENDING>`
+
+---
+
 ## 2026-08-17 — a capability that was switched off and waiting can now be settled instead of sitting on your list forever, and an ordinary live write can no longer wear a supervised trial's name (v0.25.0)
 
 **Public-facing change:** This release is about two things. What a capability must provide is now written down in one place and read by one reader, and a capability that is switched off and waiting is now something you can *settle* rather than something you are stuck with.

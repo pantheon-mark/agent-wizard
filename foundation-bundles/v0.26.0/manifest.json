@@ -1,0 +1,72 @@
+{
+  "_note": "Foundation bundle v0.26.0 manifest. Minor-additive over v0.25.0. This bundle carries a durable single record of what holds each capability back, and reads the REASON from the capability's own pause record rather than from a related queue entry that merely names it. NEW emitted-lib files: 6 (hold_ledger.py, hold_classification.py, operator_decision_log.py, capability_reapproval.py, durable_write.py, lifecycle_lock.py). MODIFIED: 13. `source_commit` stays PENDING by design -- it is inside the bundle dir and therefore inside bundle_tree_sha256, so the real commit is recorded in the REGISTRY entry only. `managed_files` and `foundation_schema_version` are UNCHANGED: the seven foundation docs are byte-identical in this release.",
+  "agent_contract_version": "v0-pre-rebuild",
+  "bundle_manifest_schema_version": "v2",
+  "foundation_bundle_version": "v0.26.0",
+  "foundation_schema_version": "v0.3",
+  "included_templates": {
+    "foundation_docs": [
+      "vision.md",
+      "approach.md",
+      "technical_architecture.md",
+      "execution_plan.md",
+      "test_cases.md",
+      "audit_framework.md"
+    ]
+  },
+  "managed_files": {
+    "foundation/approach.md": {
+      "local_modifications": "allowed",
+      "managed_by": "shared",
+      "merge_strategy": "three_way"
+    },
+    "foundation/audit_framework.md": {
+      "local_modifications": "not_recommended",
+      "managed_by": "wizard",
+      "merge_strategy": "warn_on_drift"
+    },
+    "foundation/execution_plan.md": {
+      "local_modifications": "expected",
+      "managed_by": "operator",
+      "merge_strategy": "operator_review"
+    },
+    "foundation/prd.md": {
+      "local_modifications": "expected",
+      "managed_by": "operator",
+      "merge_strategy": "operator_review"
+    },
+    "foundation/technical_architecture.md": {
+      "local_modifications": "allowed",
+      "managed_by": "shared",
+      "merge_strategy": "three_way"
+    },
+    "foundation/test_cases.md": {
+      "local_modifications": "expected",
+      "managed_by": "operator",
+      "merge_strategy": "operator_review"
+    },
+    "foundation/vision.md": {
+      "local_modifications": "expected",
+      "managed_by": "shared",
+      "merge_strategy": "three_way"
+    }
+  },
+  "min_engine_version": "v1.2.0",
+  "public_api": {
+    "required_files": [
+      "foundation/vision.md",
+      "foundation/prd.md",
+      "foundation/approach.md",
+      "foundation/execution_plan.md",
+      "foundation/technical_architecture.md",
+      "foundation/test_cases.md",
+      "foundation/audit_framework.md"
+    ],
+    "required_frontmatter_fields_per_file": "see the canonical foundation-versioning specification § 1.1",
+    "required_sections_per_doc_type": "see schemas/section-schema.yaml in this bundle",
+    "section_schema": "schemas/section-schema.yaml"
+  },
+  "release_date": "2026-08-23",
+  "source_commit": "PENDING",
+  "status": "prerelease"
+}

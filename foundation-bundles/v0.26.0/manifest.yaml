@@ -1,0 +1,113 @@
+# Foundation bundle v0.26.0 manifest
+#
+# generator_version is DEFERRED here and that is now recorded rather than merely true.
+# The manifest validator asks for either the field or an explicit deferral note in this
+# header, and every released bundle before this one omitted both -- so the validator has
+# been failing on v0.24.0 and v0.25.0 as well, and nothing in the publish gate chain runs
+# it. Those bundles are released and immutable, so they are not retro-fixed; this one
+# records the reason instead of inheriting the silence. The generator identity IS captured,
+# in this bundle's foundation-bundle.provenance.json, which carries generator_version for
+# the commit that emitted it; the manifest field stays unpopulated until the field is wired
+# at the package-manifest layer.
+# Minor-additive release over v0.25.0.
+# This bundle carries one theme: your system keeps a DURABLE, SINGLE record of what is holding
+# each capability back, and it reads the REASON from that capability's own pause record rather
+# than inferring it from a related queue entry that merely names the same capability.
+#
+# Why that distinction is the release: `consent` (your approval lapsed) is the one hold class a
+# supervised trial may be admitted through, and `integrity` (the capability's code carries a
+# measured violation) must never be. Two places recorded a pause and nothing joined them, so a
+# capability held for repair could be read as one merely awaiting re-approval -- and that reading
+# would authorize a real outside write against code known to be broken.
+#
+# NEW FILES: 6. MODIFIED: 13. All 19 in agents/lib/external_write/:
+#   NEW      hold_ledger.py             one append-only record of what holds each capability
+#   NEW      hold_classification.py     the one reader of a pause record's own typed reason
+#   NEW      operator_decision_log.py   your decisions, recorded once, not re-raised
+#   NEW      capability_reapproval.py   a capability asking to earn approval back is its own case
+#   NEW      durable_write.py           records are flushed to disk before being called written
+#   NEW      lifecycle_lock.py          closes a reproduced interleaving race
+#   MODIFIED write_gate.py, lifecycle_state.py, capability_health.py, capability_keep_disabled.py,
+#            acceptance_ceremony.py, adapters_gmail.py, command_manifest.py, run_envelope.py,
+#            trial_executor.py, trial_journal.py, write_authorization.py, writer_state_core.py,
+#            lifecycle_test_fixtures.py
+#
+# ALSO PORTED (source-ahead until this cut, verified to carry no bundle-only content):
+#   scripts/start_session_template.sh   --effort high -> xhigh (the launcher fix reaches
+#                                       operators only via a bundle; a manual edit reverts,
+#                                       because emission reads the FROZEN bundle template)
+#   root/operating_discipline.md, wizard/skills/add-capability.md,
+#   wizard/skills/rebuild-paused-capability.md
+#
+# `managed_files` and `foundation_schema_version` are UNCHANGED: the seven foundation docs are
+# byte-identical in this release, so their per-file hashes do not move.
+#
+# `source_commit` stays PENDING BY DESIGN. It lives inside the bundle dir and is therefore
+# covered by bundle_tree_sha256, so stamping it after the freeze-once hash computation would
+# make the published registry contract fail declared != computed. The real commit is recorded
+# in the REGISTRY entry only, which sits outside the bundle dir.
+_note: 'Foundation bundle v0.26.0 manifest. Minor-additive over v0.25.0. This bundle carries a durable
+  single record of what holds each capability back, and reads the REASON from the capability''s own
+  pause record rather than from a related queue entry that merely names it. NEW emitted-lib files:
+  6 (hold_ledger.py, hold_classification.py, operator_decision_log.py, capability_reapproval.py, durable_write.py,
+  lifecycle_lock.py). MODIFIED: 13. `source_commit` stays PENDING by design -- it is inside the bundle
+  dir and therefore inside bundle_tree_sha256, so the real commit is recorded in the REGISTRY entry
+  only. `managed_files` and `foundation_schema_version` are UNCHANGED: the seven foundation docs are
+  byte-identical in this release.'
+agent_contract_version: v0-pre-rebuild
+bundle_manifest_schema_version: v2
+foundation_bundle_version: v0.26.0
+foundation_schema_version: v0.3
+included_templates:
+  foundation_docs:
+  - vision.md
+  - approach.md
+  - technical_architecture.md
+  - execution_plan.md
+  - test_cases.md
+  - audit_framework.md
+managed_files:
+  foundation/approach.md:
+    local_modifications: allowed
+    managed_by: shared
+    merge_strategy: three_way
+  foundation/audit_framework.md:
+    local_modifications: not_recommended
+    managed_by: wizard
+    merge_strategy: warn_on_drift
+  foundation/execution_plan.md:
+    local_modifications: expected
+    managed_by: operator
+    merge_strategy: operator_review
+  foundation/prd.md:
+    local_modifications: expected
+    managed_by: operator
+    merge_strategy: operator_review
+  foundation/technical_architecture.md:
+    local_modifications: allowed
+    managed_by: shared
+    merge_strategy: three_way
+  foundation/test_cases.md:
+    local_modifications: expected
+    managed_by: operator
+    merge_strategy: operator_review
+  foundation/vision.md:
+    local_modifications: expected
+    managed_by: shared
+    merge_strategy: three_way
+min_engine_version: v1.2.0
+public_api:
+  required_files:
+  - foundation/vision.md
+  - foundation/prd.md
+  - foundation/approach.md
+  - foundation/execution_plan.md
+  - foundation/technical_architecture.md
+  - foundation/test_cases.md
+  - foundation/audit_framework.md
+  required_frontmatter_fields_per_file: see the canonical foundation-versioning specification § 1.1
+  required_sections_per_doc_type: see schemas/section-schema.yaml in this bundle
+  section_schema: schemas/section-schema.yaml
+release_date: '2026-08-23'
+source_commit: PENDING
+status: prerelease
