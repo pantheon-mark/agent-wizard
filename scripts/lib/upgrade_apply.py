@@ -257,6 +257,7 @@ def _render_operating_layer(
     capsule_inputs: Dict[str, Any],
     project_name: str,
     build_repo_root: Path,
+    asset_closure=None,
 ) -> Dict[str, str]:
     """Render the operating-layer `render_kind:render` files (NOT the classic foundation
     docs) for `version`, byte-faithfully reproducing what the emitter produced.
@@ -307,6 +308,7 @@ def _render_operating_layer(
         project_name=project_name,
         target_version=version,
         build_repo_root=build_repo_root,
+        asset_closure=asset_closure,
     )
     # Persisted scaffold inputs are layered on top (they are persisted, not derived).
     scaffold_inputs = dict(scaffold_base)
@@ -935,6 +937,7 @@ def _replay_conformance_check(
     capsule: Optional[Dict[str, Any]] = None,
     manifest: Optional[Dict[str, Any]] = None,
     project_name: str = "",
+    asset_closure=None,
 ) -> None:
     """Fail-closed gate: re-render the CURRENT version from the capsule inputs and
     confirm each foundation doc hashes identically to the manifest base_hash.
@@ -980,6 +983,7 @@ def _replay_conformance_check(
                     current_version, ol_rels,
                     capsule=capsule, capsule_inputs=capsule_inputs,
                     project_name=project_name, build_repo_root=build_repo_root,
+                    asset_closure=asset_closure,
                 )
             except UpgradeApplyError as e:
                 mismatches.append(f"operating layer (render failed: {e})")
