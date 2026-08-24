@@ -909,16 +909,43 @@ def _operating_render_relpaths(
     """The managed operating-layer `render_kind:render` relpaths to verify at the
     CURRENT bundle (NOT the classic foundation docs, which the foundation leg covers).
     Identified from the CURRENT bundle's contract (the manifest carries no render_kind),
-    intersected with the manifest's managed entries. Empty for a foundation-only current
-    bundle (no contract)."""
+    intersected with the manifest's managed entries.
+
+    ABSENT CONTRACT -> `[]`, AND THAT IS A DECLARED LEGITIMATE STATE, NOT A FAIL-OPEN. A
+    foundation-only bundle has no contract and genuinely has no operating layer to verify.
+    Measured over the real registry: 33 of 36 registered bundles carry the contract and 3 do
+    NOT (v0.3.0, v0.4.0, v0.5.0). Refusing here would refuse every upgrade for a project
+    sitting on one of those three -- a fail-closed check bricking everything because its input
+    set was widened by reflex instead of scoped.
+
+    UNREADABLE OR MALFORMED CONTRACT -> REFUSE. That is a different fact: not "there is no
+    operating layer" but "we could not establish what it is". Returning `[]` there made the
+    conformance gate verify the foundation leg, find nothing to check, and PASS -- silently
+    skipping the entire operating layer, against this codebase's own rule that nothing may
+    pass by default and silence must refuse. It matters more now than when it was filed: the
+    gate's verified render is frozen into the artifact an upgrade merges against, so a silent
+    skip yields a base set covering a fraction of the managed surface while reporting a
+    complete reconstruction. Safe to refuse, measured: all 33 existing contracts parse, so
+    this refuses zero registered versions."""
     contract_path = (wizard_subroot(build_repo_root) / "foundation-bundles"
                      / current_version / CONTRACT_BASENAME)
     if not contract_path.is_file():
         return []
     try:
         contract = json.loads(contract_path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError:
-        return []
+    except json.JSONDecodeError as exc:
+        raise UpgradeApplyError(
+            f"the current bundle's artifact contract cannot be read: "
+            f"{CONTRACT_BASENAME} for {current_version} is present but is not valid JSON "
+            f"({exc}). Refusing rather than treating it as a bundle with no operating layer "
+            "-- that would skip every operating-layer file silently and report success."
+        ) from exc
+    except OSError as exc:
+        raise UpgradeApplyError(
+            f"the current bundle's artifact contract cannot be read: "
+            f"{CONTRACT_BASENAME} for {current_version} exists but could not be opened "
+            f"({exc}). Refusing rather than treating it as a bundle with no operating layer."
+        ) from exc
     managed = _manifest_managed_relpaths(manifest)
     out: List[str] = []
     for entry in contract.get("artifacts", []):
