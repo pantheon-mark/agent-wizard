@@ -67,26 +67,27 @@ WHAT THIS MODULE DELIBERATELY DOES NOT DO
     render, it would be a second producer of the ancestor, which is the exact failure the
     content-not-a-path shape removes -- so a test fails if a render entrypoint is called here.
 
-NO PRODUCTION CALLER YET, AND THE SEAM THE CALLER NEEDS IS NAMED HERE
-    Declared rather than left for a reader to discover, because "no zero-caller mechanism" is
-    a standing rule and an undeclared exception to it is how a hook once sat unpopulated in
-    100% of deployments with its consuming branch never executed.
+ITS CALLERS ARE DECLARED, AND THERE IS EXACTLY ONE
+    `tools/check_replay_conformance_preflight.py` -- the build-side release check that asks
+    whether a release is appliable to a given operator project.
 
-    The reason there is no caller is specific and worth writing down: the artifact must carry
-    the bytes that were VERIFIED, and today nothing can hand those over. The conformance gate
-    renders the foundation leg and the operating leg internally and has ZERO return
-    statements -- it raises or it falls through, discarding both maps. So a caller written
-    today would have to render a SECOND time to capture content, and an artifact built from a
-    different render than the one that verified is precisely the inconsistency this design
-    exists to remove. Building that caller would reintroduce the defect inside the object
-    meant to close it.
+    THAT CALLER IS A DIAGNOSIS, NOT AN APPLY, and the distinction is why it is the first one.
+    It reports and changes nothing, so it needs no operator approval and is not governed by
+    the disclosure question that decides whether recovery may run on the apply path. An
+    apply-side caller is a separate, reviewed act and is deliberately absent.
 
-    So the caller's increment is: make the gate SURFACE the two maps it already renders, and
-    assemble from those. One render, verified and carried. Anything else is two renders
-    wearing one name.
+    IT ASSEMBLES FROM THE GATE'S OWN VERIFIED RENDER, which is the property that matters and
+    the reason this module had no caller at all when it was first written. The conformance
+    gate used to have ZERO return statements: it rendered both legs, compared them, and
+    discarded them. A caller written then would have had to render a SECOND time to obtain
+    content -- and an artifact built from a different render than the one that verified is
+    exactly the inconsistency this design exists to remove. So the gate now SURFACES what it
+    checked (`ReplayConformanceRender`), the preflight captures that return, and this module
+    freezes it. ONE render, verified and carried.
 
-    A test asserts this module has no production importer, so wiring a caller FAILS until this
-    paragraph is updated -- the declaration cannot go stale quietly.
+    A test pins the caller set BOTH WAYS: an undeclared importer fails, and so does a declared
+    caller that does not actually import -- the mirror defect, where a declaration reads as
+    coverage that is not there. So neither this paragraph nor that list can go stale quietly.
 
     Stdlib-only / pip-free. Builds an in-memory object; writes nothing anywhere.
 """

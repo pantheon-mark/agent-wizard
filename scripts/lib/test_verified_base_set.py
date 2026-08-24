@@ -319,28 +319,55 @@ class NoSecondComparison(unittest.TestCase):
                              "second producer of the merge ancestor")
 
 
-class ZeroCallerDeclarationIsPinned(unittest.TestCase):
-    """The module declares it has no production caller. Pin that, so it cannot go stale."""
+class CallersAreDECLARED(unittest.TestCase):
+    """Who may consume this artifact is a DECLARED set, not whatever happens to import it."""
 
-    def test_no_production_module_imports_this_one(self):
+    DECLARED_CALLERS = {"tools/check_replay_conformance_preflight.py"}
+    """The production modules permitted to import the artifact, declared here so adding one
+    is a deliberate act that shows up in review.
+
+    ★ THIS STARTED LIFE AS "NO PRODUCTION CALLER" and became a declared set the moment the
+    first caller was wired -- which is the mechanism working rather than being edited around.
+    A prose declaration is an intention until something checks it, and the thing that checks
+    it has to keep working after the declaration changes.
+
+    Why the preflight is the RIGHT first caller, and why it is currently the ONLY one: it is
+    a DIAGNOSIS, not an apply. It reports whether a release is appliable and changes nothing,
+    so it needs no operator approval and is not gated by the disclosure question that governs
+    recovery on the apply path. An apply-side caller is a separate, reviewed act."""
+
+    def test_only_declared_callers_import_this_module(self):
         """★ A DECLARATION IN PROSE IS AN INTENTION UNTIL SOMETHING CHECKS IT.
 
-        The module docstring says it has no production caller and names the engine seam a
-        caller needs. That claim is exactly the kind that rots: someone wires a caller, the
-        paragraph stays, and a later reader trusts it.
+        The module docstring names its caller and says what that caller assembles from. That
+        claim is exactly the kind that rots: someone wires a second caller, the paragraph
+        stays, and a later reader trusts it.
 
-        So this test FAILS the moment a production module imports it -- which is not a
-        prohibition on wiring a caller, it is a requirement to update the declaration in the
-        same change. The population is production `.py` under `wizard/scripts` and `tools`,
-        excluding tests and released bundles, asked of the AST rather than of a text search
-        because an import is code structure."""
-        roots = [Path(__file__).resolve().parents[2],   # wizard/scripts
-                 Path(__file__).resolve().parents[4] / "tools"]
+        So this test fails on ANY undeclared importer -- which is not a prohibition on wiring
+        one, it is a requirement to declare it and update the docstring in the same change.
+        The population is production `.py` under `wizard/scripts` and `tools`, excluding tests
+        and released bundles, asked of the AST rather than of a text search because an import
+        is code structure."""
+        repo = Path(__file__).resolve().parents[3]
+        roots = [repo / "wizard" / "scripts", repo / "tools"]
+
+        # ★ EVERY ROOT MUST EXIST, ASSERTED BEFORE THE SWEEP RUNS.
+        # The first version of this test used `parents[4] / "tools"`, which resolves OUTSIDE
+        # the repository entirely -- so `tools/` was never read and the sweep returned a
+        # FALSE ABSENCE. The `scanned > 50` control did not catch it, because wizard/scripts
+        # alone clears 50: a control that asks "did the sweep read ANYTHING" cannot see a
+        # sweep that read only half its population. Per-root existence is the control that
+        # can.
+        for root in roots:
+            self.assertTrue(root.is_dir(),
+                            f"sweep root {root} does not exist; this sweep would report a "
+                            "false absence for everything under it")
+
         importers = []
         scanned = 0
+        per_root = {}
         for root in roots:
-            if not root.is_dir():
-                continue
+            before = scanned
             for path in sorted(root.rglob("*.py")):
                 if path.name.startswith("test_") or "foundation-bundles" in str(path):
                     continue
@@ -358,20 +385,37 @@ class ZeroCallerDeclarationIsPinned(unittest.TestCase):
                     elif isinstance(node, ast.ImportFrom):
                         if node.module == "verified_base_set":
                             importers.append(str(path))
+            per_root[root.name] = scanned - before
 
-        # POSITIVE CONTROL: the sweep must actually have read a real population, or the
-        # empty result below is the sweep failing rather than the property holding.
+        # POSITIVE CONTROL, PER ROOT -- not "did the sweep read anything", which is exactly
+        # the control that already failed to catch a half-blind sweep, but "did EACH declared
+        # root contribute files". `parents[4]` resolved OUTSIDE the repo, so `tools/` was
+        # never read and the sweep returned a false absence while this control still passed.
+        for name, count in per_root.items():
+            self.assertGreater(count, 0,
+                               f"the sweep read 0 files under {name!r}; any absence it "
+                               "reports for that root is the sweep failing, not a property")
         self.assertGreater(scanned, 50,
-                           f"the sweep only read {scanned} files; an absence measured over "
+                           f"the sweep only read {scanned} files; a set measured over "
                            "an empty population establishes nothing")
 
+        found = {str(Path(x).resolve().relative_to(repo)) for x in importers}
+
+        undeclared = found - self.DECLARED_CALLERS
         self.assertEqual(
-            importers, [],
-            "this module now HAS a production importer: "
-            f"{importers}. That is allowed -- but the module docstring's "
-            "'NO PRODUCTION CALLER YET' paragraph is now false and must be updated in the "
-            "same change, including whether the caller assembles from the bytes the gate "
-            "actually verified or from a second render.")
+            undeclared, set(),
+            f"undeclared production importer(s) of this module: {sorted(undeclared)}. "
+            "That is allowed -- but it must be DECLARED in DECLARED_CALLERS and the module "
+            "docstring updated in the same change, including whether the new caller "
+            "assembles from the bytes the gate actually verified or from a second render. "
+            "A second render is the defect this artifact exists to remove.")
+
+        missing = self.DECLARED_CALLERS - found
+        self.assertEqual(
+            missing, set(),
+            f"declared caller(s) that do NOT import this module: {sorted(missing)}. A "
+            "declaration naming a caller that does not exist is the mirror defect: it reads "
+            "as coverage that is not there. Remove it from DECLARED_CALLERS, or wire it.")
 
 
 if __name__ == "__main__":
