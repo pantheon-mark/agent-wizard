@@ -356,6 +356,68 @@ class GateVerdict(unittest.TestCase):
         self.assertIn("PermissionError", reason)
 
 
+class WritesNothing(unittest.TestCase):
+    """Cannot-ship condition: NO WRITE ON ANY PATH -- asserted, not intended.
+
+    CONTENT HASHING IS THE WRONG INSTRUMENT for this claim on its own: a write producing
+    identical bytes is still a write and hashing cannot see it. So this audits the
+    interpreter with `sys.addaudithook`, which fires on the event regardless of the bytes.
+
+    Its blind spot is the mirror image -- an fd-relative operation carries no path this hook
+    can attribute -- which is why the real-data half of this condition was discharged with a
+    CONTENT FINGERPRINT over the whole project tree as well. Each instrument covers what the
+    other cannot see, and neither is claimed to be sufficient alone."""
+
+    def test_enumeration_and_adjudication_perform_ZERO_writes(self):
+        import sys as _sys
+        import render_closure_recovery as rcr
+
+        seen = []
+        armed = {"on": False}
+        write_modes = set("wxa+")
+
+        def hook(event, args):
+            if not armed["on"]:
+                return
+            try:
+                if event == "open" and args[1] and set(str(args[1])) & write_modes:
+                    seen.append((event, str(args[0])))
+                elif event in ("os.rename", "os.remove", "os.mkdir", "os.rmdir",
+                               "os.truncate", "shutil.copyfile", "shutil.move",
+                               "shutil.rmtree"):
+                    seen.append((event, str(args[0]) if args else ""))
+            except Exception:
+                seen.append(("HOOK-ERROR", event))
+
+        _sys.addaudithook(hook)
+
+        with tempfile.TemporaryDirectory() as _td:
+            td = Path(_td)
+            toolkit = td / "agent-wizard"
+            _make_registry(toolkit)
+            _make_registry(td / "agent-wizard.bak-20260817-164504")
+
+            # POSITIVE CONTROL FIRST. A hook that failed to install would report zero for
+            # every subject, and zero is exactly what this test exists to produce.
+            armed["on"] = True
+            (td / "control.tmp").write_text("x")
+            armed["on"] = False
+            self.assertTrue([s for s in seen if "control.tmp" in s[1]],
+                            "the audit hook does not fire; every zero below is meaningless")
+            seen.clear()
+
+            armed["on"] = True
+            try:
+                candidates = rcr.enumerate_candidate_closures(toolkit)
+                rcr.adjudicate(candidates, lambda c: rcr.VERDICT_DIFFERS)
+            finally:
+                armed["on"] = False
+
+        self.assertTrue(candidates, "positive control: the run had candidates to process")
+        self.assertEqual(seen, [],
+                         f"enumeration/adjudication performed write events: {seen[:5]}")
+
+
 class NoSecondComparison(unittest.TestCase):
     """Structural. The conformance gate is the ONE whole-set comparison in this codebase;
     this module must delegate to it rather than grow a second one."""
