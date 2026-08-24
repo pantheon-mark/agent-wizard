@@ -133,11 +133,14 @@ class Adjudication(NamedTuple):
     no_candidates: bool
 
 
+KIND_DIR = "dir"
+KIND_FILE = "file"
+
 _ASSET_RESOLVERS = (
-    ("model_tiers_dir", "model_tiers", "default_registry_dir"),
-    ("corpus_pack_path", "corpus_loader", "default_corpus_pack_path"),
-    ("corpus_contract_path", "corpus_loader", "default_corpus_contract_path"),
-    ("hash_baseline_contract_path", "manifest_contract", "default_contract_path"),
+    ("model_tiers_dir", "model_tiers", "default_registry_dir", KIND_DIR),
+    ("corpus_pack_path", "corpus_loader", "default_corpus_pack_path", KIND_FILE),
+    ("corpus_contract_path", "corpus_loader", "default_corpus_contract_path", KIND_FILE),
+    ("hash_baseline_contract_path", "manifest_contract", "default_contract_path", KIND_FILE),
 )
 """One resolver per DECLARED closure field: the function the running code ALREADY calls to
 find that asset's ambient copy. Inverting those is how a candidate root gets pointed at the
@@ -166,7 +169,7 @@ def asset_relpaths() -> "dict":
     import importlib
 
     out = {}
-    for field, module_name, fn_name in _ASSET_RESOLVERS:
+    for field, module_name, fn_name, _kind in _ASSET_RESOLVERS:
         module = importlib.import_module(module_name)
         ambient = Path(getattr(module, fn_name)()).resolve()
         root = Path(module.__file__).resolve().parents[2]
@@ -179,6 +182,12 @@ def asset_relpaths() -> "dict":
                 f"derived from {module_name}'s own location). The toolkit layout has "
                 "changed and the recovery path must be updated deliberately.") from exc
     return out
+
+
+ASSET_KINDS = {field: kind for field, _m, _f, kind in _ASSET_RESOLVERS}
+"""The KIND each declared asset must be. DECLARED beside its resolver rather than inferred
+from the field's name -- a name ending in `_dir` is incidental structure, and inferring
+identity from incidental structure is the defect class this codebase has re-shipped most."""
 
 
 def _candidate_for(root: Path, source: str,
@@ -194,15 +203,82 @@ def _candidate_for(root: Path, source: str,
     Absence is likewise NOT a weaker candidate -- it is not one. Admitting a root whose
     assets are missing would spend a verification on paths that cannot produce a base, and
     would report `differs` where the truth is `absent`."""
-    resolved = {}
-    for field, rel in relpaths.items():
-        target = root / rel
-        if not target.exists():
-            return None
-        resolved[field] = target
+    resolved, _reason = _resolve_assets(root, relpaths)
+    if resolved is None:
+        return None
     from bundle_templates import RenderAssetClosure  # type: ignore
     return ClosureCandidate(source=source, label=root.name,
                             closure=RenderAssetClosure(**resolved))
+
+
+def _resolve_assets(root: Path, relpaths: "dict"):
+    """Resolve every declared asset under `root`, or say WHY this root is not a candidate.
+
+    Returns ``(resolved_map, None)`` or ``(None, reason)``. One implementation, two readers:
+    the candidate builder and the rejection reporter both call this, so "why was this root
+    skipped" can never disagree with "was this root skipped".
+
+    THREE CHECKS, each earned by a way an ordinary directory can lie:
+
+    * KIND -- the registry field names a DIRECTORY and the rest name FILES. A path of the
+      wrong kind is not a weaker candidate; the loader cannot read it at all.
+    * NOT A SYMLINK -- a symlinked asset escapes the candidate. The closure would name a
+      path inside the preserved copy while the bytes came from somewhere else, and the
+      somewhere-else that matters is the AMBIENT tree this whole path exists to avoid
+      reading.
+    * RESOLVES INSIDE THE ROOT -- belt to the symlink check's braces, and it also catches a
+      `..` component or an intermediate directory symlink.
+
+    THE ROOT ITSELF IS DELIBERATELY ALLOWED TO BE A SYMLINK. An operator's installed toolkit
+    legitimately may be one, and rejecting that would refuse the most common real candidate
+    to close a hazard the containment check already covers.
+
+    NONE OF THIS ESTABLISHES PROVENANCE, and no amount of it could. These checks remove ways
+    a directory can misrepresent WHAT IT CONTAINS; nothing here shows it is the historical
+    one. That remains the adjudicator's job, and even acceptance proves only a verified
+    reconstruction over the covered surface."""
+    root_resolved = Path(root).resolve()
+    resolved = {}
+    for field, rel in relpaths.items():
+        target = root / rel
+        kind = ASSET_KINDS.get(field)
+        if target.is_symlink():
+            return None, f"{field}: is a symlink ({target})"
+        if kind == KIND_DIR and not target.is_dir():
+            return None, f"{field}: missing or not a directory ({target})"
+        if kind == KIND_FILE and not target.is_file():
+            return None, f"{field}: missing or not a regular file ({target})"
+        if kind is None:
+            return None, f"{field}: no declared kind; the closure and its resolvers disagree"
+        try:
+            target.resolve().relative_to(root_resolved)
+        except ValueError:
+            return None, f"{field}: resolves outside the candidate ({target.resolve()})"
+        resolved[field] = target
+    return resolved, None
+
+
+def rejected_candidates(toolkit_dir: Path):
+    """Every root that was looked at and NOT offered, with the reason, in the same order.
+
+    ★ SILENCE IS THE WRONG ANSWER, and the reason is forward-looking. All-or-nothing is keyed
+    on TODAY's declared field set, so the day a fifth asset joins the closure every
+    legitimate older preserved copy becomes "incomplete". If that is silent, an operator sees
+    "no recovery source was found" and cannot tell a missing backup from a schema that moved
+    underneath them. Naming the FIELD makes those two distinguishable.
+
+    This does not make a rejected root a candidate. It makes the reason legible. Reads only;
+    never raises for an unreadable sibling."""
+    from self_update import preserved_toolkit_copies  # type: ignore
+
+    toolkit_dir = Path(toolkit_dir)
+    relpaths = asset_relpaths()
+    out = []
+    for root in [toolkit_dir] + list(preserved_toolkit_copies(toolkit_dir)):
+        _resolved, reason = _resolve_assets(root, relpaths)
+        if reason is not None:
+            out.append((root.name, reason))
+    return out
 
 
 def enumerate_candidate_closures(toolkit_dir: Path) -> List[ClosureCandidate]:

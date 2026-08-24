@@ -358,6 +358,153 @@ class GateVerdict(unittest.TestCase):
         self.assertIn("PermissionError", reason)
 
 
+class CandidateHardening(unittest.TestCase):
+    """A candidate root is an ORDINARY DIRECTORY on the operator's disk. Nothing establishes
+    that the backup writer created it, so every property the recovery path relies on has to
+    be checked rather than assumed. Raised by a cross-vendor round against my own code.
+
+    What is checked here: the asset is the KIND the loader expects, it is not a SYMLINK, and
+    it RESOLVES INSIDE the candidate root. What is NOT claimed: provenance. A directory that
+    reproduces the record is evidence about rendered output, never proof it is historical."""
+
+    def _toolkit_with(self, td: Path, backups=("20260817-164504",)) -> Path:
+        toolkit = td / "agent-wizard"
+        _make_registry(toolkit)
+        for b in backups:
+            _make_registry(td / f"agent-wizard.bak-{b}")
+        return toolkit
+
+    def test_a_SYMLINKED_asset_disqualifies_its_candidate(self):
+        """A symlink escapes the candidate root: the closure would name a path inside the
+        backup while the bytes come from somewhere else entirely -- including, in the case
+        that matters, the AMBIENT tree the recovery exists to avoid reading."""
+        import render_closure_recovery as rcr
+        with tempfile.TemporaryDirectory() as _td:
+            td = Path(_td)
+            toolkit = self._toolkit_with(td)
+            bak = td / "agent-wizard.bak-20260817-164504"
+            victim = bak / rcr.asset_relpaths()["corpus_pack_path"]
+            self.assertTrue(victim.is_file(), "positive control: the asset was created")
+            elsewhere = td / "outside-the-candidate.json"
+            elsewhere.write_text("{}")
+            victim.unlink()
+            victim.symlink_to(elsewhere)
+            got = rcr.enumerate_candidate_closures(toolkit)
+        self.assertEqual([c.label for c in got], ["agent-wizard"],
+                         "a candidate whose asset is a SYMLINK was still offered")
+
+    def test_a_symlink_pointing_INSIDE_the_candidate_still_disqualifies_it(self):
+        """★ THE CASE ONLY THE SYMLINK CHECK CATCHES, and it exists because a mutation
+        SURVIVED. Removing the symlink check left the suite green -- not because the guard
+        was inert, but because the other test's symlink pointed OUTSIDE and the containment
+        check caught it instead. Two guards, mutually redundant, neither independently
+        pinned. Cause (c), disproved in both directions rather than assumed.
+
+        Here the link stays INSIDE the root, so containment passes and only the symlink
+        check can refuse. It must: a link is a second name for bytes this candidate does not
+        own, and an asset that is a pointer is not the asset."""
+        import render_closure_recovery as rcr
+        with tempfile.TemporaryDirectory() as _td:
+            td = Path(_td)
+            toolkit = self._toolkit_with(td)
+            bak = td / "agent-wizard.bak-20260817-164504"
+            victim = bak / rcr.asset_relpaths()["corpus_pack_path"]
+            sibling = victim.parent / "some-other-file.json"
+            sibling.write_text("{}")
+            victim.unlink()
+            victim.symlink_to(sibling)          # INSIDE the candidate root
+            self.assertTrue(victim.resolve().is_relative_to(bak.resolve()),
+                            "positive control: this link really does stay inside the root, "
+                            "so the containment check cannot be what refuses it")
+            got = rcr.enumerate_candidate_closures(toolkit)
+        self.assertEqual([c.label for c in got], ["agent-wizard"],
+                         "an INSIDE-pointing symlink was accepted; only the symlink check "
+                         "can catch this one and it did not")
+
+    def test_an_asset_reached_through_a_SYMLINKED_PARENT_disqualifies_its_candidate(self):
+        """★ THE CASE ONLY THE CONTAINMENT CHECK CATCHES -- the mirror of the test above.
+
+        The asset file itself is a perfectly ordinary regular file and `is_symlink()` on it
+        is False, so the symlink check sees nothing. Its PARENT DIRECTORY is the link, and
+        the bytes live outside the candidate entirely. Only resolving the full path and
+        requiring containment refuses this."""
+        import render_closure_recovery as rcr
+        with tempfile.TemporaryDirectory() as _td:
+            td = Path(_td)
+            toolkit = self._toolkit_with(td)
+            bak = td / "agent-wizard.bak-20260817-164504"
+            rel = rcr.asset_relpaths()["corpus_pack_path"]
+            real_dir = td / "outside-corpus"
+            real_dir.mkdir()
+            (real_dir / Path(rel).name).write_text("{}")
+            victim_parent = bak / Path(rel).parent
+            import shutil
+            shutil.rmtree(victim_parent)
+            victim_parent.symlink_to(real_dir)          # the PARENT is the link
+            asset = bak / rel
+            self.assertTrue(asset.is_file(), "positive control: the asset reads as a file")
+            self.assertFalse(asset.is_symlink(),
+                             "positive control: the ASSET is not a symlink, so the symlink "
+                             "check cannot be what refuses it")
+            got = rcr.enumerate_candidate_closures(toolkit)
+        self.assertEqual([c.label for c in got], ["agent-wizard"],
+                         "an asset reached through a SYMLINKED PARENT was accepted; only "
+                         "the containment check can catch this one and it did not")
+
+    def test_a_WRONG_KIND_disqualifies_its_candidate(self):
+        """The registry field names a DIRECTORY and the other three name FILES. A path of the
+        wrong kind is not a weaker candidate -- the loader cannot read it at all."""
+        import render_closure_recovery as rcr
+        with tempfile.TemporaryDirectory() as _td:
+            td = Path(_td)
+            toolkit = self._toolkit_with(td)
+            bak = td / "agent-wizard.bak-20260817-164504"
+            registry = bak / rcr.asset_relpaths()["model_tiers_dir"]
+            self.assertTrue(registry.is_dir(), "positive control: it is a directory")
+            import shutil
+            shutil.rmtree(registry)
+            registry.write_text("not a directory")     # a FILE where a DIRECTORY is required
+            got = rcr.enumerate_candidate_closures(toolkit)
+        self.assertEqual([c.label for c in got], ["agent-wizard"],
+                         "a candidate whose registry is a FILE was still offered")
+
+    def test_an_INCOMPLETE_candidate_is_REPORTED_not_silently_skipped(self):
+        """★ SILENCE IS THE WRONG ANSWER HERE, and the reason is forward-looking.
+
+        All-or-nothing is keyed on TODAY's declared field set. The day a FIFTH asset joins
+        the closure, every legitimate older preserved copy becomes 'incomplete' -- and if
+        incompleteness is silent, the operator gets 'no recovery source was found' with no
+        way to tell a missing backup from a schema that moved underneath it.
+
+        So an incomplete root must be NAMED, with the field it lacks. This does not make it
+        a candidate; it makes the reason legible."""
+        import render_closure_recovery as rcr
+        with tempfile.TemporaryDirectory() as _td:
+            td = Path(_td)
+            toolkit = self._toolkit_with(td)
+            partial = td / "agent-wizard.bak-20260101-000000"
+            _make_registry(partial)
+            (partial / rcr.asset_relpaths()["corpus_contract_path"]).unlink()
+            got = rcr.enumerate_candidate_closures(toolkit)
+            rejected = rcr.rejected_candidates(toolkit)
+        self.assertNotIn("agent-wizard.bak-20260101-000000", [c.label for c in got])
+        joined = " ".join(f"{label}: {why}" for label, why in rejected)
+        self.assertIn("agent-wizard.bak-20260101-000000", joined,
+                      "an incomplete root was skipped with no reason recorded")
+        self.assertIn("corpus_contract_path", joined,
+                      "the reason must name the FIELD that was missing, so a closure-schema "
+                      f"change is distinguishable from an absent backup. got: {joined}")
+
+    def test_rejected_candidates_is_EMPTY_when_every_root_is_complete(self):
+        """The positive control for the test above: the reject list must not fire on healthy
+        roots, or its presence in a refusal would mean nothing."""
+        import render_closure_recovery as rcr
+        with tempfile.TemporaryDirectory() as _td:
+            td = Path(_td)
+            toolkit = self._toolkit_with(td)
+            self.assertEqual(rcr.rejected_candidates(toolkit), [])
+
+
 class WritesNothing(unittest.TestCase):
     """Cannot-ship condition: NO WRITE ON ANY PATH -- asserted, not intended.
 
