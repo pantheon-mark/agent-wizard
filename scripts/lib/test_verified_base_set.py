@@ -39,6 +39,7 @@ WHAT THESE TESTS PIN
 """
 import ast
 import sys
+from collections.abc import Mapping
 import unittest
 from pathlib import Path
 
@@ -317,6 +318,82 @@ class NoSecondComparison(unittest.TestCase):
             self.assertNotIn(forbidden, called,
                              f"{forbidden!r} is CALLED here: this module must not be a "
                              "second producer of the merge ancestor")
+
+
+class NoPathSurvivesIntoTheArtifact(unittest.TestCase):
+    """★ THIS IS WHAT DISSOLVES THE TOCTOU, and it is a property rather than a guard."""
+
+    def test_no_filesystem_path_is_reachable_from_the_artifact(self):
+        """The carried hazard was a TIME-OF-CHECK / TIME-OF-USE gap: adjudicate a candidate
+        closure at T1, then render from that closure at T2, with the assets free to change in
+        between -- so what got used was never what got verified.
+
+        The content-not-a-path design closes it BY CONSTRUCTION rather than by locking or
+        re-checking: the bytes are captured at verification time and frozen, and there is no
+        path left to re-read. This test is what keeps that true. A future change that stashed
+        the accepted closure "for reference" would reintroduce the gap silently, because
+        nothing else would fail.
+
+        Asked by walking every object reachable from the artifact, because a Path nested in a
+        namedtuple field is still a Path a later caller can open."""
+        from bundle_templates import RenderAssetClosure  # type: ignore
+
+        closure = RenderAssetClosure(
+            model_tiers_dir=Path("/historical/toolkit/registry"),
+            corpus_pack_path=Path("/historical/pack.json"))
+        cand = ClosureCandidate(source="preserved-toolkit-copy",
+                                label="agent-wizard.bak-1", closure=closure)
+        adj = Adjudication(accepted=cand, verdicts=[("x", "conforms")],
+                           undetermined=[], no_candidates=False)
+        art = vbs.assemble(adjudication=adj, rendered=_rendered(),
+                           recorded_hashes=_hashes(), covered_relpaths=RELS)
+
+        def walk(obj, seen=None, depth=0):
+            if seen is None:
+                seen = set()
+            if id(obj) in seen or depth > 6:
+                return
+            seen.add(id(obj))
+            if isinstance(obj, Path):
+                yield obj
+                return
+            if isinstance(obj, (str, bytes, int, float, bool, type(None))):
+                return
+            # ★ Mapping, NOT dict. `MappingProxyType` is NOT a dict subclass, so a
+            # `isinstance(obj, dict)` walker silently skips `audit` entirely -- which is the
+            # one container this test is about. A mutation stashing the accepted closure
+            # there SURVIVED against the dict-only version, and the positive control did not
+            # catch it because the control walks a namedtuple: it proved the walker handles
+            # TUPLES while the subject needed MAPPINGPROXY. A control over a different
+            # container type than the subject is not a control.
+            if isinstance(obj, Mapping):
+                for k, v in obj.items():
+                    yield from walk(k, seen, depth + 1)
+                    yield from walk(v, seen, depth + 1)
+                return
+            if isinstance(obj, (list, tuple, set, frozenset)):
+                for v in obj:
+                    yield from walk(v, seen, depth + 1)
+                return
+            for attr in getattr(obj, "__slots__", ()) or ():
+                yield from walk(getattr(obj, attr, None), seen, depth + 1)
+            if hasattr(obj, "__dict__"):
+                for v in vars(obj).values():
+                    yield from walk(v, seen, depth + 1)
+
+        # POSITIVE CONTROL FIRST: the walker must FIND the paths that really are there, or
+        # the empty result below is the walker failing rather than the property holding.
+        self.assertEqual(
+            sorted(str(p) for p in walk(cand)),
+            ["/historical/pack.json", "/historical/toolkit/registry"],
+            "the walker did not find the paths the candidate demonstrably holds; every "
+            "absence it reports is meaningless")
+
+        self.assertEqual(
+            list(walk(art)), [],
+            "a filesystem path is reachable from the verified base set. The artifact must "
+            "carry BYTES and nothing re-readable: a path here reopens the time-of-check / "
+            "time-of-use gap that returning content instead of a closure exists to close.")
 
 
 class CallersAreDECLARED(unittest.TestCase):
