@@ -48,7 +48,7 @@ import stat
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Tuple
 
 from bundle_templates import (  # type: ignore
     read_bundle_template,
@@ -930,6 +930,36 @@ def _operating_render_relpaths(
     return sorted(out)
 
 
+class ReplayConformanceRender(NamedTuple):
+    """The bytes the replay-conformance gate ACTUALLY verified, surfaced rather than discarded.
+
+    WHY THIS EXISTS. The gate re-renders the current version and confirms every managed entry
+    reproduces the hash the manifest already recorded -- and then used to throw that render
+    away. So whoever needed the merge ancestor produced it a SECOND time, and a second
+    production of the ancestor is this family's most-repeated defect shape: there are several
+    current-version renders on the apply path, one of them a second merge base whose own
+    comment justifies itself by citing THIS gate. Under a recovered closure the gate verifies
+    one thing and that render produces another, and the comment stays readable while becoming
+    false.
+
+    A DECLARED TYPED RECORD, never a bare tuple: positional access is one refactor away from a
+    caller reading the hashes as the content.
+
+    `rendered` is the RAW string per relpath -- deliberately NOT the canonical form the hash is
+    taken over. The section-aware merge consumes raw, so surfacing canonical bytes would hand
+    every consumer something that agrees with the hash and was never what got verified.
+
+    `recorded_hashes` are the manifest's values AS ALREADY RECORDED. They are carried, never
+    recomputed on the way out: the record is the oracle here, and a second derivation of it is
+    a second copy of the one decision this gate owns.
+
+    `covered` names exactly what was COMPARED. A relpath that was not compared is absent
+    rather than present-and-unverified, because "not compared" must never read as "verified"."""
+    rendered: Mapping[str, str]
+    recorded_hashes: Mapping[str, str]
+    covered: Tuple[str, ...]
+
+
 def _replay_conformance_check(
     current_version: str,
     capsule_inputs: Dict[str, Any],
@@ -940,7 +970,7 @@ def _replay_conformance_check(
     manifest: Optional[Dict[str, Any]] = None,
     project_name: str = "",
     asset_closure=None,
-) -> None:
+) -> ReplayConformanceRender:
     """Fail-closed gate: re-render the CURRENT version from the capsule inputs and
     confirm each foundation doc hashes identically to the manifest base_hash.
 
@@ -991,6 +1021,11 @@ def _replay_conformance_check(
     base_rendered = _render_version(current_version, capsule_inputs, build_repo_root,
                                     asset_closure=asset_closure)
     mismatches: List[str] = []
+    # What was COMPARED, collected as it happens. Not derived afterwards from the entry set:
+    # a relpath that was skipped above would then be reported as verified, which is the one
+    # direction that must never happen.
+    verified_content: Dict[str, str] = {}
+    verified_hashes: Dict[str, str] = {}
     for rel, meta in foundation_entries.items():
         if rel not in base_rendered:
             mismatches.append(f"{rel} (not produced by the current-version render surface)")
@@ -999,6 +1034,9 @@ def _replay_conformance_check(
         actual = "sha256:" + sha256_bytes(base_rendered[rel].encode("utf-8"))
         if actual != expected:
             mismatches.append(f"{rel} (manifest base_hash != re-rendered hash)")
+        else:
+            verified_content[rel] = base_rendered[rel]
+            verified_hashes[rel] = expected
 
     # Operating-layer leg: verify the canonical CURRENT render of the managed operating
     # render files reproduces their recorded base_hash (symmetric to step 4c).
@@ -1020,11 +1058,19 @@ def _replay_conformance_check(
                 ol_rendered = {}
             for rel in ol_rels:
                 if rel not in ol_rendered:
+                    # Measured unreachable in practice: `_render_operating_layer` assigns a
+                    # key for EVERY requested relpath and raises if a staged file is missing,
+                    # so the only way here is the `except` above, which has already recorded a
+                    # mismatch. Kept as a belt, and it contributes nothing to `covered` --
+                    # a relpath that was not compared must not be reported as verified.
                     continue
                 expected = str(files_block.get(rel, {}).get("base_hash", ""))
                 actual = "sha256:" + sha256_bytes(ol_rendered[rel].encode("utf-8"))
                 if actual != expected:
                     mismatches.append(f"{rel} (manifest base_hash != re-rendered hash)")
+                else:
+                    verified_content[rel] = ol_rendered[rel]
+                    verified_hashes[rel] = expected
     if mismatches:
         raise UpgradeApplyError(
             "replay-conformance gate FAILED: the recorded build inputs no longer "
@@ -1034,6 +1080,13 @@ def _replay_conformance_check(
             "applied safely. No files were changed. (This usually means the capsule "
             "or manifest was edited by hand, or the generator changed.)"
         )
+    # Every relpath below was compared AND matched -- a mismatch raises above, so there is
+    # no partial surface to salvage from a failed gate.
+    return ReplayConformanceRender(
+        rendered=verified_content,
+        recorded_hashes=verified_hashes,
+        covered=tuple(sorted(verified_content)),
+    )
 
 
 # ===== Diff (plain-language, no git markers) =====
