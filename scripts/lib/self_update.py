@@ -369,8 +369,43 @@ def verify_self_update(
 
 # ===== backup + rollback =====
 
+BACKUP_INFIX = ".bak-"
+"""The one spelling of how a preserved toolkit copy is named: `<toolkit><INFIX><ts>`.
+
+Declared as a constant because the copies have a SECOND reader. When a maintained,
+unversioned render asset is edited, an already-emitted project's recorded document hashes
+stop being reproducible; the assets AS THEY WERE survive only in these copies, and the
+recovery path enumerates them through `preserved_toolkit_copies` below rather than
+re-spelling this name. A shared name lives in exactly one place."""
+
+
 def _timestamp() -> str:
     return _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+
+
+def preserved_toolkit_copies(toolkit_dir: Path) -> List[Path]:
+    """Every preserved copy of THIS toolkit, newest-first. Never raises.
+
+    These are the copies `_backup_toolkit` writes. They are never pruned, and an update
+    that cannot make one REFUSES to proceed, so a toolkit that has ever updated holds at
+    least one and no update ran without one.
+
+    Newest-first is reverse-lexicographic on the timestamp format, which is
+    lexicographically ordered by construction. Two copies from the SAME second are
+    disambiguated with a numeric suffix and their relative order is arbitrary — harmless,
+    because ordering here is a cost-and-reporting choice rather than a correctness one:
+    the reader adjudicates each candidate against a record it does not control.
+
+    Bounded to this toolkit's own copies: a sibling directory belonging to a DIFFERENT
+    toolkit, and a plain file that happens to carry the infix, are not copies of this one.
+    """
+    prefix = f"{toolkit_dir.name}{BACKUP_INFIX}"
+    try:
+        siblings = list(toolkit_dir.parent.iterdir())
+    except OSError:
+        return []
+    found = [p for p in siblings if p.name.startswith(prefix) and p.is_dir()]
+    return sorted(found, key=lambda p: p.name, reverse=True)
 
 
 def _backup_toolkit(toolkit_dir: Path) -> Tuple[Path, str]:
@@ -379,11 +414,11 @@ def _backup_toolkit(toolkit_dir: Path) -> Tuple[Path, str]:
     skill rollback: delete the (possibly broken) new toolkit dir and rename the backup
     back to the original name."""
     ts = _timestamp()
-    backup_dir = toolkit_dir.parent / f"{toolkit_dir.name}.bak-{ts}"
+    backup_dir = toolkit_dir.parent / f"{toolkit_dir.name}{BACKUP_INFIX}{ts}"
     # If a same-second backup already exists (extremely unlikely), disambiguate.
     n = 1
     while backup_dir.exists():
-        backup_dir = toolkit_dir.parent / f"{toolkit_dir.name}.bak-{ts}-{n}"
+        backup_dir = toolkit_dir.parent / f"{toolkit_dir.name}{BACKUP_INFIX}{ts}-{n}"
         n += 1
     shutil.copytree(toolkit_dir, backup_dir, symlinks=True)
     rollback = (

@@ -1,0 +1,310 @@
+"""Historical render-closure recovery: enumerating candidate sources, and adjudicating them.
+
+WHY THIS EXISTS
+    A version-pinned render reads MAINTAINED, UNVERSIONED assets. When one of those assets
+    is legitimately edited, every already-emitted project's recorded document hashes stop
+    being reproducible and the next upgrade refuses. Repairing an EXISTING project needs the
+    assets AS THEY WERE when that project was emitted.
+
+    Those bytes survive on the operator's own disk. The tool refuses to update itself
+    without first copying the whole toolkit to a timestamped sibling, and it never prunes
+    those copies -- so every toolkit that has ever updated holds at least one preserved
+    copy, and no update proceeds without one.
+
+WHAT THESE TESTS PIN
+    1. Enumeration is a DECLARED, ORDERED list of source kinds -- never a directory scan
+       for anything that happens to look like a registry.
+    2. A preserved copy that carries no registry at all is NOT a candidate. A candidate
+       naming a path that does not exist is not a weaker candidate, it is not one.
+    3. Adjudication accepts the FIRST candidate that verifies, and reports what it tried.
+    4. A candidate that does NOT verify is NEVER accepted. Verification is whole-set --
+       reproducing some recorded hashes and not others is WRONG, not partial, because it
+       would supply a wrong merge base for the entries it missed.
+    5. "Could not establish" is NOT "established that nothing works". An undetermined
+       verification must surface as undetermined rather than being folded into a refusal,
+       for the same reason the preflight ranks its error state above its mismatch list.
+    6. This module holds NO comparison of its own. The existing conformance gate already
+       requires every entry to reproduce; a second whole-set comparison here would be a
+       second copy of one decision, which is the defect shape this codebase has produced
+       most often.
+"""
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+
+def _make_registry(dir_path: Path, shape: str = "markdown-CC", high: str = "m") -> None:
+    """Write a minimally-shaped tier registry so a candidate's path exists."""
+    dir_path.mkdir(parents=True, exist_ok=True)
+    (dir_path / f"{shape}.json").write_text(json.dumps({"model_tiers": {"high": high}}))
+
+
+class Enumeration(unittest.TestCase):
+    """Which places are looked in, in what order, and what is NOT looked in."""
+
+    def _toolkit(self, td: Path, backups=(), installed=True) -> Path:
+        toolkit = td / "agent-wizard"
+        if installed:
+            _make_registry(toolkit / "foundation-bundles" / "v0" / "model-tiers")
+        else:
+            toolkit.mkdir(parents=True, exist_ok=True)
+        for name in backups:
+            _make_registry(td / f"agent-wizard.bak-{name}"
+                           / "foundation-bundles" / "v0" / "model-tiers")
+        return toolkit
+
+    def test_the_source_kinds_are_a_DECLARED_set(self):
+        """A declared set, so a new source cannot join the recovery path silently."""
+        import render_closure_recovery as rcr
+        self.assertEqual(
+            rcr.DECLARED_CLOSURE_SOURCES,
+            (rcr.SOURCE_INSTALLED_TOOLKIT, rcr.SOURCE_SELF_UPDATE_BACKUP),
+            "the source kinds must be a declared, ordered tuple")
+
+    def test_installed_first_then_backups_NEWEST_FIRST(self):
+        """Order is deterministic. Any accepted candidate is equally valid -- acceptance
+        means it reproduced EVERY recorded hash -- so order is a cost and reporting
+        choice, and it must still be stable rather than filesystem-arbitrary."""
+        import render_closure_recovery as rcr
+        with tempfile.TemporaryDirectory() as _td:
+            td = Path(_td)
+            # Deliberately scrambled creation order.
+            toolkit = self._toolkit(td, backups=("20260624-094342",
+                                                 "20260817-164504",
+                                                 "20260712-163958"))
+            got = rcr.enumerate_candidate_closures(toolkit)
+        self.assertEqual([c.source for c in got],
+                         [rcr.SOURCE_INSTALLED_TOOLKIT,
+                          rcr.SOURCE_SELF_UPDATE_BACKUP,
+                          rcr.SOURCE_SELF_UPDATE_BACKUP,
+                          rcr.SOURCE_SELF_UPDATE_BACKUP])
+        self.assertEqual([c.label for c in got[1:]],
+                         ["agent-wizard.bak-20260817-164504",
+                          "agent-wizard.bak-20260712-163958",
+                          "agent-wizard.bak-20260624-094342"],
+                         "preserved copies must be offered newest-first")
+
+    def test_a_preserved_copy_carrying_NO_registry_is_not_a_candidate(self):
+        """Not a weaker candidate -- not one. Admitting it would spend a verification on a
+        path that cannot produce a base, and report `differs` where the truth is `absent`."""
+        import render_closure_recovery as rcr
+        with tempfile.TemporaryDirectory() as _td:
+            td = Path(_td)
+            toolkit = self._toolkit(td, backups=("20260817-164504",))
+            (td / "agent-wizard.bak-20260101-000000").mkdir(parents=True)
+            got = rcr.enumerate_candidate_closures(toolkit)
+        self.assertEqual([c.label for c in got],
+                         ["agent-wizard", "agent-wizard.bak-20260817-164504"],
+                         "a preserved copy with no registry must be skipped entirely")
+
+    def test_an_installed_toolkit_with_no_registry_yields_no_installed_candidate(self):
+        """Symmetric to the case above, and it is the REAL shape after the update that
+        breaks conformance: the installed copy has already been replaced."""
+        import render_closure_recovery as rcr
+        with tempfile.TemporaryDirectory() as _td:
+            td = Path(_td)
+            toolkit = self._toolkit(td, backups=("20260817-164504",), installed=False)
+            got = rcr.enumerate_candidate_closures(toolkit)
+        self.assertEqual([c.source for c in got], [rcr.SOURCE_SELF_UPDATE_BACKUP])
+
+    def test_every_candidate_carries_a_closure_naming_its_own_registry(self):
+        """The candidate is what gets handed to the render, so its closure must point at
+        that candidate's own asset and not at the ambient one."""
+        import render_closure_recovery as rcr
+        with tempfile.TemporaryDirectory() as _td:
+            td = Path(_td)
+            toolkit = self._toolkit(td, backups=("20260817-164504",))
+            got = rcr.enumerate_candidate_closures(toolkit)
+            for c in got:
+                self.assertIsNotNone(c.closure.model_tiers_dir)
+                self.assertTrue(Path(c.closure.model_tiers_dir).is_dir())
+                self.assertIn(c.label, str(c.closure.model_tiers_dir))
+
+
+class RegistryRelpathDerivation(unittest.TestCase):
+    """Where the registry sits below a toolkit root is DERIVED from the loader that
+    resolves it, not re-spelled here. This pins the fail-closed half of that derivation."""
+
+    def test_the_relpath_matches_what_the_loader_actually_resolves(self):
+        import render_closure_recovery as rcr
+        from model_tiers import default_registry_dir
+        ambient = Path(default_registry_dir()).resolve()
+        relpath = rcr._registry_relpath()
+        self.assertTrue(str(ambient).endswith(str(relpath)),
+                        f"derived relpath {relpath} is not the tail of {ambient}")
+
+    def test_a_LAYOUT_CHANGE_refuses_rather_than_looking_in_the_wrong_place(self):
+        """If the derivation stops landing on a root that contains the loader, the layout
+        has moved. Guessing would silently enumerate candidates from the wrong directory
+        and report `no candidates` -- fail-closed, but for a reason nobody could see."""
+        import model_tiers
+        import render_closure_recovery as rcr
+        original = model_tiers.default_registry_dir
+        deeper = Path(model_tiers.__file__).resolve().parents[2] / "a" / "b" / "c" / "d"
+        try:
+            model_tiers.default_registry_dir = lambda: deeper
+            with self.assertRaises(rcr.ClosureRecoveryError):
+                rcr._registry_relpath()
+        finally:
+            model_tiers.default_registry_dir = original
+        # And the guard is not a one-way street: the real layout still resolves.
+        self.assertIsNotNone(rcr._registry_relpath())
+
+
+class Adjudication(unittest.TestCase):
+    """The safety argument: the EXISTING record is the oracle, the recovered data is the
+    claim. Nothing here rewrites a recorded hash and nothing here compares one."""
+
+    def _candidates(self, n=3):
+        import render_closure_recovery as rcr
+        from bundle_templates import RenderAssetClosure
+        return [rcr.ClosureCandidate(source=rcr.SOURCE_SELF_UPDATE_BACKUP,
+                                     label=f"cand{i}",
+                                     closure=RenderAssetClosure(model_tiers_dir=Path("/x")))
+                for i in range(n)]
+
+    def test_the_FIRST_verifying_candidate_is_accepted_and_later_ones_are_not_tried(self):
+        import render_closure_recovery as rcr
+        cands = self._candidates(3)
+        seen = []
+
+        def verify(candidate):
+            seen.append(candidate.label)
+            return (rcr.VERDICT_CONFORMS if candidate.label == "cand1"
+                    else rcr.VERDICT_DIFFERS)
+
+        out = rcr.adjudicate(cands, verify)
+        self.assertIsNotNone(out.accepted)
+        self.assertEqual(out.accepted.label, "cand1")
+        self.assertEqual(seen, ["cand0", "cand1"],
+                         "adjudication must stop at the first candidate that verifies")
+        self.assertEqual(out.verdicts, [("cand0", rcr.VERDICT_DIFFERS),
+                                        ("cand1", rcr.VERDICT_CONFORMS)])
+
+    def test_a_candidate_that_DIFFERS_is_never_accepted(self):
+        """Whole-set: verification already requires every recorded entry to reproduce, so
+        a `differs` verdict means WRONG, not close. There is no partial acceptance."""
+        import render_closure_recovery as rcr
+        out = rcr.adjudicate(self._candidates(2),
+                             lambda c: rcr.VERDICT_DIFFERS)
+        self.assertIsNone(out.accepted)
+        self.assertFalse(out.undetermined)
+        self.assertEqual([v for _, v in out.verdicts],
+                         [rcr.VERDICT_DIFFERS, rcr.VERDICT_DIFFERS])
+
+    def test_an_UNDETERMINED_verification_is_not_reported_as_a_refusal(self):
+        """"Could not establish" and "established that nothing works" are different facts.
+        Folding the first into the second would claim we ruled a candidate out when we
+        never read it."""
+        import render_closure_recovery as rcr
+        cands = self._candidates(2)
+
+        def verify(candidate):
+            if candidate.label == "cand0":
+                return (rcr.VERDICT_UNDETERMINED, "permission denied reading the registry")
+            return rcr.VERDICT_DIFFERS
+
+        out = rcr.adjudicate(cands, verify)
+        self.assertIsNone(out.accepted)
+        self.assertTrue(out.undetermined,
+                        "an undetermined verification must surface as undetermined")
+        self.assertIn("permission denied", " ".join(out.undetermined))
+
+    def test_a_conforming_candidate_wins_even_after_an_undetermined_one(self):
+        """An undetermined earlier candidate must not poison a later self-certifying one:
+        acceptance means that candidate reproduced every recorded hash, which is true
+        regardless of what happened while reading a different directory."""
+        import render_closure_recovery as rcr
+        cands = self._candidates(2)
+
+        def verify(candidate):
+            if candidate.label == "cand0":
+                return (rcr.VERDICT_UNDETERMINED, "unreadable")
+            return rcr.VERDICT_CONFORMS
+
+        out = rcr.adjudicate(cands, verify)
+        self.assertIsNotNone(out.accepted)
+        self.assertEqual(out.accepted.label, "cand1")
+
+    def test_an_EMPTY_candidate_list_refuses_and_says_so(self):
+        """No candidates is its own outcome. It must not read as "checked and found none
+        that work"."""
+        import render_closure_recovery as rcr
+        out = rcr.adjudicate([], lambda c: rcr.VERDICT_CONFORMS)
+        self.assertIsNone(out.accepted)
+        self.assertEqual(out.verdicts, [])
+        self.assertTrue(out.no_candidates)
+
+    def test_an_unknown_verdict_string_REFUSES_rather_than_being_treated_as_pass(self):
+        """Nothing may pass by default. A verifier returning something unrecognised is a
+        programming error, and the safe reading of an unrecognised verdict is not `pass`."""
+        import render_closure_recovery as rcr
+        with self.assertRaises(ValueError):
+            rcr.adjudicate(self._candidates(1), lambda c: "probably fine")
+
+
+class GateVerdict(unittest.TestCase):
+    """The tri-state comes from RUNNING the existing gate and reading WHICH failure it
+    was -- by exception TYPE, never by matching its message text. The message is already
+    spelled by the engine and by the build-side preflight; a third spelling here would be
+    a re-spelled shared string, and it would break the moment the wording changed."""
+
+    def _candidate(self):
+        import render_closure_recovery as rcr
+        from bundle_templates import RenderAssetClosure
+        return rcr.ClosureCandidate(source=rcr.SOURCE_SELF_UPDATE_BACKUP, label="c",
+                                    closure=RenderAssetClosure(model_tiers_dir=Path("/x")))
+
+    def test_a_clean_return_is_CONFORMS(self):
+        import render_closure_recovery as rcr
+        verdict, _ = rcr.gate_verdict(self._candidate(), check=lambda closure: None)
+        self.assertEqual(verdict, rcr.VERDICT_CONFORMS)
+
+    def test_the_engines_own_refusal_type_is_DIFFERS(self):
+        """The gate reached a verdict and the verdict was "does not reproduce"."""
+        import render_closure_recovery as rcr
+        from upgrade_apply import UpgradeApplyError
+
+        def check(closure):
+            raise UpgradeApplyError("gate refused: base_hash != re-rendered hash")
+
+        verdict, reason = rcr.gate_verdict(self._candidate(), check=check)
+        self.assertEqual(verdict, rcr.VERDICT_DIFFERS)
+        self.assertIn("re-rendered", reason)
+
+    def test_any_OTHER_exception_is_UNDETERMINED_and_names_its_type(self):
+        """An unreadable registry is not evidence that the closure is wrong. Reporting it
+        as DIFFERS would rule out a candidate nobody ever read."""
+        import render_closure_recovery as rcr
+
+        def check(closure):
+            raise PermissionError("registry unreadable")
+
+        verdict, reason = rcr.gate_verdict(self._candidate(), check=check)
+        self.assertEqual(verdict, rcr.VERDICT_UNDETERMINED)
+        self.assertIn("PermissionError", reason)
+
+
+class NoSecondComparison(unittest.TestCase):
+    """Structural. The conformance gate is the ONE whole-set comparison in this codebase;
+    this module must delegate to it rather than grow a second one."""
+
+    def test_this_module_hashes_nothing_and_reads_no_recorded_hash(self):
+        import render_closure_recovery as rcr
+        source = Path(rcr.__file__).read_text()
+        body = "\n".join(line for line in source.splitlines()
+                         if not line.lstrip().startswith("#"))
+        for forbidden in ("sha256", "base_hash", "hashlib"):
+            self.assertNotIn(
+                forbidden, body,
+                f"{forbidden!r} appears in this module: the whole-set comparison belongs "
+                "to the conformance gate, and a second copy of it here is the defect "
+                "shape this design exists to avoid")
+
+
+if __name__ == "__main__":
+    unittest.main()

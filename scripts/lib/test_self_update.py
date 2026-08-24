@@ -272,5 +272,65 @@ class ApplyTests(SelfUpdateBase):
         self.assertEqual(head_before, head_after)  # unchanged
 
 
+class PreservedCopyEnumeration(unittest.TestCase):
+    """The preserved copies this module CREATES are enumerated by this module.
+
+    WHY THE ENUMERATION LIVES HERE. A second reader needs those copies: when a
+    maintained, unversioned asset is edited, an already-emitted project's recorded
+    document hashes stop being reproducible, and the assets AS THEY WERE survive only in
+    these copies. That reader must not re-spell the `.bak-` naming -- a shared name lives
+    in exactly one place, and the place that owns this one is the function that writes it.
+    """
+
+    def test_the_naming_infix_is_the_one_the_writer_uses(self):
+        """Not a parallel spelling: the same constant the backup writer builds its path
+        from. If the naming ever changes, both sides move together or neither does."""
+        import self_update as su
+        with tempfile.TemporaryDirectory() as _td:
+            toolkit = Path(_td) / "agent-wizard"
+            toolkit.mkdir()
+            (toolkit / "f.txt").write_text("x")
+            backup_dir, _rollback = su._backup_toolkit(toolkit)
+        self.assertTrue(backup_dir.name.startswith(f"agent-wizard{su.BACKUP_INFIX}"),
+                        f"the writer produced {backup_dir.name!r}, which does not carry "
+                        f"the declared infix {su.BACKUP_INFIX!r}")
+
+    def test_preserved_copies_are_returned_NEWEST_FIRST(self):
+        import self_update as su
+        with tempfile.TemporaryDirectory() as _td:
+            td = Path(_td)
+            toolkit = td / "agent-wizard"
+            toolkit.mkdir()
+            for name in ("20260624-094342", "20260817-164504", "20260712-163958"):
+                (td / f"agent-wizard{su.BACKUP_INFIX}{name}").mkdir()
+            got = su.preserved_toolkit_copies(toolkit)
+        self.assertEqual([p.name for p in got],
+                         ["agent-wizard.bak-20260817-164504",
+                          "agent-wizard.bak-20260712-163958",
+                          "agent-wizard.bak-20260624-094342"])
+
+    def test_a_SIBLING_with_a_similar_name_is_not_a_preserved_copy(self):
+        """Enumeration is bounded to this toolkit's own copies. A different toolkit's
+        backups, and a plain file that happens to carry the infix, are not candidates."""
+        import self_update as su
+        with tempfile.TemporaryDirectory() as _td:
+            td = Path(_td)
+            toolkit = td / "agent-wizard"
+            toolkit.mkdir()
+            (td / f"agent-wizard{su.BACKUP_INFIX}20260817-164504").mkdir()
+            (td / f"other-toolkit{su.BACKUP_INFIX}20260817-164504").mkdir()
+            (td / f"agent-wizard{su.BACKUP_INFIX}notadir").write_text("a file")
+            got = su.preserved_toolkit_copies(toolkit)
+        self.assertEqual([p.name for p in got],
+                         ["agent-wizard.bak-20260817-164504"])
+
+    def test_no_preserved_copies_is_an_empty_list_not_an_error(self):
+        import self_update as su
+        with tempfile.TemporaryDirectory() as _td:
+            toolkit = Path(_td) / "agent-wizard"
+            toolkit.mkdir()
+            self.assertEqual(su.preserved_toolkit_copies(toolkit), [])
+
+
 if __name__ == "__main__":
     unittest.main()
