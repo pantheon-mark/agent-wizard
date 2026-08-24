@@ -24,7 +24,7 @@ Stdlib-only, pip-install-free.
 import json
 from functools import lru_cache
 from pathlib import Path
-from typing import Dict, Tuple
+from typing import Dict, NamedTuple, Optional, Tuple
 
 
 class BundleTemplateError(Exception):
@@ -190,6 +190,38 @@ class _DerivationShim:
         self.foundation_only_mode = False
 
 
+class RenderAssetClosure(NamedTuple):
+    """WHERE a render reads its MAINTAINED, UNVERSIONED assets from. A DECLARED field set.
+
+    WHY THIS EXISTS. Three of these assets are resolved from the loader module's own
+    ``__file__``, not from ``build_repo_root``, so a render could not be pointed away from
+    them at all. Editing one retroactively falsified every already-emitted project's
+    recorded document hashes, and the next upgrade refused -- correctly, and naming no
+    repair. Reproducing an OLD baseline requires reading the assets as they were, while the
+    TARGET render must read today's; both go through one function, so the source has to be a
+    per-call input rather than an ambient fact.
+
+    A DECLARED FIELD SET, never a directory scan -- the same shape this codebase uses
+    wherever a remediation must be a declared member of a set some real flow iterates,
+    rather than something a caller has to remember: a new asset cannot
+    join the closure silently -- it has to be added here, where a reader will see it.
+
+    ``None`` on a field means "resolve it the way this build always has". A closure that
+    names a path REFUSES if the path is absent; it never falls back to the ambient asset,
+    because a silent fallback would reintroduce the very defect the closure exists to close
+    and would do it invisibly.
+
+    Only ``model_tiers_dir`` is honoured today. The corpus pack, the corpus contract and the
+    hash-baseline contract are DECLARED and NOT YET THREADED -- stated here rather than left
+    to be discovered, because a field that looks wired and is not is worse than an absent
+    one. Threading them is the next increment.
+    """
+    model_tiers_dir: Optional[Path] = None
+    corpus_pack_path: Optional[Path] = None
+    corpus_contract_path: Optional[Path] = None
+    hash_baseline_contract_path: Optional[Path] = None
+
+
 def derive_scaffold_render_inputs(
     *,
     system_shape: str,
@@ -197,6 +229,7 @@ def derive_scaffold_render_inputs(
     project_name: str,
     target_version: str,
     build_repo_root: Path,
+    asset_closure: Optional["RenderAssetClosure"] = None,
 ) -> Dict[str, str]:
     """Re-derive the FULL substitution map for the TARGET bundle's scaffold/root
     `render_kind:render` operating-layer files, reproducing exactly what the emitter
@@ -238,7 +271,24 @@ def derive_scaffold_render_inputs(
 
     shim = _DerivationShim(system_shape, dict(foundation_doc_inputs))
     records = load_corpus_pack()
-    tiers = load_model_tiers(system_shape)
+    # THE CLOSURE, honoured HERE and nowhere else, so there is one place that decides where
+    # a render's maintained assets come from. `None` takes the exact call this build has
+    # always made -- that equivalence is pinned by test_render_asset_closure.
+    _tiers_dir = getattr(asset_closure, "model_tiers_dir", None)
+    if _tiers_dir is None:
+        tiers = load_model_tiers(system_shape)
+    else:
+        # FAIL CLOSED, AND BY THE LOADER'S OWN CHECK RATHER THAN A SECOND COPY OF IT.
+        # `load_model_tiers` already raises `ModelTiersError` when the registry it is
+        # pointed at is absent -- measured, not assumed -- so a declared-but-missing path
+        # refuses here without this function re-deciding it. An earlier draft DID add an
+        # explicit existence check; a mutation left the suite GREEN with that check
+        # neutered, which is what proved it bound nothing. It was guard theater and a
+        # second implementation of one refusal, so it was deleted rather than kept and
+        # tested around. What matters is the PROPERTY -- a named path never silently falls
+        # back to the ambient registry -- and that property is the loader's, pinned by
+        # test_render_asset_closure.
+        tiers = load_model_tiers(system_shape, registry_dir=Path(_tiers_dir))
     created = str(foundation_doc_inputs.get(INSTALLED_DATE_KEY, DEFAULT_INSTALLED_MARKER))
 
     inputs: Dict[str, str] = dict(_default_scaffold_inputs())
