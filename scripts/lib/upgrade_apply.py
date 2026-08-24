@@ -967,12 +967,27 @@ def _replay_conformance_check(
     # that never existed.
     #
     # ★ AN INVARIANT FOR WHOEVER WIRES A CLOSURE INTO `apply_upgrade`, written here
-    # rather than left to be discovered. This gate's base render and the apply's OWN
-    # base render (step 2) must use the SAME closure. Today they cannot disagree,
-    # because `apply_upgrade` passes no closure to this gate at all and so both run
-    # ambient -- verified, not assumed. The instant an apply passes one HERE and not
-    # THERE, this gate certifies a merge base the apply will not use, which is this
-    # codebase's most-repeated defect shape wearing a new hat. Pass both or neither.
+    # rather than left to be discovered. This gate's base render and EVERY OTHER
+    # current-version render the apply performs must use the SAME closure. Today they
+    # cannot disagree, because `apply_upgrade` passes no closure to this gate at all and
+    # so all of them run ambient -- verified, not assumed. The instant an apply passes one
+    # HERE and not THERE, this gate certifies a merge base the apply will not use, which
+    # is this codebase's most-repeated defect shape wearing a new hat.
+    #
+    # ★★ THE FIRST VERSION OF THIS COMMENT SAID "the apply's OWN base render (step 2)",
+    # AND IT WAS ONE CALL SITE SHORT -- found by a cross-vendor round, not by this file.
+    # There is a SECOND merge base: the OPERATING-LAYER one, which the section-aware merge
+    # uses for a drifted three_way file, and whose own comment justifies itself by saying
+    # THIS gate verified it. Under a recovered closure that justification silently becomes
+    # false. Enumerate the current-version renders before threading anything:
+    #     /usr/bin/grep -n "_render_version(\|_render_operating_layer(" upgrade_apply.py
+    # PASS ALL OR NONE. A count is deliberately not written here -- it rots.
+    #
+    # ★★★ AND THE BETTER ANSWER IS NOT TO NEED THIS INVARIANT AT ALL. Two vendors
+    # independently proposed the same replacement: recovery should return the VERIFIED
+    # BASE CONTENT rather than a closure path, so every merge-base consumer reads ONE
+    # artifact and there is no second render to keep in sync. A shape with no failure mode
+    # beats a guard against one. This comment is the bridge until that lands.
     base_rendered = _render_version(current_version, capsule_inputs, build_repo_root,
                                     asset_closure=asset_closure)
     mismatches: List[str] = []

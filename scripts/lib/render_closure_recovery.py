@@ -32,10 +32,24 @@ THE SAFETY ARGUMENT, WHICH IS THE WHOLE DESIGN
     recovered bytes are the CLAIM.
 
     Whole-set, never any-set: a candidate reproducing two of three entries is WRONG rather
-    than partial, because it would supply a wrong ancestor for the third. Acceptance is
-    therefore self-certifying, and any accepted candidate is as good as any other -- which
-    is why the ORDER candidates are offered in is a cost-and-reporting choice and not a
-    safety one.
+    than partial, because it would supply a wrong ancestor for the third. Any accepted
+    candidate is therefore as good as any other, which is why the ORDER candidates are
+    offered in is a cost-and-reporting choice and not a safety one.
+
+    ★ WHAT ACCEPTANCE DOES **NOT** PROVE, corrected 2026-08-24 after a cross-vendor round
+    found the gap. An earlier version of this docstring called acceptance "self-certifying".
+    IT IS NOT, and the reason is one layer down: the recorded hash is taken over
+    CANONICALIZED bytes -- `sha256_bytes` hashes `canonicalize_bytes`, which strips a BOM,
+    converts CRLF to LF, and blanks whitespace-only lines -- while the three-way merge
+    consumes the RAW rendered string. So a candidate that reproduces every recorded hash has
+    proved its render is CANONICALLY EQUIVALENT to the ancestor, NOT byte-identical to it.
+
+    Nor does acceptance establish PROVENANCE. A preserved copy is an ordinary directory: its
+    name and existence are all that identify it, so "this reproduces the record" is evidence
+    about rendered output and never proof that the directory is the historical one. The
+    honest description is a VERIFIED RECONSTRUCTION OVER THE COVERED SURFACE. Both bounds
+    are inherited from the existing gate; what a recovery path adds is a far wider set of
+    reachable inputs, which is why they are written down here rather than left implicit.
 
 WHAT THIS MODULE DELIBERATELY DOES NOT DO
     It performs NO comparison of its own. The conformance gate already requires every entry

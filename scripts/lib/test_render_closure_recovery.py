@@ -282,9 +282,11 @@ class Adjudication(unittest.TestCase):
         self.assertIn("permission denied", " ".join(out.undetermined))
 
     def test_a_conforming_candidate_wins_even_after_an_undetermined_one(self):
-        """An undetermined earlier candidate must not poison a later self-certifying one:
-        acceptance means that candidate reproduced every recorded hash, which is true
-        regardless of what happened while reading a different directory."""
+        """An undetermined earlier candidate must not poison a later conforming one:
+        acceptance is a property of the accepted candidate's OWN render and stays
+        true whatever happened while reading a different directory. (Acceptance is
+        a VERIFIED RECONSTRUCTION over the covered surface -- not byte-identity and
+        not provenance; see the module docstring.)"""
         import render_closure_recovery as rcr
         cands = self._candidates(2)
 
@@ -423,16 +425,54 @@ class NoSecondComparison(unittest.TestCase):
     this module must delegate to it rather than grow a second one."""
 
     def test_this_module_hashes_nothing_and_reads_no_recorded_hash(self):
+        """★ ASKED OF THE AST, NOT OF THE TEXT -- and the earlier version's failure is why.
+
+        This test first searched the raw source for `sha256` / `base_hash` / `hashlib`. That
+        is a text tool answering a question about code structure, which this codebase treats
+        as a defect in its own right, and it went red the moment the module's docstring was
+        corrected to EXPLAIN what the recorded hash normalizes. The claim was still true --
+        the module hashes nothing -- but the proxy could not tell prose from behaviour.
+
+        The property is: no EXECUTABLE reference to hashing or to a recorded hash. Asked of
+        identifiers, calls, attributes and imports, docstrings and comments are irrelevant by
+        construction, and the module stays free to describe the boundary it observes."""
+        import ast
         import render_closure_recovery as rcr
-        source = Path(rcr.__file__).read_text()
-        body = "\n".join(line for line in source.splitlines()
-                         if not line.lstrip().startswith("#"))
-        for forbidden in ("sha256", "base_hash", "hashlib"):
+
+        tree = ast.parse(Path(rcr.__file__).read_text())
+        identifiers = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name):
+                identifiers.add(node.id)
+            elif isinstance(node, ast.Attribute):
+                identifiers.add(node.attr)
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                # DEFINITIONS COUNT. The first version of this query collected only Name /
+                # Attribute / Import and could not see a `def` at all -- so a hand-rolled
+                # `def sha256_of(...)` here would have passed it. The positive control below
+                # is what caught that, by failing on this module's own function name.
+                identifiers.add(node.name)
+            elif isinstance(node, ast.arg):
+                identifiers.add(node.arg)
+            elif isinstance(node, ast.Import):
+                identifiers.update(a.asname or a.name for a in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                identifiers.add(node.module or "")
+                identifiers.update(a.asname or a.name for a in node.names)
+
+        # POSITIVE CONTROL: the query must SEE this module's real identifiers, or every
+        # absence below would be the query failing rather than the property holding.
+        self.assertIn("adjudicate", identifiers,
+                      "the AST query found none of this module's own names; every zero "
+                      "below would be meaningless")
+
+        for forbidden in ("sha256", "sha256_bytes", "base_hash", "hashlib",
+                          "canonicalize_bytes"):
             self.assertNotIn(
-                forbidden, body,
-                f"{forbidden!r} appears in this module: the whole-set comparison belongs "
-                "to the conformance gate, and a second copy of it here is the defect "
-                "shape this design exists to avoid")
+                forbidden, identifiers,
+                f"{forbidden!r} is EXECUTED in this module: the whole-set comparison "
+                "belongs to the conformance gate, and a second copy of it here is the "
+                "defect shape this design exists to avoid")
 
 
 if __name__ == "__main__":
