@@ -1,0 +1,378 @@
+"""The verified base set: ONE adjudication, ONE artifact, every merge-base consumer reading it.
+
+WHY THIS EXISTS
+    A three-way merge needs the ORIGINALLY GENERATED document as its ancestor. That document
+    is not stored; it is re-rendered on demand, and the render reads maintained, unversioned
+    assets. Edit one and every project emitted beforehand stops reproducing its own recorded
+    hashes, so the upgrade refuses.
+
+    Recovery can render the ancestor from assets preserved on the operator's own disk. The
+    first design for delivering it passed the recovered ASSET PATHS into the apply, so each
+    merge-base consumer would render for itself. That was refused cross-vendor for a reason
+    this codebase already knows by heart: there are SEVERAL current-version renders, and one
+    of them is a second merge base whose own comment justifies itself by citing the
+    conformance gate -- an inference a recovered closure silently falsifies. A design where
+    consumers must all remember to pass the same closure is a design with a failure mode.
+
+    So the artifact is CONTENT, not a path. Adjudicate once, render once, freeze the bytes,
+    and hand every consumer the same object. There is no second render to keep in sync.
+
+WHAT THESE TESTS PIN
+    1. Nothing may pass by default. No accepted candidate means no artifact -- never an
+       empty one, because an empty artifact is indistinguishable from one that verified
+       nothing and every consumer reading it would fall through.
+    2. The content is RAW, and stays raw. The recorded hash is taken over CANONICALIZED
+       bytes while the merge consumes the raw string, so an artifact that canonicalized on
+       the way in would hand consumers bytes that were never the ones verified.
+    3. A missing relpath REFUSES and NAMES itself, on both legs. Silence is the fail-open
+       direction: a consumer told "no entry" is a consumer that re-renders.
+    4. `base_for` on an unknown relpath RAISES. It must never return None -- a None is
+       exactly what a caller would paper over with an ambient render, which is the
+       split-brain this artifact exists to remove.
+    5. The artifact is not mutable through its own accessors.
+    6. The audit record is FACTUAL -- source, label, covered entries, recorded hashes,
+       outcome -- and carries NO consent-shaped field. A machine may witness; it may not
+       consent on someone's behalf.
+    7. This module hashes NOTHING and re-derives no recorded hash. The conformance gate is
+       the one whole-set comparison in this codebase; a second copy here is the defect shape
+       this whole design exists to avoid.
+"""
+import ast
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import verified_base_set as vbs  # noqa: E402
+from render_closure_recovery import Adjudication, ClosureCandidate  # noqa: E402
+
+RELS = ("project_instructions.md", "session_bootstrap.md", "start-session.sh")
+
+
+def _accepted(label="agent-wizard.bak-20260817-120000"):
+    """An adjudication that ACCEPTED a candidate. The closure is opaque here on purpose:
+    this module never reads it, it only records which source won."""
+    cand = ClosureCandidate(source="preserved-toolkit-copy", label=label,
+                            closure=object())
+    return Adjudication(accepted=cand, verdicts=[(label, "conforms")],
+                        undetermined=[], no_candidates=False)
+
+
+def _refused():
+    return Adjudication(accepted=None, verdicts=[("x", "differs")],
+                        undetermined=[], no_candidates=False)
+
+
+def _rendered(rels=RELS):
+    return {r: f"# {r}\ncontent for {r}\n" for r in rels}
+
+
+def _hashes(rels=RELS):
+    return {r: f"sha256:recorded-{r}" for r in rels}
+
+
+class NothingPassesByDefault(unittest.TestCase):
+    """The artifact cannot come into existence without an accepted candidate."""
+
+    def test_a_refused_adjudication_yields_no_artifact(self):
+        with self.assertRaises(vbs.VerifiedBaseSetError) as ctx:
+            vbs.assemble(adjudication=_refused(), rendered=_rendered(),
+                         recorded_hashes=_hashes(), covered_relpaths=RELS)
+        self.assertIn("no accepted", str(ctx.exception).lower())
+
+    def test_no_candidates_is_reported_distinctly_from_refused(self):
+        """"Nowhere to look" and "looked and none worked" are different facts, and the
+        recovery module already keeps them apart. Collapsing them here would throw that
+        distinction away at the last step."""
+        nowhere = Adjudication(accepted=None, verdicts=[], undetermined=[],
+                               no_candidates=True)
+        with self.assertRaises(vbs.VerifiedBaseSetError) as ctx:
+            vbs.assemble(adjudication=nowhere, rendered=_rendered(),
+                         recorded_hashes=_hashes(), covered_relpaths=RELS)
+        self.assertIn("nowhere to look", str(ctx.exception).lower())
+
+    def test_an_empty_covered_set_refuses_rather_than_producing_an_empty_artifact(self):
+        """An empty artifact is the fail-open shape: every consumer would find its relpath
+        unknown and the natural repair is to render ambiently, which is the split-brain."""
+        with self.assertRaises(vbs.VerifiedBaseSetError) as ctx:
+            vbs.assemble(adjudication=_accepted(), rendered={}, recorded_hashes={},
+                         covered_relpaths=())
+        self.assertIn("covers nothing", str(ctx.exception).lower())
+
+
+class ContentIsRaw(unittest.TestCase):
+    """The recorded hash is over canonicalized bytes; the merge consumes the raw string."""
+
+    def test_crlf_bom_and_whitespace_only_lines_survive_byte_for_byte(self):
+        """★ THE LOAD-BEARING CORRECTNESS PROPERTY OF THIS MODULE.
+
+        `sha256_bytes` hashes `canonicalize_bytes`, which strips a BOM, converts CRLF to LF
+        and blanks whitespace-only lines. So acceptance proves CANONICAL EQUIVALENCE, not
+        byte identity. If this artifact canonicalized on the way in, it would hand the merge
+        bytes that were never the bytes verified -- and the difference would be invisible
+        because the hashes would still agree."""
+        raw = "﻿# title\r\n   \r\nbody\r\n"
+        art = vbs.assemble(adjudication=_accepted(),
+                           rendered={"a.md": raw},
+                           recorded_hashes={"a.md": "sha256:recorded-a"},
+                           covered_relpaths=("a.md",))
+        got = art.base_for("a.md")
+        self.assertEqual(got, raw)
+        self.assertTrue(got.startswith("﻿"), "the BOM was stripped")
+        self.assertIn("\r\n", got, "CRLF was normalized to LF")
+        self.assertIn("   \r\n", got, "a whitespace-only line was blanked")
+
+
+class MissingEntriesRefuseAndName(unittest.TestCase):
+    """Silence is the fail-open direction, so absence is named rather than skipped."""
+
+    def test_a_covered_relpath_absent_from_the_render_refuses_and_names_it(self):
+        rendered = _rendered()
+        del rendered["session_bootstrap.md"]
+        with self.assertRaises(vbs.VerifiedBaseSetError) as ctx:
+            vbs.assemble(adjudication=_accepted(), rendered=rendered,
+                         recorded_hashes=_hashes(), covered_relpaths=RELS)
+        self.assertIn("session_bootstrap.md", str(ctx.exception))
+
+    def test_a_covered_relpath_with_no_recorded_hash_refuses_and_names_it(self):
+        """A rendered entry with no recorded hash was never adjudicated against anything.
+        Carrying it would put an unverified ancestor in an artifact whose whole claim is
+        that every entry reproduced its record."""
+        hashes = _hashes()
+        del hashes["start-session.sh"]
+        with self.assertRaises(vbs.VerifiedBaseSetError) as ctx:
+            vbs.assemble(adjudication=_accepted(), rendered=_rendered(),
+                         recorded_hashes=hashes, covered_relpaths=RELS)
+        self.assertIn("start-session.sh", str(ctx.exception))
+
+
+class UnknownRelpathRaises(unittest.TestCase):
+    """The accessor must not offer a None a caller could paper over."""
+
+    def test_base_for_an_uncovered_relpath_raises_rather_than_returning_none(self):
+        art = vbs.assemble(adjudication=_accepted(), rendered=_rendered(),
+                           recorded_hashes=_hashes(), covered_relpaths=RELS)
+        with self.assertRaises(vbs.VerifiedBaseSetError) as ctx:
+            art.base_for("manual.md")
+        msg = str(ctx.exception)
+        self.assertIn("manual.md", msg)
+        self.assertIn("not covered", msg.lower())
+
+    def test_covers_answers_membership_without_handing_out_a_default(self):
+        art = vbs.assemble(adjudication=_accepted(), rendered=_rendered(),
+                           recorded_hashes=_hashes(), covered_relpaths=RELS)
+        self.assertTrue(art.covers("project_instructions.md"))
+        self.assertFalse(art.covers("manual.md"))
+
+
+class Immutable(unittest.TestCase):
+    """A frozen artifact that can be edited through its own accessor is not frozen."""
+
+    def test_the_entry_mapping_cannot_be_written_through(self):
+        art = vbs.assemble(adjudication=_accepted(), rendered=_rendered(),
+                           recorded_hashes=_hashes(), covered_relpaths=RELS)
+        with self.assertRaises(TypeError):
+            art.entries["project_instructions.md"] = "tampered"
+
+    def test_direct_construction_copies_the_mapping_it_is_handed(self):
+        """★ THIS TEST EXISTS BECAUSE A MUTATION SURVIVED, and the survival was the most
+        useful result of the battery.
+
+        Replacing `self._entries = dict(entries)` with `self._entries = entries` changed the
+        bytes and the whole suite stayed green. Cause (b) -- the mutation never landed -- was
+        disproved by hashing both versions. Cause (c) was the real one: `assemble` builds its
+        entry map as a FRESH comprehension and hands that in, so nothing outside holds a
+        reference and the copy is redundant *against the threat the sibling test poses*.
+
+        Two guards, mutually redundant against one threat, so NEITHER was independently
+        pinned. The copy is not theater -- `VerifiedBaseSet` is public and can be constructed
+        directly with a dict the caller keeps, which is this test's threat and which the
+        comprehension does nothing about. So: two distinguishing cases rather than deleting a
+        control."""
+        mine = {"a.md": vbs.BaseEntry(relpath="a.md", content="original",
+                                      recorded_hash="sha256:recorded-a")}
+        art = vbs.VerifiedBaseSet(entries=mine, source="s", label="l",
+                                  audit={"source": "s"})
+        before = art.base_for("a.md")
+        mine["a.md"] = vbs.BaseEntry(relpath="a.md", content="TAMPERED",
+                                     recorded_hash="sha256:recorded-a")
+        self.assertEqual(art.base_for("a.md"), before)
+        self.assertEqual(art.base_for("a.md"), "original")
+
+    def test_assemble_snapshots_content_rather_than_reading_it_later(self):
+        """A BY-CONSTRUCTION case, labelled as one rather than dressed up as a pin.
+
+        `assemble`'s comprehension reads `rendered[rel]` eagerly and `BaseEntry` is a
+        NamedTuple, so a later edit to the caller's dict cannot reach the artifact. No
+        mutation in this module's battery kills this test, and that is recorded rather than
+        hidden: its independent pin is the test above. It is kept because it is cheap and it
+        WOULD catch a future refactor that made content lazy -- which is the one edit that
+        could reintroduce the hazard."""
+        rendered = _rendered()
+        art = vbs.assemble(adjudication=_accepted(), rendered=rendered,
+                           recorded_hashes=_hashes(), covered_relpaths=RELS)
+        before = art.base_for("project_instructions.md")
+        rendered["project_instructions.md"] = "TAMPERED"
+        self.assertEqual(art.base_for("project_instructions.md"), before)
+
+
+class AuditRecordIsFactual(unittest.TestCase):
+    """The machine writes what it observed. It never writes that anyone agreed to it."""
+
+    def test_the_record_names_source_label_count_and_the_recorded_hashes(self):
+        art = vbs.assemble(adjudication=_accepted(label="agent-wizard.bak-20260817-120000"),
+                           rendered=_rendered(), recorded_hashes=_hashes(),
+                           covered_relpaths=RELS)
+        rec = art.audit
+        self.assertEqual(rec["source"], "preserved-toolkit-copy")
+        self.assertEqual(rec["label"], "agent-wizard.bak-20260817-120000")
+        self.assertEqual(rec["verified_entry_count"], len(RELS))
+        self.assertEqual(sorted(rec["recorded_hashes"]), sorted(RELS))
+        self.assertEqual(rec["outcome"], "verified_reconstruction_over_covered_surface")
+
+    def test_the_outcome_word_does_not_overclaim(self):
+        """An earlier draft of this design called acceptance "self-certifying". It is not:
+        it proves canonical equivalence over the covered surface and establishes no
+        provenance at all. The word lives in the artifact that acts on it."""
+        art = vbs.assemble(adjudication=_accepted(), rendered=_rendered(),
+                           recorded_hashes=_hashes(), covered_relpaths=RELS)
+        blob = repr(art.audit).lower()
+        for overclaim in ("self_certifying", "self-certifying", "byte_identical",
+                          "byte-identical", "proven_historical", "authentic"):
+            self.assertNotIn(overclaim, blob)
+
+    def test_no_consent_shaped_field_appears_anywhere_in_the_record(self):
+        """★ Mark's ruling, applied to the surface that would violate it: the machine may
+        write a FACTUAL audit record and NEVER a consent record. This is asked of the whole
+        serialized record rather than a field list, so a nested one cannot slip past."""
+        art = vbs.assemble(adjudication=_accepted(), rendered=_rendered(),
+                           recorded_hashes=_hashes(), covered_relpaths=RELS)
+        blob = repr(art.audit).lower()
+        # POSITIVE CONTROL: the record must be non-empty and readable, or every absence
+        # below is the probe failing rather than the property holding.
+        self.assertIn("preserved-toolkit-copy", blob)
+        for forbidden in ("consent", "approved", "authorized", "operator_agreed",
+                          "disclosed", "acknowledged", "permitted"):
+            self.assertNotIn(
+                forbidden, blob,
+                f"{forbidden!r} appears in the audit record: this record witnesses what "
+                "the machine did, and must not assert anything about a person's decision")
+
+
+class NoSecondComparison(unittest.TestCase):
+    """Structural. The conformance gate owns the one whole-set comparison."""
+
+    def test_this_module_hashes_nothing_and_re_derives_no_recorded_hash(self):
+        """★ ASKED OF THE AST, NOT THE TEXT -- the sibling module's own test records why a
+        text search was wrong here: it cannot tell prose from behaviour, and it went red
+        when a docstring was corrected to EXPLAIN the hashing it does not do.
+
+        Definitions count, because a hand-rolled `def sha256_of(...)` must fail this too."""
+        tree = ast.parse(Path(vbs.__file__).read_text())
+        identifiers = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name):
+                identifiers.add(node.id)
+            elif isinstance(node, ast.Attribute):
+                identifiers.add(node.attr)
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                identifiers.add(node.name)
+            elif isinstance(node, ast.arg):
+                identifiers.add(node.arg)
+            elif isinstance(node, ast.Import):
+                identifiers.update(a.asname or a.name for a in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                identifiers.add(node.module or "")
+                identifiers.update(a.asname or a.name for a in node.names)
+
+        # POSITIVE CONTROL: the query must see this module's own names.
+        self.assertIn("assemble", identifiers,
+                      "the AST query found none of this module's own names; every zero "
+                      "below would be meaningless")
+
+        for forbidden in ("sha256", "sha256_bytes", "hashlib", "canonicalize_bytes",
+                          "md5", "blake2b"):
+            self.assertNotIn(
+                forbidden, identifiers,
+                f"{forbidden!r} is EXECUTED in this module: the whole-set comparison "
+                "belongs to the conformance gate, and a second copy of it here is the "
+                "defect shape this design exists to avoid")
+
+    def test_this_module_performs_no_render_of_its_own(self):
+        """The content is HANDED to this module already rendered. If it could render, it
+        would be a second place the ancestor is produced -- which is the entire failure
+        mode the content-not-a-path design removes."""
+        tree = ast.parse(Path(vbs.__file__).read_text())
+        called = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                fn = node.func
+                if isinstance(fn, ast.Name):
+                    called.add(fn.id)
+                elif isinstance(fn, ast.Attribute):
+                    called.add(fn.attr)
+        for forbidden in ("_render_version", "_render_operating_layer",
+                          "render_foundation_docs", "derive_scaffold_render_inputs"):
+            self.assertNotIn(forbidden, called,
+                             f"{forbidden!r} is CALLED here: this module must not be a "
+                             "second producer of the merge ancestor")
+
+
+class ZeroCallerDeclarationIsPinned(unittest.TestCase):
+    """The module declares it has no production caller. Pin that, so it cannot go stale."""
+
+    def test_no_production_module_imports_this_one(self):
+        """★ A DECLARATION IN PROSE IS AN INTENTION UNTIL SOMETHING CHECKS IT.
+
+        The module docstring says it has no production caller and names the engine seam a
+        caller needs. That claim is exactly the kind that rots: someone wires a caller, the
+        paragraph stays, and a later reader trusts it.
+
+        So this test FAILS the moment a production module imports it -- which is not a
+        prohibition on wiring a caller, it is a requirement to update the declaration in the
+        same change. The population is production `.py` under `wizard/scripts` and `tools`,
+        excluding tests and released bundles, asked of the AST rather than of a text search
+        because an import is code structure."""
+        roots = [Path(__file__).resolve().parents[2],   # wizard/scripts
+                 Path(__file__).resolve().parents[4] / "tools"]
+        importers = []
+        scanned = 0
+        for root in roots:
+            if not root.is_dir():
+                continue
+            for path in sorted(root.rglob("*.py")):
+                if path.name.startswith("test_") or "foundation-bundles" in str(path):
+                    continue
+                if path.resolve() == Path(vbs.__file__).resolve():
+                    continue
+                scanned += 1
+                try:
+                    tree = ast.parse(path.read_text())
+                except (SyntaxError, UnicodeDecodeError):
+                    continue
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Import):
+                        if any(a.name == "verified_base_set" for a in node.names):
+                            importers.append(str(path))
+                    elif isinstance(node, ast.ImportFrom):
+                        if node.module == "verified_base_set":
+                            importers.append(str(path))
+
+        # POSITIVE CONTROL: the sweep must actually have read a real population, or the
+        # empty result below is the sweep failing rather than the property holding.
+        self.assertGreater(scanned, 50,
+                           f"the sweep only read {scanned} files; an absence measured over "
+                           "an empty population establishes nothing")
+
+        self.assertEqual(
+            importers, [],
+            "this module now HAS a production importer: "
+            f"{importers}. That is allowed -- but the module docstring's "
+            "'NO PRODUCTION CALLER YET' paragraph is now false and must be updated in the "
+            "same change, including whether the caller assembles from the bytes the gate "
+            "actually verified or from a second render.")
+
+
+if __name__ == "__main__":
+    unittest.main()
