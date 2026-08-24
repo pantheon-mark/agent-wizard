@@ -236,13 +236,15 @@ def _foundation_managed_entries(manifest: Dict[str, Any], relpaths: List[str]) -
     return out
 
 
-def _render_version(version: str, inputs: Dict[str, Any], build_repo_root: Path) -> Dict[str, str]:
+def _render_version(version: str, inputs: Dict[str, Any], build_repo_root: Path,
+                    *, asset_closure=None) -> Dict[str, str]:
     """Render the foundation docs for a version. Returns {operator_relpath: content}.
 
     A target template referencing a placeholder KEY absent from `inputs` raises a
     GeneratorError inside render_foundation_docs; the caller translates that to a
     fail-closed refusal (migration-required; never emit a raw placeholder)."""
-    records = render_foundation_docs(version, inputs, build_repo_root)
+    records = render_foundation_docs(version, inputs, build_repo_root,
+                                     asset_closure=asset_closure)
     return {rec.operator_relpath: rec.content for rec in records}
 
 
@@ -959,7 +961,20 @@ def _replay_conformance_check(
 
     On ANY mismatch the whole upgrade is refused: the capsule no longer faithfully
     reproduces what was emitted, so re-rendering 'theirs' cannot be trusted."""
-    base_rendered = _render_version(current_version, capsule_inputs, build_repo_root)
+    # The closure reaches the FOUNDATION leg here. It is the same object the
+    # operating-layer leg receives below, because a base render that used historical
+    # assets for one leg and ambient assets for the other would be reproducing a state
+    # that never existed.
+    #
+    # ★ AN INVARIANT FOR WHOEVER WIRES A CLOSURE INTO `apply_upgrade`, written here
+    # rather than left to be discovered. This gate's base render and the apply's OWN
+    # base render (step 2) must use the SAME closure. Today they cannot disagree,
+    # because `apply_upgrade` passes no closure to this gate at all and so both run
+    # ambient -- verified, not assumed. The instant an apply passes one HERE and not
+    # THERE, this gate certifies a merge base the apply will not use, which is this
+    # codebase's most-repeated defect shape wearing a new hat. Pass both or neither.
+    base_rendered = _render_version(current_version, capsule_inputs, build_repo_root,
+                                    asset_closure=asset_closure)
     mismatches: List[str] = []
     for rel, meta in foundation_entries.items():
         if rel not in base_rendered:

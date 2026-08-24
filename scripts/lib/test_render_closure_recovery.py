@@ -37,10 +37,22 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 
-def _make_registry(dir_path: Path, shape: str = "markdown-CC", high: str = "m") -> None:
-    """Write a minimally-shaped tier registry so a candidate's path exists."""
-    dir_path.mkdir(parents=True, exist_ok=True)
-    (dir_path / f"{shape}.json").write_text(json.dumps({"model_tiers": {"high": high}}))
+def _make_registry(root: Path, shape: str = "markdown-CC", high: str = "m") -> None:
+    """Give a candidate ROOT every asset the closure declares, so it qualifies.
+
+    A candidate is all-or-nothing: a root carrying some of the assets would produce a
+    closure mixing historical and ambient sources, which reproduces a state that never
+    existed. The contents here only have to EXIST -- what they say is the adjudicator's
+    problem, not the enumerator's."""
+    import render_closure_recovery as rcr
+    for field, rel in rcr.asset_relpaths().items():
+        target = root / rel
+        if field == "model_tiers_dir":
+            target.mkdir(parents=True, exist_ok=True)
+            (target / f"{shape}.json").write_text(json.dumps({"model_tiers": {"high": high}}))
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("{}")
 
 
 class Enumeration(unittest.TestCase):
@@ -49,12 +61,11 @@ class Enumeration(unittest.TestCase):
     def _toolkit(self, td: Path, backups=(), installed=True) -> Path:
         toolkit = td / "agent-wizard"
         if installed:
-            _make_registry(toolkit / "foundation-bundles" / "v0" / "model-tiers")
+            _make_registry(toolkit)
         else:
             toolkit.mkdir(parents=True, exist_ok=True)
         for name in backups:
-            _make_registry(td / f"agent-wizard.bak-{name}"
-                           / "foundation-bundles" / "v0" / "model-tiers")
+            _make_registry(td / f"agent-wizard.bak-{name}")
         return toolkit
 
     def test_the_source_kinds_are_a_DECLARED_set(self):
@@ -99,7 +110,31 @@ class Enumeration(unittest.TestCase):
             got = rcr.enumerate_candidate_closures(toolkit)
         self.assertEqual([c.label for c in got],
                          ["agent-wizard", "agent-wizard.bak-20260817-164504"],
-                         "a preserved copy with no registry must be skipped entirely")
+                         "a preserved copy with no assets must be skipped entirely")
+
+    def test_a_root_carrying_only_SOME_assets_is_NOT_a_candidate(self):
+        """★ ALL-OR-NOTHING, and this is the fail-closed half of the closure design.
+
+        A root holding three of the four assets would produce a closure mixing HISTORICAL
+        and AMBIENT sources -- a render of a state that never existed on anyone's disk. It
+        could even reproduce the recorded hashes by luck if the missing asset happens not to
+        have moved, and then it would be accepted as a verified historical closure while
+        being no such thing. Not a weaker candidate: not one."""
+        import render_closure_recovery as rcr
+        with tempfile.TemporaryDirectory() as _td:
+            td = Path(_td)
+            toolkit = self._toolkit(td, backups=("20260817-164504",))
+            partial = td / "agent-wizard.bak-20260101-000000"
+            _make_registry(partial)
+            # Remove exactly ONE declared asset -- the minimum that makes it partial.
+            victim = partial / rcr.asset_relpaths()["corpus_pack_path"]
+            self.assertTrue(victim.exists(), "positive control: the asset was created")
+            victim.unlink()
+            got = rcr.enumerate_candidate_closures(toolkit)
+        self.assertNotIn("agent-wizard.bak-20260101-000000", [c.label for c in got],
+                         "a root missing ONE declared asset was offered as a candidate; a "
+                         "partial closure mixes historical and ambient sources")
+        self.assertEqual(len(got), 2, "the two COMPLETE roots must still be offered")
 
     def test_an_installed_toolkit_with_no_registry_yields_no_installed_candidate(self):
         """Symmetric to the case above, and it is the REAL shape after the update that
@@ -120,39 +155,71 @@ class Enumeration(unittest.TestCase):
             toolkit = self._toolkit(td, backups=("20260817-164504",))
             got = rcr.enumerate_candidate_closures(toolkit)
             for c in got:
-                self.assertIsNotNone(c.closure.model_tiers_dir)
-                self.assertTrue(Path(c.closure.model_tiers_dir).is_dir())
-                self.assertIn(c.label, str(c.closure.model_tiers_dir))
+                for field in type(c.closure)._fields:
+                    value = getattr(c.closure, field)
+                    self.assertIsNotNone(
+                        value,
+                        f"{c.label}: closure field {field} is None. A PARTIAL closure mixes "
+                        "historical and ambient assets and reproduces a state that never "
+                        "existed -- a candidate is all-or-nothing")
+                    self.assertTrue(Path(value).exists())
+                    self.assertIn(c.label, str(value),
+                                  f"{field} must point INSIDE this candidate, not at the "
+                                  "ambient asset")
 
 
-class RegistryRelpathDerivation(unittest.TestCase):
-    """Where the registry sits below a toolkit root is DERIVED from the loader that
-    resolves it, not re-spelled here. This pins the fail-closed half of that derivation."""
+class AssetRelpathDerivation(unittest.TestCase):
+    """Where each asset sits below a toolkit root is DERIVED from the resolver that already
+    resolves it, never re-spelled here. Four assets, four resolvers, one derivation."""
 
-    def test_the_relpath_matches_what_the_loader_actually_resolves(self):
+    def test_one_relpath_per_DECLARED_closure_field(self):
+        """★ THE PIN THAT KEEPS THIS HONEST. If a field is added to the closure and no
+        resolver is named for it, enumeration would silently produce candidates missing that
+        asset -- a partial closure, which is the one thing a candidate may not be. Adding a
+        field fails HERE until someone says where its ambient copy comes from."""
+        import render_closure_recovery as rcr
+        from bundle_templates import RenderAssetClosure
+        self.assertEqual(set(rcr.asset_relpaths()), set(RenderAssetClosure._fields))
+
+    def test_each_relpath_matches_what_its_OWN_resolver_produces(self):
+        """Derived, not asserted: each is checked against the function the running code
+        actually calls, so a layout change moves both together or fails loudly."""
         import render_closure_recovery as rcr
         from model_tiers import default_registry_dir
-        ambient = Path(default_registry_dir()).resolve()
-        relpath = rcr._registry_relpath()
-        self.assertTrue(str(ambient).endswith(str(relpath)),
-                        f"derived relpath {relpath} is not the tail of {ambient}")
+        from corpus_loader import default_corpus_pack_path, default_corpus_contract_path
+        from manifest_contract import default_contract_path
+        expected = {
+            "model_tiers_dir": default_registry_dir(),
+            "corpus_pack_path": default_corpus_pack_path(),
+            "corpus_contract_path": default_corpus_contract_path(),
+            "hash_baseline_contract_path": default_contract_path(),
+        }
+        got = rcr.asset_relpaths()
+        self.assertEqual(set(got), set(expected), "resolver set and relpath set disagree")
+        for field, ambient in expected.items():
+            ambient = Path(ambient).resolve()
+            self.assertTrue(str(ambient).endswith(str(got[field])),
+                            f"{field}: derived {got[field]} is not the tail of {ambient}")
+        # POSITIVE CONTROL: the four relpaths are DISTINCT, so a derivation collapsing them
+        # onto one asset could not pass this by accident.
+        self.assertEqual(len(set(map(str, got.values()))), 4)
 
     def test_a_LAYOUT_CHANGE_refuses_rather_than_looking_in_the_wrong_place(self):
-        """If the derivation stops landing on a root that contains the loader, the layout
-        has moved. Guessing would silently enumerate candidates from the wrong directory
-        and report `no candidates` -- fail-closed, but for a reason nobody could see."""
+        """If a resolver stops landing under a root that contains its own module, the layout
+        has moved. Guessing would silently enumerate candidates from the wrong directory and
+        report `no candidates` -- fail-closed, but for a reason nobody could see."""
         import model_tiers
         import render_closure_recovery as rcr
         original = model_tiers.default_registry_dir
-        deeper = Path(model_tiers.__file__).resolve().parents[2] / "a" / "b" / "c" / "d"
+        elsewhere = Path(tempfile.gettempdir()).resolve() / "not-under-any-toolkit"
         try:
-            model_tiers.default_registry_dir = lambda: deeper
+            model_tiers.default_registry_dir = lambda: elsewhere
             with self.assertRaises(rcr.ClosureRecoveryError):
-                rcr._registry_relpath()
+                rcr.asset_relpaths()
         finally:
             model_tiers.default_registry_dir = original
         # And the guard is not a one-way street: the real layout still resolves.
-        self.assertIsNotNone(rcr._registry_relpath())
+        self.assertEqual(len(rcr.asset_relpaths()), 4)
 
 
 class Adjudication(unittest.TestCase):

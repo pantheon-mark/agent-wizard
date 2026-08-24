@@ -157,6 +157,8 @@ def _resolve_source_bundle(
 
 def _read_required_foundation_docs(
     build_repo_root: Path,
+    *,
+    asset_closure=None,
 ) -> List[Dict[str, str]]:
     """Read required_foundation_docs ordering from the hash-baseline JSON contract.
 
@@ -171,8 +173,15 @@ def _read_required_foundation_docs(
     files map, (c) populate per-file managed_by / local_modifications /
     merge_strategy.
     """
-    from bundle_templates import wizard_subroot  # type: ignore  # sibling under lib/
-    contract_path = (
+    from bundle_templates import wizard_subroot, _closure_path  # type: ignore  # sibling under lib/
+    # THE CLOSURE for the FOUNDATION leg's one maintained asset. `None` resolves exactly the
+    # way this build always has; a named path is used verbatim and the validated loader
+    # below refuses it if it is absent or malformed, so a declared-but-missing path never
+    # silently falls back to the ambient contract. This is the same seam the operating-layer
+    # derivation carries for its three assets, and it is here rather than there because the
+    # two legs render through different functions -- the foundation leg never reaches
+    # `derive_scaffold_render_inputs` at all.
+    contract_path = _closure_path(asset_closure, "hash_baseline_contract_path") or (
         wizard_subroot(build_repo_root)
         / "foundation-bundles"
         / "v0"
@@ -395,6 +404,8 @@ def render_foundation_docs(
     source_version: str,
     inputs: Dict[str, str],
     build_repo_root: Path,
+    *,
+    asset_closure=None,
 ) -> List[FoundationDocArtifact]:
     """Render every required foundation doc into a typed FoundationDocArtifact.
 
@@ -420,7 +431,7 @@ def render_foundation_docs(
             f"source bundle templates directory not found at {templates_dir}"
         )
 
-    required_docs = _read_required_foundation_docs(build_repo_root)
+    required_docs = _read_required_foundation_docs(build_repo_root, asset_closure=asset_closure)
     records: List[FoundationDocArtifact] = []
     all_seen_keys: set = set()
     for required in required_docs:

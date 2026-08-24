@@ -211,15 +211,43 @@ class RenderAssetClosure(NamedTuple):
     because a silent fallback would reintroduce the very defect the closure exists to close
     and would do it invisibly.
 
-    Only ``model_tiers_dir`` is honoured today. The corpus pack, the corpus contract and the
-    hash-baseline contract are DECLARED and NOT YET THREADED -- stated here rather than left
-    to be discovered, because a field that looks wired and is not is worse than an absent
-    one. Threading them is the next increment.
+    ALL FOUR FIELDS ARE HONOURED. Three reach the OPERATING-LAYER derivation
+    (``model_tiers_dir``, ``corpus_pack_path``, ``corpus_contract_path``); the fourth,
+    ``hash_baseline_contract_path``, reaches the FOUNDATION leg, which renders through a
+    different function and never touches the operating-layer derivation at all -- that
+    asymmetry is why the foundation leg showed no drift while the operating layer showed
+    three files.
+
+    THIS PARAGRAPH IS NOT THE AUTHORITY ON WHICH FIELDS ARE LIVE, and deliberately so. For
+    three increments it carried a prose disclaimer about which fields were wired, and prose
+    is what goes stale. A test now asserts, per declared field, that a closure naming a
+    non-existent path makes the render REFUSE and that the refusal NAMES that path -- so a
+    field added here without being wired fails there, and a field silently falling back to
+    the ambient asset fails there too. Add a field, and you are made to say where it is
+    honoured.
     """
     model_tiers_dir: Optional[Path] = None
     corpus_pack_path: Optional[Path] = None
     corpus_contract_path: Optional[Path] = None
     hash_baseline_contract_path: Optional[Path] = None
+
+
+def _closure_path(asset_closure, field: str) -> Optional[Path]:
+    """Read ONE declared closure field, coerced to a `Path` or left as `None`.
+
+    The one place a closure field is read, so "absent means resolve it the way this build
+    always has" is decided once rather than at each loader call. `None` is returned
+    unchanged BECAUSE every loader downstream treats `None` as exactly that, which is what
+    makes passing a field straight through equivalent to the ambient call.
+
+    Coercion exists because the loaders differ: some do `Path(x) / ...` internally and one
+    calls `.open()` on the value directly, so a bare string would work at three call sites
+    and fail at the fourth. Normalising here means the closure can carry either.
+
+    Reading by `getattr` rather than attribute access keeps `asset_closure=None` -- the
+    default on every threaded signature -- a valid input with no caller-side branch."""
+    value = getattr(asset_closure, field, None)
+    return None if value is None else Path(value)
 
 
 def derive_scaffold_render_inputs(
@@ -270,25 +298,39 @@ def derive_scaffold_render_inputs(
     from voice_settings import voice_settings_inputs  # type: ignore
 
     shim = _DerivationShim(system_shape, dict(foundation_doc_inputs))
-    records = load_corpus_pack()
-    # THE CLOSURE, honoured HERE and nowhere else, so there is one place that decides where
-    # a render's maintained assets come from. `None` takes the exact call this build has
-    # always made -- that equivalence is pinned by test_render_asset_closure.
-    _tiers_dir = getattr(asset_closure, "model_tiers_dir", None)
-    if _tiers_dir is None:
-        tiers = load_model_tiers(system_shape)
-    else:
-        # FAIL CLOSED, AND BY THE LOADER'S OWN CHECK RATHER THAN A SECOND COPY OF IT.
-        # `load_model_tiers` already raises `ModelTiersError` when the registry it is
-        # pointed at is absent -- measured, not assumed -- so a declared-but-missing path
-        # refuses here without this function re-deciding it. An earlier draft DID add an
-        # explicit existence check; a mutation left the suite GREEN with that check
-        # neutered, which is what proved it bound nothing. It was guard theater and a
-        # second implementation of one refusal, so it was deleted rather than kept and
-        # tested around. What matters is the PROPERTY -- a named path never silently falls
-        # back to the ambient registry -- and that property is the loader's, pinned by
-        # test_render_asset_closure.
-        tiers = load_model_tiers(system_shape, registry_dir=Path(_tiers_dir))
+    # THE CLOSURE for this leg's assets, honoured HERE and nowhere else, so there is one
+    # place that decides where an operating-layer render's maintained assets come from.
+    # `None` on a field takes the exact call this build has always made -- that equivalence
+    # is pinned by test_render_asset_closure.
+    #
+    # ONE CALL SHAPE, NO BRANCH, and that is a deliberate simplification of the first
+    # version of this seam. Every one of these loaders already treats `None` as "resolve it
+    # the way you always have" -- `registry_dir or default_registry_dir()`,
+    # `contract_path or default_corpus_contract_path()`, `pack_path or
+    # default_corpus_pack_path()` -- so passing the field straight through is EXACTLY the
+    # ambient call when the field is absent. The earlier `if _tiers_dir is None: ... else:
+    # ...` was two code paths that had to agree about one thing, which is this codebase's
+    # most-repeated defect shape; it existed only because `Path(None)` raises, and coercing
+    # in one helper removes the reason for it.
+    #
+    # FAIL CLOSED BY THE LOADER'S OWN CHECK, never a second copy of it. Each of these
+    # loaders already raises its own typed error when pointed at something absent
+    # (`ModelTiersError` / `CorpusError`) -- measured, not assumed -- so a declared-but-
+    # missing path refuses here without this function re-deciding it. An earlier draft DID
+    # add an explicit existence check; a mutation left the suite GREEN with that check
+    # neutered, which is what proved it bound nothing. It was guard theater and a second
+    # implementation of one refusal, so it was deleted rather than kept and tested around.
+    # The PROPERTY that matters -- a named path never silently falls back to the ambient
+    # asset -- is the loader's, and every declared field is pinned against it by
+    # test_render_asset_closure's per-field honoured-somewhere assertion.
+    records = load_corpus_pack(
+        pack_path=_closure_path(asset_closure, "corpus_pack_path"),
+        contract_path=_closure_path(asset_closure, "corpus_contract_path"),
+    )
+    tiers = load_model_tiers(
+        system_shape,
+        registry_dir=_closure_path(asset_closure, "model_tiers_dir"),
+    )
     created = str(foundation_doc_inputs.get(INSTALLED_DATE_KEY, DEFAULT_INSTALLED_MARKER))
 
     inputs: Dict[str, str] = dict(_default_scaffold_inputs())

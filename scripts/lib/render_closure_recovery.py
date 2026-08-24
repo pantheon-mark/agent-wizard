@@ -8,9 +8,17 @@ THE PROBLEM THIS EXISTS FOR
     -- correctly, because the merge base it would compute is no longer trustworthy.
 
     Reproducing that recorded state needs the assets AS THEY WERE at emit time. Those bytes
-    survive on the operator's own disk: the tool refuses to update itself without first
-    copying the whole toolkit to a preserved sibling, and it never prunes those copies. So
-    the failing population is exactly the population that holds a preserved copy.
+    usually survive on the operator's own disk: the tool refuses to update itself without
+    first copying the whole toolkit to a preserved sibling, and it never prunes those
+    copies. Since a project can only meet a newer bundle after an update, the failing
+    population is the population that updated -- which is the population the update
+    mechanism has written a preserved copy for.
+
+    THAT IS A PROPERTY OF THE MECHANISM, NOT A GUARANTEE ABOUT THE DISK, and the difference
+    is why this module reports "no candidates" as its own distinct outcome rather than
+    treating recovery as always possible. Nothing stops a person deleting a preserved copy,
+    and nothing here would know. The honest claim is that the mechanism never omits one and
+    never removes one; what happens to it afterwards is outside anything this code can see.
 
 THE SAFETY ARGUMENT, WHICH IS THE WHOLE DESIGN
     A recovered candidate is accepted ONLY when the render it produces reproduces EVERY
@@ -41,12 +49,21 @@ WHAT THIS MODULE DELIBERATELY DOES NOT DO
     localised to the recovered asset. That is a DIAGNOSIS. Delivering the upgrade under a
     recovered closure is a separate, reviewed act, and nothing here performs it.
 
-SCOPE TODAY
-    Only the model-tier registry is threaded through the render. The corpus pack, the corpus
-    contract and the hash-baseline contract are declared on the closure record and NOT yet
-    wired -- stated here rather than left to be discovered, because a field that looks wired
-    and is not is worse than an absent one. Candidates therefore vary in exactly one asset.
-    Widening the closure widens this module's candidates with it and needs no change here.
+SCOPE
+    A candidate is ALL-OR-NOTHING: a root must carry EVERY declared asset or it is not
+    offered. A root holding some of them would produce a closure mixing HISTORICAL and
+    AMBIENT sources -- a render of a state that never existed on anyone's disk, which could
+    reproduce the recorded hashes by luck whenever the missing asset happens not to have
+    moved, and would then be accepted as a verified historical closure while being no such
+    thing.
+
+    THIS DOCSTRING DOES NOT ENUMERATE WHICH FIELDS ARE LIVE, and that is deliberate. An
+    earlier version did, and it was stale within one increment -- prose is what goes stale.
+    The closure's declared fields, the resolvers below, and the render's own threading are
+    each pinned by tests that fail when they disagree: one asserts a resolver exists per
+    declared field, another asserts every declared field makes the render REFUSE when
+    pointed at a path that does not exist. Widening the closure is therefore a change that
+    tells you what else it needs, rather than one that silently produces partial candidates.
 
     Stdlib-only / pip-free. Reads only; writes nothing anywhere.
 """
@@ -102,40 +119,76 @@ class Adjudication(NamedTuple):
     no_candidates: bool
 
 
-def _registry_relpath() -> Path:
-    """Where a tier registry sits BELOW a toolkit root, derived from the one function that
-    resolves it rather than re-spelled here.
+_ASSET_RESOLVERS = (
+    ("model_tiers_dir", "model_tiers", "default_registry_dir"),
+    ("corpus_pack_path", "corpus_loader", "default_corpus_pack_path"),
+    ("corpus_contract_path", "corpus_loader", "default_corpus_contract_path"),
+    ("hash_baseline_contract_path", "manifest_contract", "default_contract_path"),
+)
+"""One resolver per DECLARED closure field: the function the running code ALREADY calls to
+find that asset's ambient copy. Inverting those is how a candidate root gets pointed at the
+same relative place, with nothing re-spelled here.
 
-    The loader resolves its registry from its own module location. This inverts that once,
-    so a candidate root can be pointed at the same relative place. Fail-closed: if the
-    derivation does not land on a root that actually contains the loader, the layout has
-    moved and this module refuses rather than quietly looking in the wrong place."""
-    from model_tiers import default_registry_dir  # type: ignore
-    import model_tiers  # type: ignore
-
-    ambient = Path(default_registry_dir()).resolve()
-    root = ambient.parents[2]
-    loader = Path(model_tiers.__file__).resolve()
-    if root not in loader.parents:
-        raise ClosureRecoveryError(
-            "cannot locate the tier registry relative to a toolkit root: derived root "
-            f"{root} does not contain the registry loader {loader}. The toolkit layout "
-            "has changed and the recovery path must be updated deliberately.")
-    return ambient.relative_to(root)
+Asserted against the closure's own `_fields`, so a field added without a resolver named for
+it fails rather than silently producing candidates that are missing that asset."""
 
 
-def _candidate_for(root: Path, source: str, relpath: Path) -> Optional[ClosureCandidate]:
-    """A candidate, or None when this root carries no registry.
+def asset_relpaths() -> "dict":
+    """Where each declared asset sits BELOW a toolkit root, keyed by closure field.
 
-    Absence is NOT a weaker candidate -- it is not one. Admitting it would spend a
-    verification on a path that cannot produce a base, and would report `differs` where the
-    truth is `absent`."""
-    registry = root / relpath
-    if not registry.is_dir():
-        return None
+    Each resolver locates its asset from its OWN module's file location, and every one of
+    these modules lives at `<toolkit root>/scripts/lib/`, so the root is that module's
+    third parent and the relpath is what remains. Derived per resolver rather than assumed
+    uniform, because the four assets sit at DIFFERENT depths -- the registry is a directory
+    three segments down, the packs and contracts are files four down -- and a single
+    hardcoded depth would silently mis-locate three of the four.
+
+    FAIL-CLOSED: if a resolver's ambient path does not land under the root derived from its
+    own module, the layout has moved. Refusing is the only safe answer -- guessing would
+    enumerate candidates from the wrong directory and report "no candidates", which is
+    fail-closed in outcome but for a reason nobody could see.
+
+    Raises ClosureRecoveryError. Reads only; resolves paths without touching them."""
+    import importlib
+
+    out = {}
+    for field, module_name, fn_name in _ASSET_RESOLVERS:
+        module = importlib.import_module(module_name)
+        ambient = Path(getattr(module, fn_name)()).resolve()
+        root = Path(module.__file__).resolve().parents[2]
+        try:
+            out[field] = ambient.relative_to(root)
+        except ValueError as exc:
+            raise ClosureRecoveryError(
+                f"cannot locate {field} relative to a toolkit root: {module_name}."
+                f"{fn_name}() resolved to {ambient}, which is not under {root} (the root "
+                f"derived from {module_name}'s own location). The toolkit layout has "
+                "changed and the recovery path must be updated deliberately.") from exc
+    return out
+
+
+def _candidate_for(root: Path, source: str,
+                   relpaths: "dict") -> Optional[ClosureCandidate]:
+    """A candidate, or None when this root does not carry EVERY declared asset.
+
+    ALL-OR-NOTHING, and this is the fail-closed half of the design. A root holding three of
+    four assets would produce a closure mixing HISTORICAL and AMBIENT sources -- a render of
+    a state that never existed on anyone's disk. Worse, it could reproduce the recorded
+    hashes by luck whenever the missing asset happens not to have moved, and would then be
+    accepted as a verified historical closure while being no such thing.
+
+    Absence is likewise NOT a weaker candidate -- it is not one. Admitting a root whose
+    assets are missing would spend a verification on paths that cannot produce a base, and
+    would report `differs` where the truth is `absent`."""
+    resolved = {}
+    for field, rel in relpaths.items():
+        target = root / rel
+        if not target.exists():
+            return None
+        resolved[field] = target
     from bundle_templates import RenderAssetClosure  # type: ignore
     return ClosureCandidate(source=source, label=root.name,
-                            closure=RenderAssetClosure(model_tiers_dir=registry))
+                            closure=RenderAssetClosure(**resolved))
 
 
 def enumerate_candidate_closures(toolkit_dir: Path) -> List[ClosureCandidate]:
@@ -147,13 +200,13 @@ def enumerate_candidate_closures(toolkit_dir: Path) -> List[ClosureCandidate]:
     from self_update import preserved_toolkit_copies  # type: ignore
 
     toolkit_dir = Path(toolkit_dir)
-    relpath = _registry_relpath()
+    relpaths = asset_relpaths()
     out: List[ClosureCandidate] = []
-    installed = _candidate_for(toolkit_dir, SOURCE_INSTALLED_TOOLKIT, relpath)
+    installed = _candidate_for(toolkit_dir, SOURCE_INSTALLED_TOOLKIT, relpaths)
     if installed is not None:
         out.append(installed)
     for copy_dir in preserved_toolkit_copies(toolkit_dir):
-        candidate = _candidate_for(copy_dir, SOURCE_SELF_UPDATE_BACKUP, relpath)
+        candidate = _candidate_for(copy_dir, SOURCE_SELF_UPDATE_BACKUP, relpaths)
         if candidate is not None:
             out.append(candidate)
     return out
