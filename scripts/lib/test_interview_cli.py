@@ -783,7 +783,24 @@ class EmitSystemCLITests(unittest.TestCase):
             self.assertTrue(sss.is_file(), "start-session.sh missing")
             self.assertTrue(os.access(sss, os.X_OK), "start-session.sh not executable")
             sss_text = sss.read_text(encoding="utf-8")
-            tier_map = load_model_tiers(SHAPE)
+            # RETARGETED, not weakened: "the registry" is now VERSION-SCOPED. A bundle
+            # that carries its own maintained assets is emitted from ITS copy, while a
+            # bare `load_model_tiers(SHAPE)` reads the shared fallback tree -- so this
+            # oracle was asking a different question than the emit answered and failed
+            # for that reason, not because the emitted script was wrong. Resolve it the
+            # way emit does: from the version the project was actually emitted at.
+            from bundle_templates import (  # noqa: PLC0415
+                resolve_bundle_scoped_closure, _closure_path,
+            )
+            _emitted_version = json.loads(
+                (target / ".wizard" / "manifest.json").read_text(encoding="utf-8")
+            )["foundation_bundle_version"]
+            tier_map = load_model_tiers(
+                SHAPE,
+                registry_dir=_closure_path(
+                    resolve_bundle_scoped_closure(_emitted_version, REPO_ROOT),
+                    "model_tiers_dir"),
+            )
             self.assertIn("--model", sss_text, "start-session.sh does not pass --model")
             self.assertTrue(any(m in sss_text for m in tier_map.values()),
                             "start-session.sh has no resolved real model id")

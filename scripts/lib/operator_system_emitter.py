@@ -309,7 +309,16 @@ def emit_operator_system(plan: EmissionPlan, staging_dir: Path,
     #    agent_emitter.ensure_capability_descriptor_emit_field.
     ensure_capability_descriptor_emit_field(plan)
 
-    records = load_corpus_pack()
+    # From the bundle being emitted when it carries its own copy -- the render resolves
+    # the same asset on the same key, so emit and the conformance gate cannot diverge.
+    from bundle_templates import (  # type: ignore  # sibling under lib/
+        resolve_bundle_scoped_closure, _closure_path,
+    )
+    _closure = resolve_bundle_scoped_closure(plan.bundle_version, build_repo_root)
+    records = load_corpus_pack(
+        pack_path=_closure_path(_closure, "corpus_pack_path"),
+        contract_path=_closure_path(_closure, "corpus_contract_path"),
+    )
     written: List[Path] = []
 
     # 1-2. base scaffold, with the rendered inherited-principles block fed into

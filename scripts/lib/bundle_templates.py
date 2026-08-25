@@ -250,6 +250,99 @@ def _closure_path(asset_closure, field: str) -> Optional[Path]:
     return None if value is None else Path(value)
 
 
+MAINTAINED_ASSET_TREE = "v0"
+"""The shared, MUTABLE tree the maintained render assets have always lived in.
+
+It sits inside `foundation-bundles/` alongside the released bundles and holds all four
+assets, so a resolver that only asked "does this directory have the files" would treat it
+as a released bundle. It is not one: it is the mutable fallback that bundle-scoped copies
+exist to escape, and the whole point of a version-scoped closure is that reading it is
+what makes a version-pinned render irreproducible. **Refused BY THIS NAME**, never by
+whether some registry happens to list it -- a registry lookup would make the refusal
+depend on a second source that can move, and inferring "is this a real version" from the
+directory's contents is identity read off incidental structure.
+"""
+
+_KIND_DIR = "dir"
+_KIND_FILE = "file"
+
+_BUNDLE_SCOPED_ASSETS = (
+    ("model_tiers_dir", ("model-tiers",), _KIND_DIR),
+    ("corpus_pack_path", ("corpus", "inherited-corpus-v1.json"), _KIND_FILE),
+    ("corpus_contract_path",
+     ("contracts", "inherited-corpus-contract-v1.json"), _KIND_FILE),
+    ("hash_baseline_contract_path",
+     ("contracts", "foundation-manifest-hash-baseline-v1.json"), _KIND_FILE),
+)
+"""Where each declared closure asset sits BELOW a bundle dir, with its required KIND.
+
+THE KIND IS DECLARED, NEVER INFERRED FROM THE FIELD NAME. A name ending in `_dir` is
+incidental structure, and reading identity off incidental structure is the defect class
+this codebase has re-shipped most often. A path of the wrong kind is not a weaker
+candidate -- the loader cannot read it at all.
+
+★ THIS IS A SECOND EXPRESSION OF A STRUCTURE THE RECOVERY MODULE ALREADY DERIVES, AND
+THAT IS A DELIBERATE, PINNED CHOICE RATHER THAN AN OVERSIGHT. `render_closure_recovery.
+asset_relpaths()` derives the same four relpaths from each loader's own ambient resolver,
+which is the better source -- nothing re-spelled. It is NOT used here because it derives
+its root from a module's `__file__` and RAISES when the ambient path does not sit under
+it: importing that into the render path would make a layout it does not recognise brick
+every render, and swallowing the error instead would silently drop back to the shared
+tree, which reads as success while withholding the payload -- the precise failure this
+whole mechanism exists to end. Both directions are worse than a pinned duplicate.
+
+So the two live side by side and `test_bundle_scoped_closure` asserts they AGREE, field
+for field and kind for kind, with the maintained-tree segment swapped. Divergence becomes
+a red test at build time, which is where this codebase puts enforcement. An agreement pin
+catches divergence but not a THIRD copy; do not add one.
+"""
+
+
+def resolve_bundle_scoped_closure(
+    version: str,
+    build_repo_root: Optional[Path],
+) -> Optional[RenderAssetClosure]:
+    """The closure a bundle carries INSIDE ITS OWN TREE, or `None` to resolve ambient.
+
+    WHY THE VERSION IS THE ONLY KEY. Every render call site already receives the version
+    it is rendering, so deriving the closure from it means there is no separate closure
+    argument for the several base-render call sites to disagree about. Two paths that must
+    agree is the shape this codebase's defects keep taking; here there is one path.
+
+    ALL-OR-NOTHING, and that is a safety rule rather than tidiness. A tree carrying three
+    of the four would yield a closure mixing bundle-scoped and ambient sources -- a state
+    that never existed -- and could reproduce a recorded hash by luck whenever the missing
+    asset had not moved. So a partial tree resolves to NOTHING.
+
+    `None` IS CORRECT AND IS NOT A FAILURE. Released bundles are immutable and carry no
+    copies, so every already-emitted project's current version resolves ambient, which is
+    exactly the behaviour that keeps it renderable. This is a fallback at the point where
+    the SOURCE is chosen, decided once and wholly; it is NOT the per-field fallback
+    `RenderAssetClosure` forbids -- a closure this returns names four paths that were all
+    observed present, and a closure that names a path still refuses if it later goes away.
+    """
+    # NO ROOT MEANS NOTHING TO SCOPE TO. `build_repo_root` is OPTIONAL on the emit
+    # entrypoint and was not load-bearing before this resolver existed -- the loaders
+    # resolved from their own `__file__`. Raising here would silently promote an optional
+    # parameter to a required one, which is what it did: seven tests on that path went
+    # from green to TypeError. Handled HERE rather than at each call site, so a future
+    # caller cannot reintroduce it.
+    if build_repo_root is None or version == MAINTAINED_ASSET_TREE:
+        return None
+    bundle = _bundle_dir(version, build_repo_root)
+    resolved = {}
+    for field, parts, kind in _BUNDLE_SCOPED_ASSETS:
+        candidate = bundle.joinpath(*parts)
+        # The KIND is checked, not just presence: a file where a directory is wanted is
+        # not a weaker candidate, it is unreadable, and it would be discovered by the
+        # loader failing rather than here declining.
+        ok = candidate.is_dir() if kind == _KIND_DIR else candidate.is_file()
+        if not ok:
+            return None
+        resolved[field] = candidate
+    return RenderAssetClosure(**resolved)
+
+
 def derive_scaffold_render_inputs(
     *,
     system_shape: str,

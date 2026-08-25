@@ -53,6 +53,7 @@ from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tup
 from bundle_templates import (  # type: ignore
     read_bundle_template,
     derive_scaffold_render_inputs,
+    resolve_bundle_scoped_closure,
     wizard_subroot,
     _bundle_dir,
     BundleTemplateError,
@@ -242,7 +243,15 @@ def _render_version(version: str, inputs: Dict[str, Any], build_repo_root: Path,
 
     A target template referencing a placeholder KEY absent from `inputs` raises a
     GeneratorError inside render_foundation_docs; the caller translates that to a
-    fail-closed refusal (migration-required; never emit a raw placeholder)."""
+    fail-closed refusal (migration-required; never emit a raw placeholder).
+
+    `asset_closure=None` resolves from the VERSION rather than staying ambient: a bundle
+    that carries its own maintained assets is read from its own tree, and one that does
+    not falls back exactly as before. An explicitly-passed closure WINS -- historical
+    recovery hands one in deliberately, and letting the version's own copies replace it
+    would render the wrong bytes while still reporting a verified reconstruction."""
+    if asset_closure is None:
+        asset_closure = resolve_bundle_scoped_closure(version, build_repo_root)
     records = render_foundation_docs(version, inputs, build_repo_root,
                                      asset_closure=asset_closure)
     return {rec.operator_relpath: rec.content for rec in records}
@@ -286,6 +295,11 @@ def _render_operating_layer(
     """
     from corpus_emitter import inject_target_hooks  # type: ignore
 
+    # Same rule as the foundation leg, and deliberately the SAME function: the version is
+    # the key, so the two legs cannot drift apart the way a separately-passed closure
+    # argument could across this module's several base-render call sites.
+    if asset_closure is None:
+        asset_closure = resolve_bundle_scoped_closure(version, build_repo_root)
     operating_block = capsule.get("operating") if isinstance(capsule, dict) else None
     by_relpath: Dict[str, Dict[str, str]] = {}
     persisted_scaffold: Dict[str, str] = {}

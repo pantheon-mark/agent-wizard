@@ -218,7 +218,17 @@ def build_operating_block(plan: EmissionPlan, build_repo_root: Path) -> Optional
     from agent_emitter import build_agent_resolved_inputs  # type: ignore
     from voice_settings import voice_settings_inputs  # type: ignore
 
-    records = load_corpus_pack()
+    # From the bundle being emitted when it carries its own copy -- same key, same
+    # function as the render, so the capsule's persisted inputs and the gate's later
+    # re-render cannot resolve this asset from two different places.
+    from bundle_templates import (  # type: ignore
+        resolve_bundle_scoped_closure, _closure_path,
+    )
+    _closure = resolve_bundle_scoped_closure(plan.bundle_version, build_repo_root)
+    records = load_corpus_pack(
+        pack_path=_closure_path(_closure, "corpus_pack_path"),
+        contract_path=_closure_path(_closure, "corpus_contract_path"),
+    )
     block = render_claude_md_block(plan, records)
     autonomy_level = plan.foundation_doc_inputs.get("AUTONOMY_LEVEL", "1")
     scaffold_extra = {

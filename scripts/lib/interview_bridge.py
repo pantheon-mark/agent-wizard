@@ -99,8 +99,21 @@ def build_operator_system_from_transcript(
     """
     record = compile_transcript(events)
     scaffold = load_scaffold_plan(system_shape)
-    corpus = load_corpus_pack()
-    tiers = dict(model_tiers_override) if model_tiers_override else load_model_tiers(system_shape)
+    # Read the maintained assets from the bundle BEING EMITTED when it carries its own
+    # copies. The upgrade's conformance gate later reproduces these same documents with
+    # the RENDER, which resolves through the same function on the same key -- the version.
+    # Resolving them from different places is what makes a newly-emitted project fail
+    # conformance at its first upgrade.
+    from bundle_templates import (  # type: ignore  # sibling under lib/
+        resolve_bundle_scoped_closure, _closure_path,
+    )
+    _closure = resolve_bundle_scoped_closure(bundle_version, build_repo_root)
+    corpus = load_corpus_pack(
+        pack_path=_closure_path(_closure, "corpus_pack_path"),
+        contract_path=_closure_path(_closure, "corpus_contract_path"),
+    )
+    tiers = dict(model_tiers_override) if model_tiers_override else load_model_tiers(
+        system_shape, registry_dir=_closure_path(_closure, "model_tiers_dir"))
 
     # generator_version (C-006): real clean-worktree identity unless a test override is supplied.
     if generator_version_override is not None:

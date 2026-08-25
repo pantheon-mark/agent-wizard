@@ -13,7 +13,7 @@
     ".wizard/UPGRADING.md": "sha256:b3bee3de9b42dff56511697b86d5d7e6e008a9770faa296449ea7c16ccd441dc",
     "CLAUDE.md": "sha256:5f85f00eb7303da204afb4c8c5dab857615ce0cba3667e946f08670deadc33b8",
     "SESSION_STATE.md": "sha256:dea1b4cd595eccb69b9f887ecf8a00eb642daa87b90f5cdb47b7cd6c86aee86d",
-    "agents/cron/cron_config.md": "sha256:9d31dc587ba2c973f1094477c08dfa21a1458edbc30bae6cab454b2f9f8916d7",
+    "agents/cron/cron_config.md": "sha256:972e217125ae5239f71cb02e0b2071a090754240f15be714ad30ba4ad0f8236b",
     "agents/prompts/call-notes-helper_prompt.md": "sha256:640ef52344be9a729def8c35b7728127ab5c1bbc763d822e1bae8113545fbd94",
     "agents/prompts/coordinator_prompt.md": "sha256:12993b18bd6c98a5eef3b215e7b724bc32feeb7966f3c27c10c9c4bd99b959fa",
     "agents/prompts/drafting-helper_prompt.md": "sha256:a407888edd45ba2884cec26eb27e280cedf8e683b8bff772f9be280f562e061f",
@@ -22,10 +22,10 @@
     "agents/prompts/prep-helper_prompt.md": "sha256:c4be6861bdb3a159fb00e5d4cedd28d9433672f8b8ef7c77535c8b10ec582259",
     "agents/prompts/qa_agent_prompt.md": "sha256:8949ffecef2ca16489f695cb2d10f2536c4824fa9e599d223435b37abf610953",
     "agents/prompts/research-helper_prompt.md": "sha256:ee4da23ed77ce3300eab5df235379aa555513815377e09ae1665cf9724ed45f7",
-    "agents/scripts/call-notes-helper.sh": "sha256:2a31d1fbd7f8791534d3fd7be29ca4666d8c0dc2e2a3169ca78f23a89352f78c",
-    "agents/scripts/coordinator.sh": "sha256:a1b44a0e334eb5fac13eab28aa501ea81f46fec7c473077114006e6c2ebc2c95",
-    "agents/scripts/drafting-helper.sh": "sha256:b129f34e77d01e304f040fba53f95a2afc0e8373fcc2a568facb1d0e01a83c81",
-    "agents/scripts/master-list-keeper.sh": "sha256:de4a7f7e102bfd6892c1b27aa7f3068a2e782c3b00c38db51f4a13cef56c60fc",
+    "agents/scripts/call-notes-helper.sh": "sha256:ea542182fdc4c9d0da9533fc31596d690713d6cc6858f99e39478021e1364633",
+    "agents/scripts/coordinator.sh": "sha256:769198e19bd1747373276424a20fcdaab68c0d3d0cc7dfa011904ae949ce7108",
+    "agents/scripts/drafting-helper.sh": "sha256:437c930b89d0df2a453d7e4b1736c2d4cd57bd3e3b069fee7b485624f24a0fd7",
+    "agents/scripts/master-list-keeper.sh": "sha256:1ada6ccdc45d5e75d22845cf90148dae397d1cb29e054ddbbc7d63e8d84f9c8c",
     "agents/scripts/prep-helper.sh": "sha256:60ab1a690b92bcdf87c628017f04de9b689d2d13d79dec49cbfc4841a813f9bc",
     "agents/scripts/research-helper.sh": "sha256:57bfc286f98f248aafa3e12ad0e32434179d680b89dd3417a2841965925eeda6",
     "approach.md": "sha256:747cb16c8094b45f7ba4d7c19f4b9e7997e9515ad4adbe477bd56f0c44dd1912",
@@ -56,7 +56,7 @@
     "manual.md": "sha256:ec1820862b4aa65192b541d49cc44990f661a588c75f73d178abffaf515f098f",
     "operating_discipline.md": "sha256:360f63bebda73ebd7a1660e2d033d153bb8ff016d095151f5c3c67e79a489843",
     "pending_decisions.md": "sha256:8278af262e68de19cf47143194e43c9a35c6ac6315b36b5260f54536afc14845",
-    "project_instructions.md": "sha256:4e6fae2fa2916ce700529b333a2e34715afa2d0e2972ae9beab31003a14a8f6a",
+    "project_instructions.md": "sha256:90d32fa89931fe42d4342687db1729e4312db4bffb2f79b1d803e464b4595375",
     "quality/advisor_knowledge_base.md": "sha256:c03e2fe0d17968e9c6364ec7fa6025ac0872d72b62f1d005494a61f11f15f697",
     "quality/co-protected-workflows.md": "sha256:7d353a9c4b4c3da085f0cca4f754e17468ba3aa555c7d6a304481662f398587c",
     "quality/human_review_queue.md": "sha256:87c1e5486cfc1b3af361de57aa461b4106f2a2cca513b677046c84dda97653bc",
@@ -65,8 +65,8 @@
     "quality/validation_gate_config.md": "sha256:88995fcd9278a6bd8669509e76ba54cd327f61de47da18519d1c469333949f0a",
     "security/credentials_registry.md": "sha256:82c6a52205ae1121bfc0798528dc919ee566e562bf508c2de414ad5596e770f2",
     "security/gitignore_manifest.md": "sha256:097ed4009dc83512ad62f60d50611404143d54f9048d9f0bcdbd5a5176db4af7",
-    "session_bootstrap.md": "sha256:43e76a409ea2a0261959170922492a263cc230814156dd491d00b990dfde49c3",
-    "start-session.sh": "sha256:5df423c91b8907d44c3a203fae1b67eaafaef99284741383086f92d8ac82ad1d",
+    "session_bootstrap.md": "sha256:57c05ece874d804b262dc2d3f17e8924f149621294ec983d0ee83a7f19543580",
+    "start-session.sh": "sha256:a8ae51a0b14a398eb79e97a7157784c3bcb2ad61ece4d646dbdcd23743657c87",
     "technical_architecture.md": "sha256:2fb840fa89eaf57baa9399ce180008056201fd961dd1a7ead5ac1de199f56116",
     "test_cases.md": "sha256:bdd09d18ff0a4bea32d1209c4ffb2be20a98a4ade362a0503979de5690754fcd",
     "vision.md": "sha256:8d4c4fbfc2547e4cb7db3d8c04f409c43769bb203cbb6fd8d53bf0d0212b651b",
@@ -86,8 +86,9 @@
     "work/stub_tracker.md": "sha256:1ad448ca405e3c0524c87cba98f07e03e78648b42aebb6437350127598a86544",
     "work/work_queue.md": "sha256:4cf225dd55b62940f3330254a0c8435091099eae67a8b2d4c24475dda6bf93fc"
   },
-  "shape": "markdown-CC",
   "regeneration_notes": [
-    "REGENERATED 2026-08-24 for a DELIBERATE, VERIFIED output change: the maintained tier->model registry moved to the current prescribed Claude family (high and standard tiers). 8 of these baselined files carry the resolved model id, which is why one edit moves eight hashes. Regeneration was gated on a proof, not on the test being red: both trees were emitted from the same pinned transcript and clock with only the registry differing, every differing line across the WHOLE emitted tree was required to contain either a model id or a hash OF the changed content, and the count of unexplained lines was 0 against a non-empty positive control. The effort flag did NOT move in the emit, which is the bundle-sourcing rule demonstrating itself: this emit reads the FROZEN bundle template, so a live-template edit reaches nobody until a bundle is cut."
-  ]
+    "REGENERATED 2026-08-24 for a DELIBERATE, VERIFIED output change: the maintained tier->model registry moved to the current prescribed Claude family (high and standard tiers). 8 of these baselined files carry the resolved model id, which is why one edit moves eight hashes. Regeneration was gated on a proof, not on the test being red: both trees were emitted from the same pinned transcript and clock with only the registry differing, every differing line across the WHOLE emitted tree was required to contain either a model id or a hash OF the changed content, and the count of unexplained lines was 0 against a non-empty positive control. The effort flag did NOT move in the emit, which is the bundle-sourcing rule demonstrating itself: this emit reads the FROZEN bundle template, so a live-template edit reaches nobody until a bundle is cut.",
+    "REGENERATED 2026-08-25 for a DELIBERATE, VERIFIED output change, and this one is a REVERSION rather than a new value: the maintained tier->model registry was restored to its pre-edit bytes, because a version-pinned render reading an unversioned input is not reproducible and editing that shared asset had retroactively falsified every already-emitted project's recorded document hashes. Each version now reads maintained assets from its OWN bundle tree when it carries them; v0.6.0 carries none and can never gain any (released bundles are immutable), so it resolves the shared tree -- now frozen at the bytes that were current when v0.6.0 shipped. THE PROOF THAT THIS IS NOT A GREEN-CHASING REGENERATION: exactly 8 entries move, they are THE SAME 8 that the registry-edit commit moved, and every one of the 8 new values equals this fixture's OWN PRE-EDIT VALUE entry for entry -- so these are the hashes it held before the reproducibility defect, not hashes invented to match today's code. Independently, both trees were emitted from the same pinned transcript, clock and generator override with only the shared registry differing: 92 files compared, 10 differing, and the count of changed lines that were neither a model id nor a hash OF the changed content was 0. Only these 8 entries were rewritten; the other 73 are untouched and remain pre-refactor guards."
+  ],
+  "shape": "markdown-CC"
 }

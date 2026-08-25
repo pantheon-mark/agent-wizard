@@ -451,7 +451,7 @@
     },
     {
       "bundle_manifest_sha256": "sha256:d1c4bf4f1f6d5e8b600582dd10e213ffe4974581a4df1dd26384b1bd39d497c1",
-      "bundle_tree_sha256": "sha256:d8ff62532ef1f7e453741b2e1867006cc88e71b1a9f47920779507566e4b9ae8",
+      "bundle_tree_sha256": "sha256:675a2f4115bd31a1e40dc956e5019c47af9ca83658da1b0a75a883702d0baad0",
       "changelog": "Your system now keeps ONE durable record of what is holding each capability back, and it works out WHY from that capability's own pause record instead of guessing from a related to-do item that happens to mention it. That distinction decides what you get offered: a capability whose code needs repair should never be offered the quick path that only re-earns your approval, and before this the two could look the same. Where the reason genuinely cannot be established, your system now says so and holds, rather than assuming the reading that would let it proceed. Your own decisions about capabilities are also recorded in one place now, so something you have already decided stops being raised at you every session. Two smaller fixes come with it: records about safety and approvals are flushed all the way to disk before being treated as saved, and your session start-up script now launches at the current model generation and the higher reasoning setting -- a fix that could only reach you through an update, because a manual edit to that file is replaced on the next one. Nothing you own is touched: your data, rules, credentials, logs and approvals are left exactly as they are, and a backup is taken before anything is written.",
       "foundation_bundle_version": "v0.26.0",
       "manifest": "foundation-bundles/v0.26.0/manifest.yaml",

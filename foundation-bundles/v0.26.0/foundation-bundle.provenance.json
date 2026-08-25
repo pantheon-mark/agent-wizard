@@ -25,6 +25,18 @@
       "path": "baselines/vision.md.hash.yaml"
     },
     {
+      "hash": "sha256:40fb19feda09487196d27bc3218b92efb7d094d5cfe8853fb98301a5d704f8db",
+      "path": "contracts/foundation-manifest-hash-baseline-v1.json"
+    },
+    {
+      "hash": "sha256:a866ddd6dbba9c8e07a0021f34e2c6fb86412e1cb1d12c436f11b32a25911976",
+      "path": "contracts/inherited-corpus-contract-v1.json"
+    },
+    {
+      "hash": "sha256:d9e164c636e41871831ff7122fec9b432aa017c93e2d90482ddfdfdc943f3231",
+      "path": "corpus/inherited-corpus-v1.json"
+    },
+    {
       "hash": "sha256:18e3ac762fc7db138ca1a0e5ef2037f4c57376924a726532095da8522e76456c",
       "path": "manifest.json"
     },
@@ -39,6 +51,10 @@
     {
       "hash": "sha256:888f106e65ba9330639b4ccb1b9c7e5a700301fec1be32523f647a26b38e1910",
       "path": "migration-manifest.yaml"
+    },
+    {
+      "hash": "sha256:36cbfb423027adf39ef2c562d7608a7fa44289437c9048ae4c3dbf59e82de781",
+      "path": "model-tiers/markdown-CC.json"
     },
     {
       "hash": "sha256:446d3cc17d40861362684a68a824003927dadceba030ed0321cf864ce42e983e",
@@ -646,12 +662,12 @@
     }
   ],
   "canonicalization_version": "v1",
-  "generated_at": "2026-08-23T21:38:07Z",
-  "generator_version": "6ada4c5ccbcae61e1b5dcc2a18f84a96cfb0e7fa",
+  "generated_at": "2026-08-25T16:59:44Z",
+  "generator_version": "58a8cd536cd1e05c6e44051cf67733201c9dc21c",
   "hash_algorithm": "sha256-lf",
   "schema_version": "v1",
   "source_bundle_version": "v0.26.0",
-  "source_registry_entry_hash": "sha256:f40b09f921b1fd5745d25aa405a3e582ffddc34c5a1284cceb599657fd0c2402",
+  "source_registry_entry_hash": "sha256:358cb394d36a3dd4bdbb928ff3fedcefd95d1e8c3b907a5153ac76691b249abb",
   "strict_mode": false,
   "strict_mode_source": "cli_flag",
   "template_tree_hash": "sha256:706543ea11ab967103776f4e33dc7a72413194154108be274626953d0ce41dbe",
