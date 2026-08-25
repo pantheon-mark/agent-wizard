@@ -118,6 +118,11 @@ class ThePackagesDurableWritersDELEGATE(unittest.TestCase):
         "hold_ledger.py": "_atomic_write",
         "lifecycle_state.py": "_atomic_write",
         "trial_executor.py": "_atomic_write_json",
+        # ★ ADDED 2026-08-25. It delegated all along and was absent from this set, so this pin
+        # covered three of four delegators -- and a build-lead figure of "three delegating callers"
+        # was taken FROM here and was wrong. The completeness test below now derives the population
+        # from the tree, so a fifth delegator cannot be missed the same way.
+        "operator_decision_log.py": "_atomic_write",
     }
 
     def _fn(self, filename, name):
@@ -126,6 +131,37 @@ class ThePackagesDurableWritersDELEGATE(unittest.TestCase):
             if isinstance(node, ast.FunctionDef) and node.name == name:
                 return node
         self.fail(f"{filename}::{name} not found")
+
+    def test_the_MIGRATED_enumeration_IS_COMPLETE(self):
+        """★ THE ENUMERATION ABOVE IS HAND-AUTHORED, AND IT WAS ONE SHORT.
+
+        `operator_decision_log.py` delegated to the shared core and was absent from `MIGRATED`, so
+        this pin was covering three of four delegators while its own docstring said the point was
+        pinning that they stopped being distinct. A hand-list of a growing population is the
+        "declared set someone must remember to update" shape, and the miss is not hypothetical: a
+        build-lead figure of "three delegating callers" was taken FROM this set and was wrong.
+
+        So the set is now checked against the tree rather than trusted. This is NOT tautological --
+        `MIGRATED` is hand-authored and the comparison set is derived from source, so a new
+        delegator that nobody lists FAILS here instead of silently widening the gap."""
+        derived = {}
+        for path in sorted(_PKG.glob("*.py")):
+            if path.name.startswith("test_") or path.name == "durable_write.py":
+                continue
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.FunctionDef):
+                    continue
+                calls = {getattr(c.func, "attr", None) or getattr(c.func, "id", None)
+                         for c in ast.walk(node) if isinstance(c, ast.Call)}
+                if "durable_replace" in calls:
+                    derived.setdefault(path.name, node.name)
+        self.assertTrue(derived, "POSITIVE CONTROL: the sweep must find delegators at all")
+        self.assertEqual(
+            derived, self.MIGRATED,
+            "the hand-authored MIGRATED set no longer matches the delegators in the tree: "
+            f"missing={sorted(set(derived) - set(self.MIGRATED))} "
+            f"stale={sorted(set(self.MIGRATED) - set(derived))}")
 
     def test_each_migrated_writer_calls_the_shared_core(self):
         for filename, name in self.MIGRATED.items():
