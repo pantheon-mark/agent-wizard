@@ -68,7 +68,7 @@ that the behaviour changed.
 
 This is a safety fix (`v0.26.0`, minor-additive, operator-explicit as always). Foundation documents are byte-identical to `v0.25.0`. Enforcement ceiling unchanged: build-time checks plus your own approval, never a runtime sandbox. A backup is taken before anything is written, and your data, rules, credentials, logs and approvals are not touched.
 
-`Source-Meta-Commit:` `<PENDING>` (private build repo; cut `<PENDING>`) · public repo commit `<PENDING>`
+`Source-Meta-Commit:` `b3124c6` (private build repo; merge `43482ea`) · public repo commit `fe91d0f`
 
 ---
 
