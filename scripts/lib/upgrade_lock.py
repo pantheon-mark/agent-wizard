@@ -1,15 +1,55 @@
 """Interprocess upgrade lock (F-G): serialize the A+ upgrade transaction for one operator system.
 
 The upgrade is a multi-step disk transaction (self-update -> os.execv -> apply). Holding this lock
-across it prevents a concurrent upgrade of the SAME operator system from interleaving (one process
-verifying while another mutates). A presence-based lockfile (O_CREAT|O_EXCL) is used because it
-SURVIVES os.execv (a file persists across process-image replacement, unlike an fcntl flock tied to
-a file descriptor) — so the re-exec'd apply still sees the lock the pre-exec self-update took.
+across a phase prevents a concurrent upgrade of the SAME operator system from interleaving (one
+process verifying while another mutates).
 
-A crashed holder must not block forever: a lock older than `stale_after_seconds` is broken and
-re-acquired. The clock is injected (`now`) for deterministic tests.
+★ THE AUTHORITY IS THE KERNEL, NOT THE FILE'S CONTENTS. Exclusion is an ``fcntl.flock`` on an open
+file description. A process that dies -- crash, SIGKILL, power loss -- has its lock released by the
+operating system immediately, with no cleanup and no cooperation.
 
-Stdlib-only.
+WHY THIS REPLACED A PRESENCE-FILE-PLUS-STALENESS DESIGN, and the reason is a measurement rather
+than a preference. The previous implementation created the lockfile with ``O_CREAT|O_EXCL`` and, if
+that failed, broke any lock whose recorded ``acquired_at`` was older than a threshold. Two defects
+followed and both are now pinned by tests in ``test_upgrade_lock_concurrency.py``:
+
+* **A LIVE holder was robbed by a timestamp.** Two processes both observing one stale lock each
+  unlinked and re-created it, so BOTH held. The ``O_EXCL`` create is atomic; the unlink-then-create
+  PAIR is not, and nothing re-checked staleness after the unlink. A long upgrade is exactly a live
+  holder with an old record.
+* **A DEAD holder blocked the next upgrade for the full threshold** -- thirty minutes by default --
+  because a file survives the process that made it. The heuristic that caused the first defect was
+  a strictly worse version of what the kernel does for free.
+
+Release was also **unowned**: the old ``finally`` unlinked whatever file sat at the path, with no
+ownership check, on every path. The record carried a ``pid`` that was written and never read back.
+
+★ AND THE PREVIOUS DESIGN'S OWN STATED REASON WAS FALSE. Its docstring said a presence file was
+required "because it SURVIVES os.execv ... so the re-exec'd apply still sees the lock the pre-exec
+self-update took." The upgrade path does not do that: phase 1 acquires, RELEASES, and only then
+re-execs, and phase 2 acquires its own lock. There is no lock at the moment of exec. So ``flock``
+was excluded for a property nothing used, and the staleness heuristic -- with its race -- was the
+price paid for it. Measured, not inferred, before this module was changed.
+
+WHY THE LOCKFILE IS STILL UNLINKED ON RELEASE, unlike this project's other flock-based lock
+(``lifecycle_lock``, which deliberately keeps a persistent sentinel). A persistent file under
+``.wizard/`` is POSITIVELY CLASSIFIED AS COMMITTABLE by the emitted commit-hygiene hook, and a
+TRACKED lockfile is a lock-steal vector: ``git checkout`` replaces files by rename, so a holder
+would hold a flock on a deleted inode while a new acquirer locks the replacement, and both would
+believe they hold it. Existing operator projects run the ALREADY-DEPLOYED hook and cannot receive a
+new ignore rule except through the very upgrade this lock guards -- so a persistent sentinel here
+would be either committed (unsafe) or surfaced for an operator decision on every upgrade (noise),
+with no way to fix it for the current population. Unlinking keeps every existing path and
+classification exactly as it is.
+
+THE STEAL WINDOW THAT UNLINKING WOULD OTHERWISE OPEN IS CLOSED BY INODE REVALIDATION, not by hope:
+``open()`` and ``flock()`` are two syscalls, so the file can be replaced between them. After
+acquiring, the inode behind the open handle is compared with the inode now at the path; a mismatch
+means the file was replaced and the lock is on an orphan, so it is refused. The same comparison runs
+before the unlink, so release can never delete a file this process does not hold.
+
+Stdlib-only. `fcntl` is POSIX; a platform without it CANNOT be locked and therefore REFUSES rather
+than proceeding unserialized -- "nothing may pass by default" applied to exclusion itself.
 """
 from __future__ import annotations
 
@@ -18,73 +58,109 @@ import os
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import Iterator
+
+try:  # pragma: no cover - platform-dependent
+    import fcntl as _fcntl
+except ImportError:  # pragma: no cover - Windows
+    _fcntl = None  # type: ignore[assignment]
 
 UPGRADE_LOCK_REL = ".wizard/upgrade.lock"
-DEFAULT_STALE_AFTER_SECONDS = 1800  # 30 minutes — far longer than any real upgrade.
 
 
 class UpgradeLockBusy(Exception):
-    """Raised when another upgrade of this operator system is already in progress (a live,
-    non-stale lock is held). Fail-closed: never proceed concurrently."""
+    """Raised when another upgrade of this operator system is holding the lock right now.
+
+    A PEER IS ALIVE. Retrying later is the correct response, and the operator can be told to try
+    again in a moment."""
 
 
-def _try_create(lock_path: Path, now: Callable[[], float]) -> bool:
-    """Atomically create the lockfile (O_EXCL). Returns False if it already exists."""
+class UpgradeLockUnavailable(Exception):
+    """Raised when exclusivity could not be ESTABLISHED at all -- no ``fcntl`` on this platform, a
+    filesystem that cannot support the lock, an unopenable directory, or a lockfile replaced
+    underneath the acquisition.
+
+    DELIBERATELY NOT a subclass of ``UpgradeLockBusy``, and the distinction is operational rather
+    than tidy: "a peer holds it" tells the operator to retry, while "this cannot be locked" tells
+    them retrying will never succeed. Collapsing them would send an operator to retry something
+    that cannot work. Both refuse; only one is worth waiting on."""
+
+
+def _same_inode(fd: int, path: Path) -> bool:
+    """Is the file behind ``fd`` still the file at ``path``?
+
+    ``open()`` then ``flock()`` is two syscalls, so an external actor (a ``git checkout``, an
+    operator's ``rm``) can replace the path in between. A lock held on a replaced -- possibly
+    already-unlinked -- inode excludes nobody, so acquiring one must REFUSE rather than report
+    success. Missing path counts as a mismatch: it is certainly not the same file."""
     try:
-        fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
-    except FileExistsError:
+        a = os.fstat(fd)
+        b = os.stat(str(path))
+    except OSError:
         return False
-    try:
-        os.write(fd, (json.dumps({"pid": os.getpid(), "acquired_at": now()}) + "\n").encode("utf-8"))
-    finally:
-        os.close(fd)
-    return True
-
-
-def _is_stale(lock_path: Path, stale_after_seconds: float, now: Callable[[], float]) -> bool:
-    """A lock is stale if its recorded acquire time (or, failing that, its mtime) is older than
-    the threshold. Unreadable/corrupt lock -> treated as stale (a holder that wrote garbage and
-    died must not block forever)."""
-    try:
-        acquired_at = float(json.loads(lock_path.read_text(encoding="utf-8"))["acquired_at"])
-    except Exception:
-        try:
-            acquired_at = lock_path.stat().st_mtime
-        except OSError:
-            return True
-    return (now() - acquired_at) > stale_after_seconds
+    return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
 
 
 @contextmanager
-def upgrade_lock(
-    operator_project_dir: Path,
-    *,
-    stale_after_seconds: float = DEFAULT_STALE_AFTER_SECONDS,
-    now: Callable[[], float] = time.time,
-) -> Iterator[Path]:
-    """Acquire the operator's upgrade lock for the duration of the `with` block. Raises
-    UpgradeLockBusy if a live (non-stale) lock is already held. Releases on exit, even if the
-    body raises. A stale lock is broken + re-acquired."""
-    lock_path = operator_project_dir / UPGRADE_LOCK_REL
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
+def upgrade_lock(operator_project_dir: Path) -> Iterator[Path]:
+    """Hold this operator project's upgrade lock for the duration of the ``with`` block.
 
-    acquired = _try_create(lock_path, now)
-    if not acquired and _is_stale(lock_path, stale_after_seconds, now):
-        try:
-            lock_path.unlink()
-        except FileNotFoundError:
-            pass
-        acquired = _try_create(lock_path, now)
-    if not acquired:
-        raise UpgradeLockBusy(
-            f"another upgrade of this system is already in progress (lock: {lock_path})"
+    Raises ``UpgradeLockBusy`` when a live peer holds it, ``UpgradeLockUnavailable`` when
+    exclusivity could not be established. Releases on exit, including when the body raises, and
+    including when the process dies without running any Python at all."""
+    if _fcntl is None:
+        raise UpgradeLockUnavailable(
+            "this platform does not provide the file locking needed to stop two upgrades of the "
+            "same system running at once, so the upgrade was not started"
         )
 
+    lock_path = Path(operator_project_dir) / UPGRADE_LOCK_REL
     try:
-        yield lock_path
-    finally:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        # Append mode: never truncate a path another process may hold open. Nothing reads the
+        # contents for a decision -- the record below is diagnostic only.
+        fd = os.open(str(lock_path), os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o644)
+    except OSError as exc:
+        raise UpgradeLockUnavailable(
+            f"the upgrade lock file could not be opened ({lock_path}): {exc}. Nothing was changed."
+        ) from exc
+
+    try:
         try:
-            lock_path.unlink()
-        except FileNotFoundError:
+            _fcntl.flock(fd, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise UpgradeLockBusy(
+                f"another upgrade of this system is already in progress (lock: {lock_path})"
+            ) from None
+        except OSError as exc:
+            raise UpgradeLockUnavailable(
+                f"the upgrade lock could not be taken ({lock_path}): {exc}. Nothing was changed."
+            ) from exc
+
+        if not _same_inode(fd, lock_path):
+            raise UpgradeLockUnavailable(
+                f"the upgrade lock file was replaced while it was being taken ({lock_path}), so "
+                "exclusivity could not be established. Nothing was changed."
+            )
+
+        # Diagnostic only. Written AFTER exclusivity is established, and never read back for any
+        # decision -- a previous design decided from this content and that is the defect this
+        # module was rewritten to remove.
+        try:
+            os.write(fd, (json.dumps({"pid": os.getpid(), "acquired_at": time.time()}) + "\n")
+                     .encode("utf-8"))
+        except OSError:
             pass
+
+        try:
+            yield lock_path
+        finally:
+            # Only unlink what we still hold. If the path no longer resolves to our inode, someone
+            # replaced it; deleting it would remove a file we do not own.
+            if _same_inode(fd, lock_path):
+                try:
+                    os.unlink(str(lock_path))
+                except OSError:
+                    pass
+    finally:
+        os.close(fd)  # releases the flock
