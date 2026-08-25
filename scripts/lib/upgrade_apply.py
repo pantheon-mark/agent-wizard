@@ -48,7 +48,7 @@ import stat
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Tuple
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from bundle_templates import (  # type: ignore
     read_bundle_template,
@@ -957,6 +957,35 @@ def _operating_render_relpaths(
     return sorted(out)
 
 
+class ReplayConformanceError(UpgradeApplyError):
+    """The replay-conformance gate refused: the recorded build inputs no longer reproduce the
+    documents this system was set up with.
+
+    WHY THIS TYPE EXISTS, measured. `UpgradeApplyError` is raised at THIRTY-FOUR distinct sites
+    in this module -- migration failures, missing files, engine incompatibility, replay
+    mismatches -- and the apply path catches all of them in ONE `except` clause. So "was this
+    the conformance refusal?" could not be answered from the type, and the build-side preflight
+    answered it by matching the literal string "replay-conformance gate FAILED".
+
+    That was a SECOND SPELLING of this module's own wording, in another file, and it would have
+    broken silently the moment the wording moved. `render_closure_recovery.gate_verdict` had
+    already declined to become the THIRD, saying so in its own docstring. This type is what lets
+    every consumer stop guessing.
+
+    A SUBCLASS, deliberately: every one of those 34 catch sites must keep behaving exactly as
+    before. A sibling type would turn a clean refusal into an uncaught exception on the
+    operator's own upgrade path -- which is why the additive property has its own test.
+
+    `mismatched_relpaths` carries the failing entries as DATA. A consumer that has to re-parse
+    the message to learn which entries failed has re-implemented the message format, which is
+    the same second-spelling defect one layer down. Sorted, so the order is deterministic for a
+    consumer rather than an artifact of which leg ran first."""
+
+    def __init__(self, message: str, mismatched_relpaths: Sequence[str] = ()) -> None:
+        super().__init__(message)
+        self.mismatched_relpaths: Tuple[str, ...] = tuple(sorted(mismatched_relpaths))
+
+
 class ReplayConformanceRender(NamedTuple):
     """The bytes the replay-conformance gate ACTUALLY verified, surfaced rather than discarded.
 
@@ -1053,14 +1082,20 @@ def _replay_conformance_check(
     # direction that must never happen.
     verified_content: Dict[str, str] = {}
     verified_hashes: Dict[str, str] = {}
+    # The failing relpaths as DATA, collected beside the human strings rather than parsed back
+    # out of them. `mismatches` carries entries that are NOT relpaths (a whole-leg render
+    # failure), which is exactly why the two lists are kept apart.
+    mismatched_rels: List[str] = []
     for rel, meta in foundation_entries.items():
         if rel not in base_rendered:
             mismatches.append(f"{rel} (not produced by the current-version render surface)")
+            mismatched_rels.append(rel)
             continue
         expected = str(meta.get("base_hash", ""))
         actual = "sha256:" + sha256_bytes(base_rendered[rel].encode("utf-8"))
         if actual != expected:
             mismatches.append(f"{rel} (manifest base_hash != re-rendered hash)")
+            mismatched_rels.append(rel)
         else:
             verified_content[rel] = base_rendered[rel]
             verified_hashes[rel] = expected
@@ -1095,17 +1130,19 @@ def _replay_conformance_check(
                 actual = "sha256:" + sha256_bytes(ol_rendered[rel].encode("utf-8"))
                 if actual != expected:
                     mismatches.append(f"{rel} (manifest base_hash != re-rendered hash)")
+                    mismatched_rels.append(rel)
                 else:
                     verified_content[rel] = ol_rendered[rel]
                     verified_hashes[rel] = expected
     if mismatches:
-        raise UpgradeApplyError(
+        raise ReplayConformanceError(
             "replay-conformance gate FAILED: the recorded build inputs no longer "
             "reproduce the foundation documents this system was set up with "
             f"({'; '.join(sorted(mismatches))}). The replay capsule, the manifest, "
             "and the document generator are out of sync, so an upgrade cannot be "
             "applied safely. No files were changed. (This usually means the capsule "
-            "or manifest was edited by hand, or the generator changed.)"
+            "or manifest was edited by hand, or the generator changed.)",
+            mismatched_relpaths=mismatched_rels,
         )
     # Every relpath below was compared AND matched -- a mismatch raises above, so there is
     # no partial surface to salvage from a failed gate.

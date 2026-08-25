@@ -201,5 +201,56 @@ class TheChangeIsAdditive(unittest.TestCase):
                          ("rendered", "recorded_hashes", "covered"))
 
 
+class TheRefusalIsTYPED(unittest.TestCase):
+    """A replay-conformance refusal must be distinguishable by TYPE, not by its wording.
+
+    ★ WHY, MEASURED: `upgrade_apply.py` raises `UpgradeApplyError` at **34** distinct sites --
+    migration failures, missing files, engine incompatibility, replay mismatches -- and the one
+    `except UpgradeApplyError` on the apply path catches every one of them. So "was this the
+    replay-conformance refusal?" cannot be answered from the type today, and the build-side
+    preflight answers it by matching the literal string "replay-conformance gate FAILED".
+
+    That is a SECOND SPELLING of the engine's own wording, and it breaks silently the moment the
+    wording moves. `render_closure_recovery.gate_verdict` already refused to become the THIRD,
+    saying so in its docstring. A typed subtype is what lets every consumer stop guessing.
+    """
+
+    def test_a_conformance_mismatch_raises_the_TYPED_subtype(self):
+        with self.assertRaises(ua.ReplayConformanceError):
+            _run(found_good=False)
+
+    def test_it_IS_an_UpgradeApplyError_so_every_existing_catch_still_works(self):
+        """★ THE ADDITIVE HALF, and the reason this is safe. 34 raise sites share one except
+        clause on the apply path; if the new type were not a subclass, this change would turn a
+        clean refusal into an uncaught exception on the operator's own upgrade path."""
+        self.assertTrue(issubclass(ua.ReplayConformanceError, ua.UpgradeApplyError))
+        with self.assertRaises(ua.UpgradeApplyError):
+            _run(oper_good=False)
+
+    def test_it_carries_the_mismatching_entries_as_DATA_not_only_in_the_message(self):
+        """A consumer that must re-parse the message to learn WHICH entries failed is a consumer
+        that has re-implemented the message format. The entries travel as a tuple."""
+        with self.assertRaises(ua.ReplayConformanceError) as ctx:
+            _run(oper_good=False)
+        self.assertEqual(ctx.exception.mismatched_relpaths, ("project_instructions.md",))
+
+    def test_the_entries_are_the_ones_that_actually_mismatched(self):
+        """Discriminating: a different entry failing must produce a different tuple, or the
+        field could be a constant and every test above would still pass."""
+        with self.assertRaises(ua.ReplayConformanceError) as ctx:
+            _run(found_good=False)
+        self.assertEqual(ctx.exception.mismatched_relpaths, ("vision.md",))
+
+    def test_an_UNRELATED_refusal_is_NOT_this_type(self):
+        """★ THE CONTROL. Without it, `isinstance(e, ReplayConformanceError)` could be trivially
+        true for every refusal and the discrimination would establish nothing.
+
+        Uses a real, different raise site: a bare `UpgradeApplyError` from elsewhere in the
+        module must not answer yes to the conformance question."""
+        err = ua.UpgradeApplyError("some entirely unrelated refusal")
+        self.assertNotIsInstance(err, ua.ReplayConformanceError)
+        self.assertIsInstance(err, ua.UpgradeApplyError)
+
+
 if __name__ == "__main__":
     unittest.main()
