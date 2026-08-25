@@ -459,7 +459,7 @@
       "recommendation_reason": "If any capability in your system is switched off, this update is what lets your system tell you the real reason and offer the right way forward -- and it stops asking you again about a decision you have already made. It also carries the start-up script fix, which cannot reach you any other way.",
       "release_date": "2026-08-23",
       "safety_class": "safety_fix",
-      "source_commit": "0ab4dad627d8d981af64d553ce37729146867d6d",
+      "source_commit": "43482ea5b09db5e591b6e815d11a10bfd7389082",
       "status": "prerelease"
     }
   ],
