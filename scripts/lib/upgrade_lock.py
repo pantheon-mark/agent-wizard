@@ -80,6 +80,12 @@ class UpgradeLockUnavailable(Exception):
     filesystem that cannot support the lock, an unopenable directory, or a lockfile replaced
     underneath the acquisition.
 
+    ★ THESE MESSAGES STATE WHAT THE LOCK COULD NOT DO AND NOT WHAT IT MEANS FOR THE PROJECT. They
+    used to end "Nothing was changed." -- dropped, for two reasons. **A lock cannot know what its
+    caller did**, so that was a claim outside its knowledge; and the CLI now renders these inside a
+    sentence that already says it, so the operator read it twice, once in capitals and once not.
+    Caught by rendering the message and looking at it, which no assertion in the battery could do.
+
     DELIBERATELY NOT a subclass of ``UpgradeLockBusy``, and the distinction is operational rather
     than tidy: "a peer holds it" tells the operator to retry, while "this cannot be locked" tells
     them retrying will never succeed. Collapsing them would send an operator to retry something
@@ -122,7 +128,7 @@ def upgrade_lock(operator_project_dir: Path) -> Iterator[Path]:
         fd = os.open(str(lock_path), os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o644)
     except OSError as exc:
         raise UpgradeLockUnavailable(
-            f"the upgrade lock file could not be opened ({lock_path}): {exc}. Nothing was changed."
+            f"the upgrade lock file could not be opened ({lock_path}): {exc}"
         ) from exc
 
     try:
@@ -134,13 +140,13 @@ def upgrade_lock(operator_project_dir: Path) -> Iterator[Path]:
             ) from None
         except OSError as exc:
             raise UpgradeLockUnavailable(
-                f"the upgrade lock could not be taken ({lock_path}): {exc}. Nothing was changed."
+                f"the upgrade lock could not be taken ({lock_path}): {exc}"
             ) from exc
 
         if not _same_inode(fd, lock_path):
             raise UpgradeLockUnavailable(
                 f"the upgrade lock file was replaced while it was being taken ({lock_path}), so "
-                "exclusivity could not be established. Nothing was changed."
+                "exclusivity could not be established"
             )
 
         # Diagnostic only. Written AFTER exclusivity is established, and never read back for any

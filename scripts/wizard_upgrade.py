@@ -114,7 +114,7 @@ from lib.run_upgrade import run_resolution_upgrade  # noqa: E402
 # next obvious improvement (catching the busy error to replace a traceback with an operator
 # message) would then catch only half the raise sites. Matching the other acquirer's import
 # path keeps one identity. Pinned by test_upgrade_lock_one_identity.py.
-from upgrade_lock import upgrade_lock  # noqa: E402
+from upgrade_lock import upgrade_lock, UpgradeLockBusy, UpgradeLockUnavailable  # noqa: E402
 from install_path import install_wizard_on_path  # noqa: E402
 
 
@@ -606,6 +606,36 @@ def _stale_preview_msg(target_version: str) -> str:
     )
 
 
+def _lock_refusal_msg(exc, target_version: str) -> str:
+    """Turn a lock refusal into the operator's sentence. ONE renderer for BOTH outcomes, because two
+    call sites printing "another upgrade is running" would be two spellings of one message.
+
+    ★ THE TWO OUTCOMES READ DIFFERENTLY ON PURPOSE, and that is the whole reason they are separate
+    types. BUSY means a live peer holds the lock, so WAITING IS THE REPAIR and the message names it
+    with the exact command. UNAVAILABLE means exclusivity could not be established -- no file
+    locking on this platform, an unopenable path, a filesystem that cannot lock -- and for some of
+    those NO operator action clears it. So that message must NOT tell the operator to retry as
+    though retrying would work: it relays the specific reason and splits the advice on whether the
+    reason names something they can act on. Promising a repair that does not clear the condition is
+    the cardinal-rule violation this whole chain exists to close, and it would be cheap to commit
+    here by giving both cases one friendly "try again"."""
+    retry = f"  wizard self-upgrade --to {target_version} --apply"
+    if isinstance(exc, UpgradeLockBusy):
+        return (
+            "error: another update of this project is already running, so NOTHING was changed. "
+            "This is not a confirmation that you are up to date. Wait for the other update to "
+            "finish, then run the same command again:\n" + retry
+        )
+    return (
+        "error: this project could not be reserved for an update, so NOTHING was changed. This is "
+        "not a confirmation that you are up to date.\n"
+        f"  Reason: {exc}\n"
+        "If that reason names a file or folder, check it exists and that you can save files there, "
+        "then run the same command again:\n" + retry + "\n"
+        "If it does not, retrying will not help — this needs looking at before the update can run."
+    )
+
+
 def _emit_or_skip_resolution(
     *,
     operator_dir: Path,
@@ -922,19 +952,30 @@ def cmd_self_upgrade(args: argparse.Namespace) -> int:
         )
 
     fetch_remote = args.fetch_remote or "origin"
-    return run_self_upgrade(
-        operator_dir=operator_dir,
-        toolkit_dir=toolkit_dir,
-        registry_path=registry_path,
-        manifest_path=manifest_path,
-        manifest=manifest,
-        target_version=args.to,
-        checked_at=checked_at,
-        expect_commit=getattr(args, "expect_commit", None) or "",
-        fetch_remote=fetch_remote,
-        json_mode=args.json,
-        reexec_argv=list(sys.argv),
-    )
+    # ★ ONE handler covers BOTH acquisition sites -- the emit-or-skip region here and the phase
+    # bodies in lib/run_upgrade.py -- and that is only true because both import the lock module
+    # under the SAME name. Under two names they raise two distinct same-named classes and this
+    # `except` would catch half of them silently; pinned by test_upgrade_lock_one_identity.py.
+    # Measured before this existed: main() has no handler and this function's other
+    # `except UpgradeError` wraps only load_operator_manifest, so a contended upgrade reached the
+    # operator as a TRACEBACK -- a refusal that names no repair.
+    try:
+        return run_self_upgrade(
+            operator_dir=operator_dir,
+            toolkit_dir=toolkit_dir,
+            registry_path=registry_path,
+            manifest_path=manifest_path,
+            manifest=manifest,
+            target_version=args.to,
+            checked_at=checked_at,
+            expect_commit=getattr(args, "expect_commit", None) or "",
+            fetch_remote=fetch_remote,
+            json_mode=args.json,
+            reexec_argv=list(sys.argv),
+        )
+    except (UpgradeLockBusy, UpgradeLockUnavailable) as e:
+        print(_lock_refusal_msg(e, args.to), file=sys.stderr)
+        return 1
 
 
 def cmd_install_path(args: argparse.Namespace) -> int:
