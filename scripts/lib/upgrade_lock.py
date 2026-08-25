@@ -42,6 +42,16 @@ would be either committed (unsafe) or surfaced for an operator decision on every
 with no way to fix it for the current population. Unlinking keeps every existing path and
 classification exactly as it is.
 
+★ AND THAT IS A NARROWING, NOT AN ELIMINATION -- stated because the paragraph above would otherwise
+imply more than it earns. The lockfile is absent BETWEEN upgrades and PRESENT for the whole duration
+of an apply, because phase 2 holds it. Measured by running the deployed commit-hygiene hook's own
+predicate: `_is_safe_to_commit(".wizard/upgrade.lock")` is **True**, and there is no naming escape --
+that hook has no `*.lock` glob, so anything under `.wizard/` is positively committable whatever it is
+called. (One character decides it elsewhere: a `...jsonl` path returns False and the same path as
+`...json` returns True.) So a session event firing mid-apply can still commit this file, and a
+later `git checkout` replacing it while another apply holds the flock is still a steal. The
+conjunction is narrow and it is not zero.
+
 THE STEAL WINDOW THAT UNLINKING WOULD OTHERWISE OPEN IS CLOSED BY INODE REVALIDATION, not by hope:
 ``open()`` and ``flock()`` are two syscalls, so the file can be replaced between them. After
 acquiring, the inode behind the open handle is compared with the inode now at the path; a mismatch
