@@ -105,6 +105,16 @@ from lib.update_resolution import (  # noqa: E402
     write_update_resolution,
 )
 from lib.run_upgrade import run_resolution_upgrade  # noqa: E402
+# ★ FLAT, NOT `lib.`-PREFIXED, AND THE INCONSISTENCY IS DELIBERATE. `lib/` is on sys.path
+# (above), so this file's module is importable under BOTH `lib.upgrade_lock` and
+# `upgrade_lock` -- and those are TWO MODULE OBJECTS with TWO distinct `UpgradeLockBusy`
+# classes, neither a subclass of the other. Measured: `except` on one does not catch the
+# other. `lib/run_upgrade.py` acquires the same lock via the FLAT name, so importing it as
+# `lib.upgrade_lock` here would put two same-named exception types in one process -- and the
+# next obvious improvement (catching the busy error to replace a traceback with an operator
+# message) would then catch only half the raise sites. Matching the other acquirer's import
+# path keeps one identity. Pinned by test_upgrade_lock_one_identity.py.
+from upgrade_lock import upgrade_lock  # noqa: E402
 from install_path import install_wizard_on_path  # noqa: E402
 
 
@@ -596,6 +606,97 @@ def _stale_preview_msg(target_version: str) -> str:
     )
 
 
+def _emit_or_skip_resolution(
+    *,
+    operator_dir: Path,
+    toolkit_dir: Path,
+    target_version: str,
+    current_version: str,
+    checked_at: str,
+    expect_commit: str,
+    commit_resolver,
+    fetcher,
+):
+    """The emit-or-skip DECISION, the resolution WRITE, and the re-verify READ -- as ONE region held
+    under this operator project's upgrade lock. Returns None to continue, or an exit code to return.
+
+    ★ WHY THESE THREE MUST BE ONE REGION, and it is not a style point. The decision to emit is made
+    by reading whether a matching resolution already exists; the write then creates one; the
+    re-verify reads it back. Run unserialized, two invocations for the same target can BOTH decide
+    to emit, and one can go on to load the other's contract. The lock used to be taken only inside
+    the phase-selection call that follows, so the refusal arrived AFTER the write -- which is
+    exactly the ordering a test in ``test_self_upgrade_locked_region.py`` now forbids.
+
+    ★ WHY THE REGION ENDS HERE RATHER THAN SPANNING THE PHASE CALL, which was the first design and
+    is wrong. ``os.execv`` replaces the process image, so a ``with`` block enclosing the re-exec
+    never runs its ``__exit__``: the lock's file descriptor is close-on-exec and the kernel drops
+    the flock, but the lockfile is NEVER UNLINKED. Every phase-1 upgrade would then leave
+    ``.wizard/upgrade.lock`` on disk for the whole duration of phase 2's apply -- and ``.wizard/``
+    is positively classified as committable by the emitted commit-hygiene hook, so a routine session
+    event during a long apply would COMMIT it. A tracked lockfile is a steal vector. So this region
+    closes cleanly before the phase call, and ``run_resolution_upgrade`` keeps its own acquisition
+    for the phase bodies. Two sequential acquisitions, never nested -- which also means no
+    re-entrancy machinery, because ``flock`` is held per open file description and a second
+    ``open()`` in one process would refuse itself.
+
+    The residual window between this region's release and the phase call's acquisition is a
+    SEQUENTIAL-upgrade window, not an interleaving one: whatever runs next reads a resolution that
+    was written atomically under the lock, which is the property the region exists to give."""
+    with upgrade_lock(operator_dir):
+        # 1. EMIT-OR-SKIP. Phase 2 (re-exec'd) finds a matching resolution and must NOT re-emit (no
+        #    second git touch, no second approve); phase 1 / a stale-target leftover emits afresh.
+        need_emit = True
+        try:
+            existing = load_update_resolution(operator_dir)
+            if existing.target_version == target_version:
+                need_emit = False
+        except UpdateResolutionError:
+            need_emit = True
+
+        if need_emit:
+            emit_kwargs: dict = {}
+            if commit_resolver is not None:
+                emit_kwargs["commit_resolver"] = commit_resolver
+            if fetcher is not None:
+                emit_kwargs["fetcher"] = fetcher
+            # COMPUTE the resolution first (read-only) so an --expect-commit approval guard is enforced
+            # BEFORE any write or self-update: if the live-resolved commit is not the one the operator
+            # previewed, fail closed having written + changed NOTHING (approve-A-apply-B is impossible).
+            plan = compute_update_resolution_for_target(
+                operator_dir, toolkit_dir, target_version,
+                from_version=current_version, checked_at=checked_at,
+                **emit_kwargs,
+            )
+            if plan is None:
+                # Fail-closed: no pin / git could not resolve the commit / registry unfetchable at that
+                # commit / target absent / registry declares no bundle hashes. Nothing was written;
+                # report honestly (NEVER a false "applied" / "current"). The skill surfaces this to the
+                # operator as could-not-prepare; the status of their system is unchanged.
+                print(
+                    "error: could not prepare an approved update for "
+                    f"{target_version}. The update could not be verified against the official source "
+                    "right now, so NOTHING was changed. This is not a confirmation that you are up to "
+                    "date. Try again later, or refresh the tool first (`wizard self-update --apply`).",
+                    file=sys.stderr,
+                )
+                return 1
+            if not _commit_matches(plan.resolution.target_public_commit_sha, expect_commit):
+                print(_stale_preview_msg(target_version), file=sys.stderr)
+                return 1
+            write_update_resolution(operator_dir, plan.resolution)
+        elif expect_commit:
+            # Phase 2 / a pre-existing matching resolution: re-verify it is still the previewed commit
+            # before applying (defense in depth — phase 1 already enforced this).
+            try:
+                existing = load_update_resolution(operator_dir)
+            except UpdateResolutionError:
+                existing = None
+            if existing is None or not _commit_matches(existing.target_public_commit_sha, expect_commit):
+                print(_stale_preview_msg(target_version), file=sys.stderr)
+                return 1
+    return None
+
+
 def run_self_upgrade(
     *,
     operator_dir: Path,
@@ -636,57 +737,15 @@ def run_self_upgrade(
     manifest_path = Path(manifest_path)
     current_version = manifest.get("foundation_bundle_version", "")
 
-    # 1. EMIT-OR-SKIP. Phase 2 (re-exec'd) finds a matching resolution and must NOT re-emit (no
-    #    second git touch, no second approve); phase 1 / a stale-target leftover emits afresh.
-    need_emit = True
-    try:
-        existing = load_update_resolution(operator_dir)
-        if existing.target_version == target_version:
-            need_emit = False
-    except UpdateResolutionError:
-        need_emit = True
-
-    if need_emit:
-        emit_kwargs: dict = {}
-        if commit_resolver is not None:
-            emit_kwargs["commit_resolver"] = commit_resolver
-        if fetcher is not None:
-            emit_kwargs["fetcher"] = fetcher
-        # COMPUTE the resolution first (read-only) so an --expect-commit approval guard is enforced
-        # BEFORE any write or self-update: if the live-resolved commit is not the one the operator
-        # previewed, fail closed having written + changed NOTHING (approve-A-apply-B is impossible).
-        plan = compute_update_resolution_for_target(
-            operator_dir, toolkit_dir, target_version,
-            from_version=current_version, checked_at=checked_at,
-            **emit_kwargs,
-        )
-        if plan is None:
-            # Fail-closed: no pin / git could not resolve the commit / registry unfetchable at that
-            # commit / target absent / registry declares no bundle hashes. Nothing was written;
-            # report honestly (NEVER a false "applied" / "current"). The skill surfaces this to the
-            # operator as could-not-prepare; the status of their system is unchanged.
-            print(
-                "error: could not prepare an approved update for "
-                f"{target_version}. The update could not be verified against the official source "
-                "right now, so NOTHING was changed. This is not a confirmation that you are up to "
-                "date. Try again later, or refresh the tool first (`wizard self-update --apply`).",
-                file=sys.stderr,
-            )
-            return 1
-        if not _commit_matches(plan.resolution.target_public_commit_sha, expect_commit):
-            print(_stale_preview_msg(target_version), file=sys.stderr)
-            return 1
-        write_update_resolution(operator_dir, plan.resolution)
-    elif expect_commit:
-        # Phase 2 / a pre-existing matching resolution: re-verify it is still the previewed commit
-        # before applying (defense in depth — phase 1 already enforced this).
-        try:
-            existing = load_update_resolution(operator_dir)
-        except UpdateResolutionError:
-            existing = None
-        if existing is None or not _commit_matches(existing.target_public_commit_sha, expect_commit):
-            print(_stale_preview_msg(target_version), file=sys.stderr)
-            return 1
+    # 1. EMIT-OR-SKIP + the resolution write + the re-verify read, as ONE locked region.
+    #    See _emit_or_skip_resolution for why the region ends before the phase call below.
+    rc = _emit_or_skip_resolution(
+        operator_dir=operator_dir, toolkit_dir=toolkit_dir, target_version=target_version,
+        current_version=current_version, checked_at=checked_at, expect_commit=expect_commit,
+        commit_resolver=commit_resolver, fetcher=fetcher,
+    )
+    if rc is not None:
+        return rc
 
     # 2. apply_fn — executed by the (re-exec'd) NEW engine in phase 2. Loads the registry lazily so
     #    a phase-1 process (which never calls apply_fn) does not depend on it, and so phase 2 reads
