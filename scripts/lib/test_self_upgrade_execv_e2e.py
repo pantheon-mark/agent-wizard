@@ -142,6 +142,11 @@ class SelfUpgradeExecvE2E(unittest.TestCase):
         _git(self.upstream, "init", "-q")
         _git(self.upstream, "config", "user.email", "t@t.t")
         _git(self.upstream, "config", "user.name", "t")
+        # No background maintenance here. The commits below leave over a thousand loose objects, and
+        # a recent git then repacks them in a DETACHED process about a second later -- deleting
+        # loose objects while the local `clone` below is still copying them ("unable to read tree").
+        _git(self.upstream, "config", "maintenance.auto", "false")
+        _git(self.upstream, "config", "gc.auto", "0")
         _git(self.upstream, "checkout", "-q", "-b", "main")
         _copy_toolkit(self.upstream)
         _git(self.upstream, "add", "-A")

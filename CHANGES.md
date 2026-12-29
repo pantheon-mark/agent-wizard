@@ -41,6 +41,21 @@ that the behaviour changed.
 
 ---
 
+## 2026-12-29 — internal: one of the wizard's own self-tests no longer fails at random (no operator-facing change)
+
+**Public-facing change:** none — this changes a test only, with no effect on what you see, what you do, or the system the wizard builds.
+
+- One self-test builds a throwaway copy of the wizard and copies it again straight away. Newer versions of git tidy up in the background just after a save, and could remove files while that copy was still being made, so the test failed for a reason unrelated to the wizard. The test now switches that tidying off in its throwaway copy.
+
+**Operator-facing notes:**
+
+- No operator action required.
+- No foundation-bundle version change in this release.
+
+`Source-Meta-Commit:` pending · public repo commit pending
+
+---
+
 ## 2026-08-23 — your system now keeps one durable record of why each capability is switched off, and works the reason out from that capability's own pause record rather than from a related item that merely mentions it (v0.26.0)
 
 **Public-facing change:** This release is about one thing, and it decides what your system offers you. When a capability is switched off, *why* it is off matters: a capability whose code needs repair needs a different answer from one that is simply waiting for your approval again. Until now those two were recorded in separate places with nothing joining them, so your system could read one as the other.
