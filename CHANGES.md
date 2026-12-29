@@ -52,7 +52,7 @@ that the behaviour changed.
 - No operator action required.
 - No foundation-bundle version change in this release.
 
-`Source-Meta-Commit:` pending · public repo commit pending
+`Source-Meta-Commit:` `10abf8e` (private build repo; test fix `38cbaeb`) · public repo commit `f294e05`
 
 ---
 
