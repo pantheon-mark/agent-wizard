@@ -80,7 +80,7 @@ that the behaviour changed.
 
 You get this with your next update. Even if your wizard tool is older, the update refreshes the tool first, so the new one does the asking.
 
-`Source-Meta-Commit:` `PENDING` (private build repo) · public repo commit `PENDING`
+`Source-Meta-Commit:` `6e97781` (private build repo) · public repo commit `a6fa38e`
 
 ---
 
