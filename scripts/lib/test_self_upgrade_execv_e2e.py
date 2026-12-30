@@ -123,14 +123,12 @@ def _have_prereqs() -> bool:
     return {FROM_VERSION, TARGET_VERSION} <= versions
 
 
-@unittest.skipUnless(
-    _have_prereqs(),
-    f"requires the preserved pilot transcript at {TRANSCRIPT} and both "
-    f"{FROM_VERSION} + {TARGET_VERSION} registered bundles",
-)
-class SelfUpgradeExecvE2E(unittest.TestCase):
-    """Drive `wizard self-upgrade --to <v> --apply` through a subprocess so the REAL os.execv
-    re-exec is exercised, fully offline against a local git upstream."""
+class _RealCommand:
+    """A real toolkit clone + a real emitted project + the real `wizard self-upgrade` command,
+    driven through a subprocess, fully offline against a local git upstream."""
+
+    FROM = FROM_VERSION
+    TARGET = TARGET_VERSION
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -164,7 +162,7 @@ class SelfUpgradeExecvE2E(unittest.TestCase):
         target_reg_path = self.upstream / "registry" / "foundation-bundles.json"
         self.target_reg_text = target_reg_path.read_text(encoding="utf-8")
         self.target_entry = find_bundle_entry(
-            json.loads(self.target_reg_text), TARGET_VERSION)
+            json.loads(self.target_reg_text), self.TARGET)
         self.assertIsNotNone(self.target_entry, "target bundle absent from the upstream registry")
 
         # --- toolkit: clone of upstream; origin = canonical (verify compares to it), local remote
@@ -182,14 +180,14 @@ class SelfUpgradeExecvE2E(unittest.TestCase):
         self.operator = self.root / "estate"
         cli.cmd_emit_system(
             str(TRANSCRIPT), SHAPE, str(self.operator), str(REPO_ROOT),
-            bundle_version=FROM_VERSION,
+            bundle_version=self.FROM,
             generator_version_override=_GEN_OVERRIDE,
         )
         manifest_path = self.operator / ".wizard" / "manifest.json"
         self.assertTrue(manifest_path.exists())
         self.assertTrue((self.operator / ".wizard" / "replay-capsule.json").exists())
         m = json.loads(manifest_path.read_text())
-        self.assertEqual(m["foundation_bundle_version"], FROM_VERSION)
+        self.assertEqual(m["foundation_bundle_version"], self.FROM)
 
         # Pin the operator's update source (last-known-good = base commit).
         (self.operator / UPDATE_SOURCE_REL).write_text(
@@ -207,7 +205,7 @@ class SelfUpgradeExecvE2E(unittest.TestCase):
             source_origin_id="github:pantheon-mark/agent-wizard",
             source_ref="main",
             entry=self.target_entry,
-            from_version=FROM_VERSION,
+            from_version=self.FROM,
             target_public_commit_sha=self.target_commit,
             min_engine_version="", checked_engine_version="",
             checked_at="2026-06-23T00:00:00Z",
@@ -225,7 +223,7 @@ class SelfUpgradeExecvE2E(unittest.TestCase):
             if p.is_file() and ".wizard/backups" not in str(p)
         }
 
-    def _invoke(self):
+    def _invoke(self, *flags):
         """Invoke the TOOLKIT's own engine (the one that re-execs itself) via subprocess."""
         engine = self.toolkit / "scripts" / "wizard_upgrade.py"
         manifest_path = self.operator / ".wizard" / "manifest.json"
@@ -233,7 +231,7 @@ class SelfUpgradeExecvE2E(unittest.TestCase):
         return subprocess.run(
             [
                 sys.executable, str(engine),
-                "self-upgrade", "--to", TARGET_VERSION, "--apply",
+                "self-upgrade", "--to", self.TARGET, "--apply", *flags,
                 "--fetch-remote", "local",
                 "--toolkit-dir", str(self.toolkit),
                 "--operator-dir", str(self.operator),
@@ -245,6 +243,15 @@ class SelfUpgradeExecvE2E(unittest.TestCase):
             # from the toolkit copy's own scripts/ + lib/ (the engine wires both onto sys.path).
             env={k: v for k, v in os.environ.items() if k != "PYTHONPATH"},
         )
+
+
+@unittest.skipUnless(
+    _have_prereqs(),
+    f"requires the preserved pilot transcript at {TRANSCRIPT} and both "
+    f"{FROM_VERSION} + {TARGET_VERSION} registered bundles",
+)
+class SelfUpgradeExecvE2E(_RealCommand, unittest.TestCase):
+    """The REAL os.execv re-exec is exercised, and phase 2 really applies."""
 
     def test_real_execv_crosses_phases_and_apply_succeeds(self):
         """The command, driven via subprocess, really os.execv re-execs and the re-exec'd phase-2
@@ -339,6 +346,78 @@ class SelfUpgradeExecvE2E(unittest.TestCase):
         self.assertEqual(
             json.loads(manifest_path.read_text())["foundation_bundle_version"], TARGET_VERSION,
             "operator manifest regressed on the refused re-run")
+
+
+@unittest.skipUnless(TRANSCRIPT.exists(), f"requires the preserved transcript at {TRANSCRIPT}")
+class AnEditedFileIsAskedAbout(_RealCommand, unittest.TestCase):
+    """`self-upgrade` is the command an operator's assistant runs. It once replaced every
+    hand-edited script without a word, while the preview, the guide and the release notes all
+    said the update stops and asks. Only `wizard upgrade` did, and only that one was tested."""
+
+    FROM = "v0.27.0"
+    TARGET = "v0.28.0"
+    EDITS = {"agents/scripts/coordinator.sh": ('AGENT_MODEL="', 'AGENT_MODEL="my-model"  # was: "'),
+             "start-session.sh": ("--effort xhigh", "--effort max")}
+
+    def _edit(self):
+        for rel, (a, b) in self.EDITS.items():
+            f = self.operator / rel
+            text = f.read_text()
+            self.assertIn(a, text, "control: the edit must land")
+            f.write_text(text.replace(a, b))
+        return self._file_bytes(self.operator)
+
+    def _version(self):
+        return json.loads((self.operator / ".wizard/manifest.json").read_text())[
+            "foundation_bundle_version"]
+
+    def test_it_stops_names_every_edited_file_and_shows_the_edits(self):
+        before = self._edit()
+        proc = self._invoke()
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertEqual(_head(self.toolkit), self.target_commit, "phase 2 never ran")
+        after = self._file_bytes(self.operator)
+        # The update tool did refresh itself, and records which commit it is now on.
+        self.assertEqual({k for k in after if after[k] != before.get(k)}, {UPDATE_SOURCE_REL})
+        self.assertEqual(set(before), set(after))
+        for rel in self.EDITS:
+            self.assertIn(rel, proc.stderr)
+        self.assertIn('AGENT_MODEL="my-model"', proc.stderr)
+        self.assertIn("--effort max", proc.stderr)
+        self.assertNotIn("prep-helper", proc.stderr, "an unedited file was listed")
+        self.assertIn("--ack", proc.stderr)
+
+    def test_the_same_command_with_ack_then_works_and_keeps_a_backup(self):
+        before = self._edit()
+        self.assertEqual(self._invoke().returncode, 1)
+        proc = self._invoke("--ack")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(self._version(), self.TARGET)
+        for rel in self.EDITS:
+            self.assertNotIn(b"my-model", (self.operator / rel).read_bytes())
+            backup = self.operator / ".wizard/backups" / f"pre-{self.TARGET}" / rel
+            self.assertEqual(backup.read_bytes(), before[rel])
+
+    def test_nothing_is_asked_when_nothing_was_edited(self):
+        proc = self._invoke()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(self._version(), self.TARGET)
+
+    def test_nothing_is_asked_when_the_edit_is_already_what_the_update_installs(self):
+        """Nothing would be lost, so there is nothing to ask."""
+        rel = "agents/scripts/coordinator.sh"
+        f = self.operator / rel
+        target = (self.toolkit / f"foundation-bundles/{self.TARGET}/templates/scripts"
+                  / "agent_invocation_template.sh").read_text()
+        recorded = json.loads((self.operator / ".wizard/replay-capsule.json").read_text())
+        values = dict(recorded["operating"]["by_relpath"][rel], AGENT_MODEL="claude-opus-5-6")
+        for k, v in values.items():
+            target = target.replace("{{" + k + "}}", v)
+        self.assertNotEqual(f.read_text(), target, "control")
+        f.write_text(target)
+        proc = self._invoke()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(f.read_text(), target)
 
 
 if __name__ == "__main__":

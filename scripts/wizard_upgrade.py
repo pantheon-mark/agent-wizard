@@ -736,9 +736,9 @@ def run_self_upgrade(
     manifest: dict,
     target_version: str,
     checked_at: str,
+    ack: bool,
     expect_commit: str = "",
     fetch_remote: str = "origin",
-    ack: bool = True,
     backup: bool = True,
     commit_resolver=None,
     fetcher=None,
@@ -912,9 +912,13 @@ def cmd_self_upgrade(args: argparse.Namespace) -> int:
     "yes" (handled by the check-for-updates skill) drives the whole chain; this command is
     non-interactive so it survives the os.execv re-run with no human in the loop.
 
-    Operator-edited warn-on-drift files are adopted to the new version with a backup taken first
-    (ack=True); the operator's own data, rules, credentials, and logs (`operator_review`) are never
-    touched. Every run is operator-explicit — standing auto-approval stays disabled."""
+    A file the operator edited that the update would replace STOPS the run, with every such file and
+    edit listed; `--ack` is the operator's answer, and their versions are backed up first. Their own
+    data, rules, credentials, and logs (`operator_review`) are never touched. Every run is
+    operator-explicit — standing auto-approval stays disabled.
+
+    The question is asked by phase 2, so a toolkit from before `--ack` existed here still asks: it
+    installs this engine first, and re-runs its own arguments unchanged."""
     plan_only = getattr(args, "plan_only", False)
     if args.apply and plan_only:
         print("error: pass only one of --plan-only / --apply, not both.", file=sys.stderr)
@@ -971,6 +975,7 @@ def cmd_self_upgrade(args: argparse.Namespace) -> int:
             expect_commit=getattr(args, "expect_commit", None) or "",
             fetch_remote=fetch_remote,
             json_mode=args.json,
+            ack=args.ack,
             reexec_argv=list(sys.argv),
         )
     except (UpgradeLockBusy, UpgradeLockUnavailable) as e:
@@ -1077,6 +1082,9 @@ def build_parser() -> argparse.ArgumentParser:
     sup_mode.add_argument("--plan-only", action="store_true",
                           help="Read-only preview of what applying would change "
                                "(writes nothing, refreshes nothing, applies nothing).")
+    sup_p.add_argument("--ack", action="store_true",
+                       help="(with --apply) The operator agrees to replace the edited files the "
+                            "update listed when it stopped (their versions are backed up first).")
     sup_p.add_argument("--expect-commit", default=None,
                        help="(with --apply) Fail closed unless the live-resolved source commit "
                             "matches this token from a prior --plan-only preview — so you apply "

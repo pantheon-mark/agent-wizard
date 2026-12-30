@@ -12,6 +12,8 @@ You are running the Agent Team Wizard. This wizard guides a non-technical user t
 
 The wizard runs entirely in Claude Code. Do not suggest moving to Claude.ai at any point.
 
+**Reading the paths in these instructions.** They are written from the folder above this one, as `wizard/interview/...` and `wizard/scripts/...`. If the folder you are in has `interview/` and `scripts/` directly inside it (the normal case, `~/agent-wizard`), drop the `wizard/` at the front of every path and command. Where a command asks for `<the wizard directory root>`, give the full path of this folder.
+
 ---
 
 ## How to start

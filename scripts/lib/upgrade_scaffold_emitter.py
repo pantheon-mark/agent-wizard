@@ -61,6 +61,7 @@ UPGRADE_HISTORY_REL = ".wizard/upgrade-history.log"
 COMMAND_SURFACE_REL = ".wizard/UPGRADING.md"
 
 # Imported (not re-declared) so there is ONE canonical relpath for the capsule.
+from bundle_templates import wizard_subroot  # type: ignore  # noqa: E402
 from replay_capsule import REPLAY_CAPSULE_REL  # type: ignore  # noqa: E402
 
 # Files present on disk but NOT merge-managed content (the control plane). They are
@@ -199,7 +200,8 @@ def classify_lifecycle(rel_path: str) -> str:
 def _resolve_source_commit(plan: EmissionPlan, build_repo_root: Path) -> str:
     """Resolve source_commit (the published commit of the foundation bundle the
     operator installed) from the registry by plan.bundle_version. Fail-closed."""
-    registry_path = build_repo_root / "wizard" / "registry" / "foundation-bundles.json"
+    # `wizard_subroot`: in the public repo the wizard's files are at the root, not in `wizard/`.
+    registry_path = wizard_subroot(build_repo_root) / "registry" / "foundation-bundles.json"
     if not registry_path.exists():
         raise UpgradeScaffoldError(f"registry not found at {registry_path}")
     try:

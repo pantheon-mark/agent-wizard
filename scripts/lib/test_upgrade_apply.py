@@ -397,6 +397,7 @@ class PerStrategyTests(_Base):
             with self.assertRaises(UpgradeApplyError) as ctx:
                 _apply(proj, mp, reg, build_root, ack=False)
             self.assertIn("--ack", str(ctx.exception))
+            self.assertIn("changed to: # operator-edited warn doc", str(ctx.exception))
             for d in _TEMPLATE_DOCS:
                 self.assertEqual(_read(proj / d), before[d], f"{roster}:{d} mutated on warn refusal")
 
@@ -1447,6 +1448,7 @@ class CopyKindWritePathTests(_Base):
         with self.assertRaises(UpgradeApplyError) as ctx:
             self._apply_v060(proj, mp, reg, build_root, ack=False)
         self.assertIn("--ack", str(ctx.exception))
+        self.assertIn(copy_relpath, str(ctx.exception))
         # Live file untouched
         self.assertEqual((proj / copy_relpath).read_text(encoding="utf-8"), before_live,
                          "live file silently overwritten on warn_on_drift refusal")

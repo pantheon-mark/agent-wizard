@@ -42,6 +42,7 @@ def _call(base, **overrides):
         manifest={"foundation_bundle_version": "v0.6.1"},
         target_version="v0.6.2",
         checked_at="2026-06-23T00:00:00Z",
+        ack=False,
         fetch_remote="local",
         commit_resolver=lambda tk, url, ref: base.target_commit,
         fetcher=lambda url, timeout=10: _reg_text(base),

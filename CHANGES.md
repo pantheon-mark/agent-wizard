@@ -32,6 +32,9 @@ your versions in `.wizard/backups/`, and lists every file it replaced. It has al
 **What to do.** If you have changed one of these scripts for any reason other than its model, ask your
 assistant to show you the preview before updating. The preview names each file you have edited.
 
+**Fixed later the same day:** the usual command now stops and asks. See the entry below, *"an update now asks
+before replacing a file you edited"*.
+
 ### 2026-12-30 — a project whose switched-off capabilities are all your own decision no longer reads red forever
 
 **Corrects:** the `v0.25.0` and `v0.26.0` entries, which both say a project whose every capability is
@@ -64,6 +67,20 @@ route that was always intended to come first.
 **Why the correction rather than an edit.** The original sentence was true when it was published,
 and this file is the record of what your system told you. Rewriting it would remove the evidence
 that the behaviour changed.
+
+---
+
+## 2026-12-30 — you can now finish setting up a new project, and an update now asks before replacing a file you edited (wizard tool only; no new version)
+
+**Public-facing change:** Two fixes to the wizard tool itself.
+
+- **Setting up a new project works from start to finish.** If you installed the wizard the way the manual describes, you could answer every question and then the last step, which creates your project, stopped with "registry not found". Your answers were saved and nothing was lost. That step now works. If this happened to you, update the wizard (`cd ~/agent-wizard`, then `git pull`), start it again the same way as before, and it picks up from your saved answers.
+- **An update asks before it replaces a file you edited.** The command your assistant uses to update your system replaced start-up scripts you had edited without asking. It now stops first and changes none of your files. It lists every edited file it would replace, with the lines you changed, so you can decide. If you agree, your assistant runs the same command with `--ack` added, and your versions are backed up before they are replaced.
+- **You are not asked when there is nothing to lose.** If your edit already matches what the update would install, it goes ahead.
+
+You get this with your next update. Even if your wizard tool is older, the update refreshes the tool first, so the new one does the asking.
+
+`Source-Meta-Commit:` `PENDING` (private build repo) · public repo commit `PENDING`
 
 ---
 

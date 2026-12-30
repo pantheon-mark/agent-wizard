@@ -1513,6 +1513,9 @@ def apply_upgrade(
 
     # --- 4. Per-file decisions ------------------------------------------------
     decisions: List[FileDecision] = []
+    # Edited files this upgrade would replace, as (relpath, installed text or None, live text).
+    # Collected across every step below so the operator is asked ONCE, about all of them.
+    needs_ok: List[Tuple[str, Optional[str], str]] = []
     upgrade_id = f"{current_version}-to-{target_version}"
 
     # Plan the staged writes: relpath -> bytes-to-write-into-live.
@@ -1600,13 +1603,9 @@ def apply_upgrade(
             decisions.append(FileDecision(rel, strategy, FILE_REVIEW, drifted,
                                           note="this file is operator-reviewed; the new version was saved for review and your version kept"))
         elif strategy == MERGE_STRATEGY_WARN_ON_DRIFT:
-            if drifted and not ack:
-                raise UpgradeApplyError(
-                    f"{rel!r} has local edits and its upgrade rule requires you to "
-                    "acknowledge replacing them. Re-run the upgrade with --ack to "
-                    "adopt the new version (your current version is backed up first). "
-                    "No files were changed."
-                )
+            if drifted and not ack and live != theirs:
+                needs_ok.append((rel, base_rendered[rel], live))
+                continue
             staged_writes[rel] = theirs
             decisions.append(FileDecision(rel, strategy, FILE_ADOPTED, drifted,
                                           note=("acknowledged; adopted the new version" if drifted
@@ -1771,13 +1770,10 @@ def apply_upgrade(
             decisions.append(FileDecision(rel, strategy, FILE_REVIEW, drifted,
                                           note="this file is operator-reviewed; the new version was saved for review and your version kept"))
         elif strategy == MERGE_STRATEGY_WARN_ON_DRIFT:
-            if drifted and not ack:
-                raise UpgradeApplyError(
-                    f"{rel!r} has local edits and its upgrade rule requires you to "
-                    "acknowledge replacing them. Re-run the upgrade with --ack to "
-                    "adopt the new version (your current version is backed up first). "
-                    "No files were changed."
-                )
+            if drifted and not ack and live != theirs_copy:
+                needs_ok.append((rel, _installed_copy_text(
+                    rel, base_content_hash, current_version, capsule, build_repo_root), live))
+                continue
             staged_writes[rel] = theirs_copy
             decisions.append(FileDecision(rel, strategy, FILE_ADOPTED, drifted,
                                           note=("acknowledged; adopted the new version" if drifted
@@ -1968,13 +1964,12 @@ def apply_upgrade(
             decisions.append(FileDecision(rel, strategy, FILE_REVIEW, drifted_ol,
                                           note="this file is operator-reviewed; the new version was saved for review and your version kept"))
         elif strategy == MERGE_STRATEGY_WARN_ON_DRIFT:
-            if drifted_ol and not ack:
-                raise UpgradeApplyError(
-                    f"{rel!r} has local edits and its upgrade rule requires you to "
-                    "acknowledge replacing them. Re-run the upgrade with --ack to "
-                    "adopt the new version (your current version is backed up first). "
-                    "No files were changed."
-                )
+            if drifted_ol and not ack and live_ol != theirs_ol:
+                # An agent file that missed earlier updates is not what this version installs.
+                base_ol = base_ol_map.get(rel, "")
+                needs_ok.append((rel, base_ol if _content_hash(base_ol) == base_content_ol
+                                 else None, live_ol))
+                continue
             staged_writes[rel] = theirs_ol
             decisions.append(FileDecision(rel, strategy, FILE_ADOPTED, drifted_ol,
                                           note=("acknowledged; adopted the new version" if drifted_ol
@@ -2006,6 +2001,9 @@ def apply_upgrade(
             "and cannot be upgraded while they differ from their original. Restore them "
             "to continue. No files were changed."
         )
+
+    if needs_ok:
+        raise UpgradeApplyError(_needs_ok_message(needs_ok))
 
     # --- 4d. Control-plane refresh (wizard-authored guidance files) -----------
     # Files the contract marks `source: control_plane` (no bundle template) carry their
@@ -2308,6 +2306,51 @@ def render_apply_result(result: UpgradeApplyResult) -> str:
     if not result.files_written and not result.files_in_review:
         lines.append("No files needed changing for this version.")
     return "\n".join(lines) + "\n"
+
+
+def _installed_copy_text(rel: str, recorded_hash: str, version: str,
+                         capsule: Dict[str, Any], build_repo_root: Path) -> Optional[str]:
+    """The text `version` installed for a copied file, or None if that is not what was recorded."""
+    try:
+        text = _inject_hooks_for_copy_file(
+            rel, read_bundle_template(version, rel, build_repo_root), capsule, build_repo_root)
+    except (BundleTemplateError, UpgradeApplyError):
+        return None
+    return text if "sha256:" + sha256_bytes(text.encode("utf-8")) == recorded_hash else None
+
+
+def _edits_shown(installed: Optional[str], live: str, limit: int = 5) -> List[str]:
+    """The operator's own changes to one file, short enough to decide on."""
+    if installed is None:
+        return ["(what was changed cannot be shown for this file)"]
+    old, new = installed.splitlines(), live.splitlines()
+    added, removed = [], 0
+    for op, a0, a1, b0, b1 in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+        if op != "equal":
+            added += [line.strip()[:120] for line in new[b0:b1] if line.strip()]
+            removed += a1 - a0 if op == "delete" else 0
+    out = [f"changed to: {line}" for line in added[:limit]]
+    if len(added) > limit:
+        out.append(f"and {len(added) - limit} more changed line(s)")
+    if removed:
+        out.append(f"{removed} line(s) taken out")
+    return out or ["only blank lines or spacing changed"]
+
+
+def _needs_ok_message(needs_ok: List[Tuple[str, Optional[str], str]]) -> str:
+    """Why the upgrade stopped, in a form the operator can answer.
+
+    Names EVERY file and what was changed in it: a refusal that names one file at a time, or
+    none of the edits, asks for a yes nobody can give knowingly."""
+    lines = ["this update would replace file(s) that have been edited in this project. "
+             "None of your files were changed.", ""]
+    for rel, installed, live in sorted(needs_ok, key=lambda x: x[0]):
+        lines.append(f"  - {rel}")
+        lines += [f"      {line}" for line in _edits_shown(installed, live)]
+    lines += ["", "Show this list to the person whose project it is and let them decide. If they "
+                  "agree to replace all of these, run the same command again with --ack added. "
+                  "Their versions are backed up first."]
+    return "\n".join(lines)
 
 
 def _auto_merge_enabled(migration: Dict[str, Any], current_version: str, target_version: str) -> bool:

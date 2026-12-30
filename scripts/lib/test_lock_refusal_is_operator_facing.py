@@ -53,7 +53,7 @@ def _loadable_manifest(base):
 
 def _args(base, **over):
     ns = argparse.Namespace(
-        to="v0.6.2", apply=True, plan_only=False, json=False,
+        ack=False, to="v0.6.2", apply=True, plan_only=False, json=False,
         manifest_path=str(base.operator / ".wizard" / "manifest.json"),
         registry_path=str(base.toolkit / "registry" / "foundation-bundles.json"),
         toolkit_dir=str(base.toolkit), operator_dir=str(base.operator),
