@@ -1,0 +1,583 @@
+_note: 'Migration manifest for foundation bundle v0.27.0. Minor-additive over v0.26.0. One entry per supported
+  `from:` version -- 24 of them -- because upgrade resolution matches `from:` against the deployed version
+  DIRECTLY with no multi-hop chaining, so an omitted version is unreachable in one step. `artifact_notes`
+  are keyed by the artifact relpath in system-artifacts.json and each is an OBJECT carrying `benefit`:
+  the consumer reads a note only as `isinstance(note, dict) and note.get(''benefit'')`, so a bare string
+  silently degrades to a generated sentence.'
+artifact_notes:
+  .claude/settings.json:
+    benefit: Three permission rules that were never matched are gone, so the warnings at the start of
+      every session stop. The three rules that do the protecting are unchanged.
+  CLAUDE.md:
+    benefit: Your project's session-start instructions now say to name anything switched off or accepted
+      by your own decision whenever they report that all is well, to show you both of your answers when
+      two opposite ones are on file, and never to pick between them for you.
+  agents/lib/external_write/_ext_write_state.py:
+    benefit: 'Wording only: describes how items that are not holding anything back are now named beside
+      an all-clear.'
+  agents/lib/external_write/acceptance_ceremony.py:
+    benefit: The record of what switching a capability on was authorised against now also states that
+      a capability's step must have been recorded as provided before a trial can happen, so the consent
+      record and the check that precedes it describe the same requirement.
+  agents/lib/external_write/acceptance_repudiation.py:
+    benefit: 'New file. Gives you a sanctioned way to mark a recorded acceptance repudiated. Doing so
+      switches that capability back off and queues it for a fresh trial: a repudiation that left live
+      permission standing would be worse than none at all.'
+  agents/lib/external_write/adapter_registry.py:
+    benefit: Loading your connectors can itself fail, and that failure is now reported as itself rather
+      than as an absent connector -- two different facts that send you to two different fixes. An empty
+      connector list and an unbuilt capability no longer share one sentence.
+  agents/lib/external_write/adapters.py:
+    benefit: The declared outside system is carried through to the point where a real change is made,
+      so the last check before a write sees the capability's own declaration rather than a value supplied
+      alongside the request.
+  agents/lib/external_write/adapters_gmail.py:
+    benefit: 'Records, for each kind of operation this adapter performs, whether its undo puts things
+      back to an exact earlier state. Two kinds are declared and one is deliberately left undeclared,
+      with the reason written next to it: leaving it undeclared means it is refused a trial, which is
+      the safe outcome, and declaring it falsely would be a false statement at the point that authorises
+      a real write.'
+  agents/lib/external_write/capability_health.py:
+    benefit: The health report no longer says both 'settled' and 'needs attention' about the same capability.
+      It can also say nothing needs you when the only things off or flagged are ones you have already
+      decided about, and it names them when it does.
+  agents/lib/external_write/capability_invariants.py:
+    benefit: 'Adds one more question before a capability may be tried out: has this project recorded that
+      the capability provides the step the project calls to work out what to change. It reads that record
+      and decides nothing itself. Nothing recorded, a record that cannot be read, one that is damaged,
+      one that no longer matches the code on disk, and one that does not name this capability are five
+      separate answers with five separate fix steps, and none of them is a pass. Its message for a paused
+      capability also stops welding two facts into one sentence.'
+  agents/lib/external_write/capability_keep_disabled.py:
+    benefit: You can still choose to leave a capability off after asking for it back. If an opposite answer
+      of yours is on file, recording this one now says it is not settled yet and shows you how to settle
+      it.
+  agents/lib/external_write/capability_reapproval.py:
+    benefit: If an earlier decision to leave a capability off is on file, asking for it back now tells
+      you so and shows you how to settle which answer stands.
+  agents/lib/external_write/capability_registration.py:
+    benefit: A capability now declares which outside system it works on, in its own module, so the check
+      that a write is going where the approval allows reads the capability's own statement rather than
+      the operation's.
+  agents/lib/external_write/capability_runner.py:
+    benefit: The file that runs your capabilities now declares what a capability must provide -- including
+      the shape of the call -- and binds to that declaration instead of looking the name up separately
+      in one function. Naming the symbol alone was measured insufficient. One declaration, one reader;
+      a second, undeclared lookup fails a build check rather than quietly working.
+  agents/lib/external_write/command_manifest.py:
+    benefit: Carries the new decide-to-leave-it-off command and the re-run of the compatibility check,
+      so every message that names a way out takes the wording from the one place those commands are defined.
+      A repair a message names can no longer drift from the command that performs it.
+  agents/lib/external_write/contracts.py:
+    benefit: Each named operation can now record which capability it belongs to, so an approval and the
+      operation it covers can be matched on a declared fact rather than on a name that happens to look
+      right.
+  agents/lib/external_write/copy_run_proof.py:
+    benefit: The proof produced by running an operation on a copy now carries the declared identity through,
+      so the proof and the approval it supports refer to the same capability by the same fact.
+  agents/lib/external_write/coverage_gate.py:
+    benefit: The build-time check that every write-shaped operation is covered by a declaration now describes
+      and performs its single join in terms of the capability's identity, matching the runtime.
+  agents/lib/external_write/durable_write.py:
+    benefit: Records your system writes about safety and approvals are now flushed all the way to disk
+      before they are treated as written. Previously a record could be reported as saved while still sitting
+      in memory, so an unexpected shutdown at the wrong moment could lose it. Nothing you do changes;
+      the records that protect you are simply harder to lose.
+  agents/lib/external_write/hold_classification.py:
+    benefit: 'When a capability is switched off, your system now works out WHY from that capability''s
+      own pause record rather than from a related to-do item that happens to mention it. This matters
+      because the two reasons need different answers from you: a capability whose code needs repair should
+      not be offered the quick path that only re-earns your approval. Where the reason genuinely cannot
+      be established, it says so and holds, rather than guessing the answer that would let it proceed.'
+  agents/lib/external_write/hold_ledger.py:
+    benefit: Your system now keeps ONE durable record of what is currently holding each capability back,
+      instead of working it out afresh from two places that could disagree. The practical difference is
+      that 'this capability is switched off' and 'why it is switched off' are now the same answer, written
+      down once, rather than two answers that could drift apart.
+  agents/lib/external_write/lifecycle_lock.py:
+    benefit: Two things happening at once -- a status check while an approval is being recorded, for instance
+      -- can no longer interleave in a way that leaves your system's records half written. This closes
+      a specific timing problem that was reproduced rather than guessed at.
+  agents/lib/external_write/lifecycle_state.py:
+    benefit: The part of your system that keeps each capability's status in step now takes 'why is this
+      held back' from the capability's own pause record, and will not quietly downgrade a held-for-repair
+      capability to one that merely needs re-approving. A reason that cannot be established holds rather
+      than resolving itself in the permissive direction.
+  agents/lib/external_write/lifecycle_test_fixtures.py:
+    benefit: 'The built-in self-check scenarios your system uses to prove its own safety machinery works
+      now cover the new pause-record handling. This is internal scaffolding: it changes nothing you interact
+      with, and exists so the checks that protect you are themselves checked.'
+  agents/lib/external_write/operator_acceptance.py:
+    benefit: Which states allow you to acknowledge a risk is now an explicit list of the states that qualify,
+      instead of a list of the ones that do not. A state added later therefore cannot become acknowledgeable
+      just by not being excluded.
+  agents/lib/external_write/operator_decision_log.py:
+    benefit: 'If two opposite answers of yours are on file for one capability, you can now settle it:
+      you are shown both, with a complete command for each, and your choice is recorded in your own words.
+      A newer answer from you always reopens the question.'
+  agents/lib/external_write/proof_hash.py:
+    benefit: The fingerprint that ties an accepted proof to the exact rules it was accepted under now
+      includes the declared identity, so a change to which capability an operation belongs to invalidates
+      the old acceptance instead of silently carrying it forward.
+  agents/lib/external_write/run_envelope.py:
+    benefit: The reader that lists approved runs can now tell a run record that is ABSENT from one it
+      cannot READ, and names every entry it could not read instead of quietly dropping it -- so an unreadable
+      folder can no longer be reported as "no runs in progress". Setting allowance aside for a run is
+      one step rather than two.
+  agents/lib/external_write/scan.py:
+    benefit: Adds two build-time checks. One flags a file that hard-codes your own confirmation instead
+      of asking you. The other flags a repair instruction written by hand into the surface that displays
+      it, rather than coming from the single place those instructions are defined -- which is how two
+      surfaces came to tell you different things about the same problem.
+  agents/lib/external_write/standing_automation.py:
+    benefit: A scheduled job now carries the running capability's declared outside system into the same
+      check every other write goes through.
+  agents/lib/external_write/state_actions.py:
+    benefit: Records the decide-to-leave-it-off action durably, so what you decided survives the session
+      it was decided in, and reports what it found rather than assuming a clean read.
+  agents/lib/external_write/suppressed_invocation.py:
+    benefit: New file. Records the moment a paused wrapper's guard stops a scheduled run, so a job that
+      has quietly stopped producing output becomes visible. This records the guard STOPPING a run; it
+      does not detect a guard that fails to stop one.
+  agents/lib/external_write/trial_eligibility.py:
+    benefit: The preflight that decides whether one operation may be trialled at all now checks more of
+      what the adapter has actually declared about putting things back, and refuses anything it cannot
+      establish -- nothing becomes trial-eligible by not being mentioned.
+  agents/lib/external_write/trial_executor.py:
+    benefit: A trial's undo-and-put-back target is now established through the protocol rather than accepted
+      as a label, so a trial cannot be impersonated by an ordinary write naming the same thing. Also carries
+      the compatibility record's own vocabulary through to the point where a trial is refused.
+  agents/lib/external_write/trial_journal.py:
+    benefit: The journal a trial writes is now reached through the authorisation it belongs to, which
+      is what makes a granted permission usable once and once only. No second store was added for it.
+  agents/lib/external_write/trial_recovery.py:
+    benefit: New file. The one place a unit left needing recovery can be cleared, and only after the system
+      has looked at the state the unit was actually left in rather than assuming it.
+  agents/lib/external_write/write_authorization.py:
+    benefit: 'The undo-and-put-back step is now a protocol rather than a label. An ordinary live write
+      that named it used to be allowed through carrying none of a trial''s records or obligations; that
+      is now refused. A granted permission is also good for one attempt only: it carries an identity your
+      project mints, it is used up against a record on disk, and no ready-to-run plan reaches the ordinary
+      executor on its own.'
+  agents/lib/external_write/write_gate.py:
+    benefit: The check that stands in front of every outside write now reads a paused capability's own
+      pause record, including the details recorded when the pause was created. That is what lets your
+      system tell a capability needing repair apart from one merely awaiting your approval again, instead
+      of treating both the same way.
+  agents/lib/external_write/writer_ack_store.py:
+    benefit: 'Wording only: describes how a risk you have accepted is now named beside an all-clear rather
+      than preventing one.'
+  agents/lib/external_write/writer_commands.py:
+    benefit: New file. The commands offered for writer states, separated out as part of the same layering.
+      No change on its own to what your system does.
+  agents/lib/external_write/writer_state_core.py:
+    benefit: 'Before calling a flagged test file unused, your system now also looks for anything in your
+      project that could run it: shell scripts, scheduled jobs, session hooks, and any program that runs
+      tests. If one is found, the file is treated as in use.'
+  agents/lib/external_write/zones.py:
+    benefit: The zone rules recognise the new decided-off record as project state your system writes,
+      so recording your decision is not mistaken for an unsanctioned write.
+  operating_discipline.md:
+    benefit: Your project's operating rules now say that a switched-off capability has two honest ways
+      out, and that your system should lead with whichever one fits what you actually want -- getting
+      it back, or recording that you want it left off. It also says your assistant must pass through the
+      exact ready-to-run command your system produces, rather than describing it or composing its own.
+  wizard/skills/add-capability.md:
+    benefit: Before anything on the waiting list is raised with you, the list is now checked against the
+      health report, because an entry stays on that list after you have decided to leave the capability
+      off -- the entry is the record of why it is off, and removing it would switch the capability back
+      on.
+  wizard/skills/orientation.md:
+    benefit: Orientation now names what you have switched off or accepted alongside any all-clear, instead
+      of treating those as problems, and does not ask again about something you have already answered.
+  wizard/skills/rebuild-paused-capability.md:
+    benefit: The rebuild flow now checks whether an entry is still outstanding before treating it as work,
+      and states plainly that a withdrawn approval reports no fault and calls for no repair -- the trial
+      is what settles where the code stands.
+migrations:
+- breaking_changes_summary: ''
+  class: minor_additive
+  from: v0.26.0
+  migration_steps: 1. Run the update check (it reports what's new + the recommendation). 2. On the operator's
+    yes, the assistant applies it ("${WIZARD_HOME:-$HOME/agent-wizard}/scripts/wizard" self-upgrade --to
+    v0.27.0 --apply). 3. A backup is taken first; the operator's own data, rules, credentials, and logs
+    are never touched.
+  notes: 'Minor-additive release to v0.27.0. This release is about your own answers. If you had given
+    two opposite answers about a switched-off capability, your system noticed but gave you no way to settle
+    it: the command it printed could not run. It now shows you both answers with their dates and a working
+    command for each, and you say which one stands. It never picks for you. Your system may also say ''nothing
+    needs you'' again when the only things off are ones you chose to leave off, and it names them when
+    it does. The three warnings about permission rules at the start of every session stop. Nothing is
+    switched on by this update, and your data, rules, credentials, logs and approvals are not touched.'
+- breaking_changes_summary: ''
+  class: minor_additive
+  from: v0.25.0
+  migration_steps: 1. Run the update check (it reports what's new + the recommendation). 2. On the operator's
+    yes, the assistant applies it ("${WIZARD_HOME:-$HOME/agent-wizard}/scripts/wizard" self-upgrade --to
+    v0.27.0 --apply). 3. A backup is taken first; the operator's own data, rules, credentials, and logs
+    are never touched.
+  notes: 'Minor-additive release to v0.27.0. This release is about your own answers. If you had given
+    two opposite answers about a switched-off capability, your system noticed but gave you no way to settle
+    it: the command it printed could not run. It now shows you both answers with their dates and a working
+    command for each, and you say which one stands. It never picks for you. Your system may also say ''nothing
+    needs you'' again when the only things off are ones you chose to leave off, and it names them when
+    it does. The three warnings about permission rules at the start of every session stop. Nothing is
+    switched on by this update, and your data, rules, credentials, logs and approvals are not touched.
+    Because you are updating from an earlier version, you also receive everything released between it
+    and this one; your update summary lists each file and what changed.'
+- breaking_changes_summary: ''
+  class: minor_additive
+  from: v0.24.0
+  migration_steps: 1. Run the update check (it reports what's new + the recommendation). 2. On the operator's
+    yes, the assistant applies it ("${WIZARD_HOME:-$HOME/agent-wizard}/scripts/wizard" self-upgrade --to
+    v0.27.0 --apply). 3. A backup is taken first; the operator's own data, rules, credentials, and logs
+    are never touched.
+  notes: 'Minor-additive release to v0.27.0. This release is about your own answers. If you had given
+    two opposite answers about a switched-off capability, your system noticed but gave you no way to settle
+    it: the command it printed could not run. It now shows you both answers with their dates and a working
+    command for each, and you say which one stands. It never picks for you. Your system may also say ''nothing
+    needs you'' again when the only things off are ones you chose to leave off, and it names them when
+    it does. The three warnings about permission rules at the start of every session stop. Nothing is
+    switched on by this update, and your data, rules, credentials, logs and approvals are not touched.
+    Because you are updating from an earlier version, you also receive everything released between it
+    and this one; your update summary lists each file and what changed.'
+- breaking_changes_summary: ''
+  class: minor_additive
+  from: v0.23.0
+  migration_steps: 1. Run the update check (it reports what's new + the recommendation). 2. On the operator's
+    yes, the assistant applies it ("${WIZARD_HOME:-$HOME/agent-wizard}/scripts/wizard" self-upgrade --to
+    v0.27.0 --apply). 3. A backup is taken first; the operator's own data, rules, credentials, and logs
+    are never touched.
+  notes: 'Minor-additive release to v0.27.0. This release is about your own answers. If you had given
+    two opposite answers about a switched-off capability, your system noticed but gave you no way to settle
+    it: the command it printed could not run. It now shows you both answers with their dates and a working
+    command for each, and you say which one stands. It never picks for you. Your system may also say ''nothing
+    needs you'' again when the only things off are ones you chose to leave off, and it names them when
+    it does. The three warnings about permission rules at the start of every session stop. Nothing is
+    switched on by this update, and your data, rules, credentials, logs and approvals are not touched.
+    Because you are updating from an earlier version, you also receive everything released between it
+    and this one; your update summary lists each file and what changed.'
+- breaking_changes_summary: ''
+  class: minor_additive
+  from: v0.22.0
+  migration_steps: 1. Run the update check (it reports what's new + the recommendation). 2. On the operator's
+    yes, the assistant applies it ("${WIZARD_HOME:-$HOME/agent-wizard}/scripts/wizard" self-upgrade --to
+    v0.27.0 --apply). 3. A backup is taken first; the operator's own data, rules, credentials, and logs
+    are never touched.
+  notes: 'Minor-additive release to v0.27.0. This release is about your own answers. If you had given
+    two opposite answers about a switched-off capability, your system noticed but gave you no way to settle
+    it: the command it printed could not run. It now shows you both answers with their dates and a working
+    command for each, and you say which one stands. It never picks for you. Your system may also say ''nothing
+    needs you'' again when the only things off are ones you chose to leave off, and it names them when
+    it does. The three warnings about permission rules at the start of every session stop. Nothing is
+    switched on by this update, and your data, rules, credentials, logs and approvals are not touched.
+    Because you are updating from an earlier version, you also receive everything released between it
+    and this one; your update summary lists each file and what changed.'
+- breaking_changes_summary: ''
+  class: minor_additive
+  from: v0.21.0
+  migration_steps: 1. Run the update check (it reports what's new + the recommendation). 2. On the operator's
+    yes, the assistant applies it ("${WIZARD_HOME:-$HOME/agent-wizard}/scripts/wizard" self-upgrade --to
+    v0.27.0 --apply). 3. A backup is taken first; the operator's own data, rules, credentials, and logs
+    are never touched.
+  notes: 'Minor-additive release to v0.27.0. This release is about your own answers. If you had given
+    two opposite answers about a switched-off capability, your system noticed but gave you no way to settle
+    it: the command it printed could not run. It now shows you both answers with their dates and a working
+    command for each, and you say which one stands. It never picks for you. Your system may also say ''nothing
+    needs you'' again when the only things off are ones you chose to leave off, and it names them when
+    it does. The three warnings about permission rules at the start of every session stop. Nothing is
+    switched on by this update, and your data, rules, credentials, logs and approvals are not touched.
+    Because you are updating from an earlier version, you also receive everything released between it
+    and this one; your update summary lists each file and what changed.'
+- breaking_changes_summary: ''
+  class: minor_additive
+  from: v0.20.0
+  migration_steps: 1. Run the update check (it reports what's new + the recommendation). 2. On the operator's
+    yes, the assistant applies it ("${WIZARD_HOME:-$HOME/agent-wizard}/scripts/wizard" self-upgrade --to
+    v0.27.0 --apply). 3. A backup is taken first; the operator's own data, rules, credentials, and logs
+    are never touched.
+  notes: 'Minor-additive release to v0.27.0. This release is about your own answers. If you had given
+    two opposite answers about a switched-off capability, your system noticed but gave you no way to settle
+    it: the command it printed could not run. It now shows you both answers with their dates and a working
+    command for each, and you say which one stands. It never picks for you. Your system may also say ''nothing
+    needs you'' again when the only things off are ones you chose to leave off, and it names them when
+    it does. The three warnings about permission rules at the start of every session stop. Nothing is
+    switched on by this update, and your data, rules, credentials, logs and approvals are not touched.
+    Because you are updating from an earlier version, you also receive everything released between it
+    and this one; your update summary lists each file and what changed.'
+- breaking_changes_summary: ''
+  class: minor_additive
+  from: v0.19.0
+  migration_steps: 1. Run the update check (it reports what's new + the recommendation). 2. On the operator's
+    yes, the assistant applies it ("${WIZARD_HOME:-$HOME/agent-wizard}/scripts/wizard" self-upgrade --to
+    v0.27.0 --apply). 3. A backup is taken first; the operator's own data, rules, credentials, and logs
+    are never touched.
+  notes: 'Minor-additive release to v0.27.0. This release is about your own answers. If you had given
+    two opposite answers about a switched-off capability, your system noticed but gave you no way to settle
+    it: the command it printed could not run. It now shows you both answers with their dates and a working
+    command for each, and you say which one stands. It never picks for you. Your system may also say ''nothing
+    needs you'' again when the only things off are ones you chose to leave off, and it names them when
+    it does. The three warnings about permission rules at the start of every session stop. Nothing is
+    switched on by this update, and your data, rules, credentials, logs and approvals are not touched.
+    Because you are updating from an earlier version, you also receive everything released between it
+    and this one; your update summary lists each file and what changed.'
+- breaking_changes_summary: ''
+  class: minor_additive
+  from: v0.18.0
+  migration_steps: 1. Run the update check (it reports what's new + the recommendation). 2. On the operator's
+    yes, the assistant applies it ("${WIZARD_HOME:-$HOME/agent-wizard}/scripts/wizard" self-upgrade --to
+    v0.27.0 --apply). 3. A backup is taken first; the operator's own data, rules, credentials, and logs
+    are never touched.
+  notes: 'Minor-additive release to v0.27.0. This release is about your own answers. If you had given
+    two opposite answers about a switched-off capability, your system noticed but gave you no way to settle
+    it: the command it printed could not run. It now shows you both answers with their dates and a working
+    command for each, and you say which one stands. It never picks for you. Your system may also say ''nothing
+    needs you'' again when the only things off are ones you chose to leave off, and it names them when
+    it does. The three warnings about permission rules at the start of every session stop. Nothing is
+    switched on by this update, and your data, rules, credentials, logs and approvals are not touched.
+    Because you are updating from an earlier version, you also receive everything released between it
+    and this one; your update summary lists each file and what changed.'
+- breaking_changes_summary: ''
+  class: minor_additive
+  from: v0.17.0
+  migration_steps: 1. Run the update check (it reports what's new + the recommendation). 2. On the operator's
+    yes, the assistant applies it ("${WIZARD_HOME:-$HOME/agent-wizard}/scripts/wizard" self-upgrade --to
+    v0.27.0 --apply). 3. A backup is taken first; the operator's own data, rules, credentials, and logs
+    are never touched.
+  notes: 'Minor-additive release to v0.27.0. This release is about your own answers. If you had given
+    two opposite answers about a switched-off capability, your system noticed but gave you no way to settle
+    it: the command it printed could not run. It now shows you both answers with their dates and a working
+    command for each, and you say which one stands. It never picks for you. Your system may also say ''nothing
+    needs you'' again when the only things off are ones you chose to leave off, and it names them when
+    it does. The three warnings about permission rules at the start of every session stop. Nothing is
+    switched on by this update, and your data, rules, credentials, logs and approvals are not touched.
+    Because you are updating from an earlier version, you also receive everything released between it
+    and this one; your update summary lists each file and what changed.'
+- breaking_changes_summary: ''
+  class: minor_additive
+  from: v0.16.0
+  migration_steps: 1. Run the update check (it reports what's new + the recommendation). 2. On the operator's
+    yes, the assistant applies it ("${WIZARD_HOME:-$HOME/agent-wizard}/scripts/wizard" self-upgrade --to
+    v0.27.0 --apply). 3. A backup is taken first; the operator's own data, rules, credentials, and logs
+    are never touched.
+  notes: 'Minor-additive release to v0.27.0. This release is about your own answers. If you had given
+    two opposite answers about a switched-off capability, your system noticed but gave you no way to settle
+    it: the command it printed could not run. It now shows you both answers with their dates and a working
+    command for each, and you say which one stands. It never picks for you. Your system may also say ''nothing
+    needs you'' again when the only things off are ones you chose to leave off, and it names them when
+    it does. The three warnings about permission rules at the start of every session stop. Nothing is
+    switched on by this update, and your data, rules, credentials, logs and approvals are not touched.
+    Because you are updating from an earlier version, you also receive everything released between it
+    and this one; your update summary lists each file and what changed.'
+- breaking_changes_summary: ''
+  class: minor_additive
+  from: v0.15.0
+  migration_steps: 1. Run the update check (it reports what's new + the recommendation). 2. On the operator's
+    yes, the assistant applies it ("${WIZARD_HOME:-$HOME/agent-wizard}/scripts/wizard" self-upgrade --to
+    v0.27.0 --apply). 3. A backup is taken first; the operator's own data, rules, credentials, and logs
+    are never touched.
+  notes: 'Minor-additive release to v0.27.0. This release is about your own answers. If you had given
+    two opposite answers about a switched-off capability, your system noticed but gave you no way to settle
+    it: the command it printed could not run. It now shows you both answers with their dates and a working
+    command for each, and you say which one stands. It never picks for you. Your system may also say ''nothing
+    needs you'' again when the only things off are ones you chose to leave off, and it names them when
+    it does. The three warnings about permission rules at the start of every session stop. Nothing is
+    switched on by this update, and your data, rules, credentials, logs and approvals are not touched.
+    Because you are updating from an earlier version, you also receive everything released between it
+    and this one; your update summary lists each file and what changed.'
+- breaking_changes_summary: ''
+  class: minor_additive
+  from: v0.14.0
+  migration_steps: 1. Run the update check (it reports what's new + the recommendation). 2. On the operator's
+    yes, the assistant applies it ("${WIZARD_HOME:-$HOME/agent-wizard}/scripts/wizard" self-upgrade --to
+    v0.27.0 --apply). 3. A backup is taken first; the operator's own data, rules, credentials, and logs
+    are never touched.
+  notes: 'Minor-additive release to v0.27.0. This release is about your own answers. If you had given
+    two opposite answers about a switched-off capability, your system noticed but gave you no way to settle
+    it: the command it printed could not run. It now shows you both answers with their dates and a working
+    command for each, and you say which one stands. It never picks for you. Your system may also say ''nothing
+    needs you'' again when the only things off are ones you chose to leave off, and it names them when
+    it does. The three warnings about permission rules at the start of every session stop. Nothing is
+    switched on by this update, and your data, rules, credentials, logs and approvals are not touched.
+    Because you are updating from an earlier version, you also receive everything released between it
+    and this one; your update summary lists each file and what changed.'
+- breaking_changes_summary: ''
+  class: minor_additive
+  from: v0.13.1
+  migration_steps: 1. Run the update check (it reports what's new + the recommendation). 2. On the operator's
+    yes, the assistant applies it ("${WIZARD_HOME:-$HOME/agent-wizard}/scripts/wizard" self-upgrade --to
+    v0.27.0 --apply). 3. A backup is taken first; the operator's own data, rules, credentials, and logs
+    are never touched.
+  notes: 'Minor-additive release to v0.27.0. This release is about your own answers. If you had given
+    two opposite answers about a switched-off capability, your system noticed but gave you no way to settle
+    it: the command it printed could not run. It now shows you both answers with their dates and a working
+    command for each, and you say which one stands. It never picks for you. Your system may also say ''nothing
+    needs you'' again when the only things off are ones you chose to leave off, and it names them when
+    it does. The three warnings about permission rules at the start of every session stop. Nothing is
+    switched on by this update, and your data, rules, credentials, logs and approvals are not touched.
+    Because you are updating from an earlier version, you also receive everything released between it
+    and this one; your update summary lists each file and what changed.'
+- breaking_changes_summary: ''
+  class: minor_additive
+  from: v0.13.0
+  migration_steps: 1. Run the update check (it reports what's new + the recommendation). 2. On the operator's
+    yes, the assistant applies it ("${WIZARD_HOME:-$HOME/agent-wizard}/scripts/wizard" self-upgrade --to
+    v0.27.0 --apply). 3. A backup is taken first; the operator's own data, rules, credentials, and logs
+    are never touched.
+  notes: 'Minor-additive release to v0.27.0. This release is about your own answers. If you had given
+    two opposite answers about a switched-off capability, your system noticed but gave you no way to settle
+    it: the command it printed could not run. It now shows you both answers with their dates and a working
+    command for each, and you say which one stands. It never picks for you. Your system may also say ''nothing
+    needs you'' again when the only things off are ones you chose to leave off, and it names them when
+    it does. The three warnings about permission rules at the start of every session stop. Nothing is
+    switched on by this update, and your data, rules, credentials, logs and approvals are not touched.
+    Because you are updating from an earlier version, you also receive everything released between it
+    and this one; your update summary lists each file and what changed.'
+- breaking_changes_summary: ''
+  class: minor_additive
+  from: v0.12.0
+  migration_steps: 1. Run the update check (it reports what's new + the recommendation). 2. On the operator's
+    yes, the assistant applies it ("${WIZARD_HOME:-$HOME/agent-wizard}/scripts/wizard" self-upgrade --to
+    v0.27.0 --apply). 3. A backup is taken first; the operator's own data, rules, credentials, and logs
+    are never touched.
+  notes: 'Minor-additive release to v0.27.0. This release is about your own answers. If you had given
+    two opposite answers about a switched-off capability, your system noticed but gave you no way to settle
+    it: the command it printed could not run. It now shows you both answers with their dates and a working
+    command for each, and you say which one stands. It never picks for you. Your system may also say ''nothing
+    needs you'' again when the only things off are ones you chose to leave off, and it names them when
+    it does. The three warnings about permission rules at the start of every session stop. Nothing is
+    switched on by this update, and your data, rules, credentials, logs and approvals are not touched.
+    Because you are updating from an earlier version, you also receive everything released between it
+    and this one; your update summary lists each file and what changed.'
+- breaking_changes_summary: ''
+  class: minor_additive
+  from: v0.11.0
+  migration_steps: 1. Run the update check (it reports what's new + the recommendation). 2. On the operator's
+    yes, the assistant applies it ("${WIZARD_HOME:-$HOME/agent-wizard}/scripts/wizard" self-upgrade --to
+    v0.27.0 --apply). 3. A backup is taken first; the operator's own data, rules, credentials, and logs
+    are never touched.
+  notes: 'Minor-additive release to v0.27.0. This release is about your own answers. If you had given
+    two opposite answers about a switched-off capability, your system noticed but gave you no way to settle
+    it: the command it printed could not run. It now shows you both answers with their dates and a working
+    command for each, and you say which one stands. It never picks for you. Your system may also say ''nothing
+    needs you'' again when the only things off are ones you chose to leave off, and it names them when
+    it does. The three warnings about permission rules at the start of every session stop. Nothing is
+    switched on by this update, and your data, rules, credentials, logs and approvals are not touched.
+    Because you are updating from an earlier version, you also receive everything released between it
+    and this one; your update summary lists each file and what changed.'
+- breaking_changes_summary: ''
+  class: minor_additive
+  from: v0.10.2
+  migration_steps: 1. Run the update check (it reports what's new + the recommendation). 2. On the operator's
+    yes, the assistant applies it ("${WIZARD_HOME:-$HOME/agent-wizard}/scripts/wizard" self-upgrade --to
+    v0.27.0 --apply). 3. A backup is taken first; the operator's own data, rules, credentials, and logs
+    are never touched.
+  notes: 'Minor-additive release to v0.27.0. This release is about your own answers. If you had given
+    two opposite answers about a switched-off capability, your system noticed but gave you no way to settle
+    it: the command it printed could not run. It now shows you both answers with their dates and a working
+    command for each, and you say which one stands. It never picks for you. Your system may also say ''nothing
+    needs you'' again when the only things off are ones you chose to leave off, and it names them when
+    it does. The three warnings about permission rules at the start of every session stop. Nothing is
+    switched on by this update, and your data, rules, credentials, logs and approvals are not touched.
+    Because you are updating from an earlier version, you also receive everything released between it
+    and this one; your update summary lists each file and what changed.'
+- breaking_changes_summary: ''
+  class: minor_additive
+  from: v0.10.1
+  migration_steps: 1. Run the update check (it reports what's new + the recommendation). 2. On the operator's
+    yes, the assistant applies it ("${WIZARD_HOME:-$HOME/agent-wizard}/scripts/wizard" self-upgrade --to
+    v0.27.0 --apply). 3. A backup is taken first; the operator's own data, rules, credentials, and logs
+    are never touched.
+  notes: 'Minor-additive release to v0.27.0. This release is about your own answers. If you had given
+    two opposite answers about a switched-off capability, your system noticed but gave you no way to settle
+    it: the command it printed could not run. It now shows you both answers with their dates and a working
+    command for each, and you say which one stands. It never picks for you. Your system may also say ''nothing
+    needs you'' again when the only things off are ones you chose to leave off, and it names them when
+    it does. The three warnings about permission rules at the start of every session stop. Nothing is
+    switched on by this update, and your data, rules, credentials, logs and approvals are not touched.
+    Because you are updating from an earlier version, you also receive everything released between it
+    and this one; your update summary lists each file and what changed.'
+- breaking_changes_summary: ''
+  class: minor_additive
+  from: v0.10.0
+  migration_steps: 1. Run the update check (it reports what's new + the recommendation). 2. On the operator's
+    yes, the assistant applies it ("${WIZARD_HOME:-$HOME/agent-wizard}/scripts/wizard" self-upgrade --to
+    v0.27.0 --apply). 3. A backup is taken first; the operator's own data, rules, credentials, and logs
+    are never touched.
+  notes: 'Minor-additive release to v0.27.0. This release is about your own answers. If you had given
+    two opposite answers about a switched-off capability, your system noticed but gave you no way to settle
+    it: the command it printed could not run. It now shows you both answers with their dates and a working
+    command for each, and you say which one stands. It never picks for you. Your system may also say ''nothing
+    needs you'' again when the only things off are ones you chose to leave off, and it names them when
+    it does. The three warnings about permission rules at the start of every session stop. Nothing is
+    switched on by this update, and your data, rules, credentials, logs and approvals are not touched.
+    Because you are updating from an earlier version, you also receive everything released between it
+    and this one; your update summary lists each file and what changed.'
+- breaking_changes_summary: ''
+  class: minor_additive
+  from: v0.9.0
+  migration_steps: 1. Run the update check (it reports what's new + the recommendation). 2. On the operator's
+    yes, the assistant applies it ("${WIZARD_HOME:-$HOME/agent-wizard}/scripts/wizard" self-upgrade --to
+    v0.27.0 --apply). 3. A backup is taken first; the operator's own data, rules, credentials, and logs
+    are never touched.
+  notes: 'Minor-additive release to v0.27.0. This release is about your own answers. If you had given
+    two opposite answers about a switched-off capability, your system noticed but gave you no way to settle
+    it: the command it printed could not run. It now shows you both answers with their dates and a working
+    command for each, and you say which one stands. It never picks for you. Your system may also say ''nothing
+    needs you'' again when the only things off are ones you chose to leave off, and it names them when
+    it does. The three warnings about permission rules at the start of every session stop. Nothing is
+    switched on by this update, and your data, rules, credentials, logs and approvals are not touched.
+    Because you are updating from an earlier version, you also receive everything released between it
+    and this one; your update summary lists each file and what changed.'
+- breaking_changes_summary: ''
+  class: minor_additive
+  from: v0.8.0
+  migration_steps: 1. Run the update check (it reports what's new + the recommendation). 2. On the operator's
+    yes, the assistant applies it ("${WIZARD_HOME:-$HOME/agent-wizard}/scripts/wizard" self-upgrade --to
+    v0.27.0 --apply). 3. A backup is taken first; the operator's own data, rules, credentials, and logs
+    are never touched.
+  notes: 'Minor-additive release to v0.27.0. This release is about your own answers. If you had given
+    two opposite answers about a switched-off capability, your system noticed but gave you no way to settle
+    it: the command it printed could not run. It now shows you both answers with their dates and a working
+    command for each, and you say which one stands. It never picks for you. Your system may also say ''nothing
+    needs you'' again when the only things off are ones you chose to leave off, and it names them when
+    it does. The three warnings about permission rules at the start of every session stop. Nothing is
+    switched on by this update, and your data, rules, credentials, logs and approvals are not touched.
+    Because you are updating from an earlier version, you also receive everything released between it
+    and this one; your update summary lists each file and what changed.'
+- breaking_changes_summary: ''
+  class: minor_additive
+  from: v0.7.0
+  migration_steps: 1. Run the update check (it reports what's new + the recommendation). 2. On the operator's
+    yes, the assistant applies it ("${WIZARD_HOME:-$HOME/agent-wizard}/scripts/wizard" self-upgrade --to
+    v0.27.0 --apply). 3. A backup is taken first; the operator's own data, rules, credentials, and logs
+    are never touched.
+  notes: 'Minor-additive release to v0.27.0. This release is about your own answers. If you had given
+    two opposite answers about a switched-off capability, your system noticed but gave you no way to settle
+    it: the command it printed could not run. It now shows you both answers with their dates and a working
+    command for each, and you say which one stands. It never picks for you. Your system may also say ''nothing
+    needs you'' again when the only things off are ones you chose to leave off, and it names them when
+    it does. The three warnings about permission rules at the start of every session stop. Nothing is
+    switched on by this update, and your data, rules, credentials, logs and approvals are not touched.
+    Because you are updating from an earlier version, you also receive everything released between it
+    and this one; your update summary lists each file and what changed.'
+- breaking_changes_summary: ''
+  class: minor_additive
+  from: v0.6.9
+  migration_steps: 1. Run the update check (it reports what's new + the recommendation). 2. On the operator's
+    yes, the assistant applies it ("${WIZARD_HOME:-$HOME/agent-wizard}/scripts/wizard" self-upgrade --to
+    v0.27.0 --apply). 3. A backup is taken first; the operator's own data, rules, credentials, and logs
+    are never touched.
+  notes: 'Minor-additive release to v0.27.0. This release is about your own answers. If you had given
+    two opposite answers about a switched-off capability, your system noticed but gave you no way to settle
+    it: the command it printed could not run. It now shows you both answers with their dates and a working
+    command for each, and you say which one stands. It never picks for you. Your system may also say ''nothing
+    needs you'' again when the only things off are ones you chose to leave off, and it names them when
+    it does. The three warnings about permission rules at the start of every session stop. Nothing is
+    switched on by this update, and your data, rules, credentials, logs and approvals are not touched.
+    Because you are updating from an earlier version, you also receive everything released between it
+    and this one; your update summary lists each file and what changed.'
+release_classification: minor_additive
+release_date: '2026-12-30'
+schema_version: v1
+target_version: v0.27.0
