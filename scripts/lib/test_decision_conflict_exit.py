@@ -325,7 +325,7 @@ class ADamagedSettlementNeverRevivesTheRejectedAnswer(Base):
         damaged = [{"capability_id": CAP}, "not a record"]
         for key in good[0]:
             damaged.append({k: v for k, v in good[0].items() if k != key})
-            damaged.append(dict(good[0], **{key: 7}))
+            damaged.extend(dict(good[0], **{key: wrong}) for wrong in (7, [], {}, None))
         damaged.append(dict(good[0], chosen_kind="whichever"))
         damaged.append(dict(good[0], keep_disabled_sha256="0" * 64))
         self.assertGreater(len(damaged), 20, "fixture premise")
@@ -333,6 +333,7 @@ class ADamagedSettlementNeverRevivesTheRejectedAnswer(Base):
             with self.subTest(bad=str(bad)[:80]):
                 path.write_text(json.dumps(good + [bad]))
                 self.assertEqual(self.view().status, odl.DECISION_UNREADABLE)
+        self.assertTrue(self.health()["capability_decision"]["read_error"])
 
 
 class AnAnswerIsAnEventNotItsWording(Base):

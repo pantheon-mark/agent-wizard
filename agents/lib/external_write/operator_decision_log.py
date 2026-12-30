@@ -715,7 +715,8 @@ def _is_settlement(record: Any) -> bool:
     if any(_digest_field(record, key) is None for key in (
             "resolution_id", "capability_id", "operator_confirmation", "resolved_at")):
         return False
-    if record.get("chosen_kind") not in _DIRECTIONS:
+    # The type first: a list or object is unhashable, so testing membership with one RAISES.
+    if _digest_field(record, "chosen_kind") not in _DIRECTIONS:
         return False
     return all(
         isinstance(record.get(source), dict)

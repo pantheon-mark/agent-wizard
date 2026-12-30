@@ -359,6 +359,8 @@ _RUNS_TESTS = re.compile(
 
 #: The same question inside Python, where ordinary text is full of file names.
 _RUNNER_WORDS = frozenset({"pytest", "unittest", "nose2", "tox"})
+#: Fixtures for a test runner to read. It imports the framework and starts nothing.
+_TEST_SUPPORT_NAMES = frozenset({"conftest.py"})
 _RUNNER_COMMAND = re.compile(
     r"^\s*(?:pytest|tox|nose2)\b|-m\s+(?:unittest|pytest)\b"
     r"|\bpython3?\s+\S*(?:test_\w+|\w+_test)\.py\b")
@@ -443,7 +445,7 @@ def _referenced_by_live_surface(root: Path, writer_relpath: str) -> bool:
             continue
         if rel_posix == writer_relpath:
             continue
-        if _matches_test_naming(rel_posix):
+        if _matches_test_naming(rel_posix) or p.name in _TEST_SUPPORT_NAMES:
             continue          # a test referencing a test does not make it live
         if "/lib/external_write/" in "/" + rel_posix:
             continue          # the sealed kernel is not an invocation surface
@@ -460,18 +462,24 @@ def _referenced_by_live_surface(root: Path, writer_relpath: str) -> bool:
         # non_live classification -- the same "one bad file bricks everything"
         # fault this machinery exists to fix.
         if (writer_relpath not in text and stem not in text
-                and not _RUNS_TESTS.search(text)):
+                and not _RUNS_TESTS.search(text)
+                and not any(word in text for word in _RUNNER_WORDS)):
             continue
         try:
             tree = ast.parse(text)
         except (SyntaxError, ValueError):
             return True       # mentions it but unparseable -> fail closed.
         for node in ast.walk(tree):
+            # An ordinary program that imports a test framework can run every test in the
+            # project without naming one, so the import itself disqualifies.
             if isinstance(node, ast.Import):
-                if any(a.name.split(".")[-1] == stem for a in node.names):
+                if any(a.name.split(".")[-1] == stem or a.name.split(".")[0] in _RUNNER_WORDS
+                       for a in node.names):
                     return True
             elif isinstance(node, ast.ImportFrom):
                 mod = node.module or ""
+                if not node.level and mod.split(".")[0] in _RUNNER_WORDS:
+                    return True
                 if mod.split(".")[-1] == stem or any(a.name == stem for a in node.names):
                     return True
             elif isinstance(node, ast.Constant) and isinstance(node.value, str):

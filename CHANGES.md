@@ -19,6 +19,19 @@ edited**. Where a later change made one of them untrue, the correction is record
 date it was made and the wording it corrects, so a reader who finds the old sentence can see that
 it has been overtaken rather than discovering it the hard way.
 
+### 2026-12-30 — a project whose switched-off capabilities are all your own decision no longer reads red forever
+
+**Corrects:** the `v0.25.0` and `v0.26.0` entries, which both say a project whose every capability is
+switched off *"reports overall red, permanently"*, and that *"no action you can take clears it."*
+
+**What is true now (from `v0.27.0`).** Once you have decided to leave a capability off, it no longer
+holds the project red. Your system names it whenever it says nothing needs you. A capability that is
+off and still waiting on your decision holds the project red exactly as before.
+
+**Also corrects:** the `v0.26.0` entry's statement that a capability asking to earn your approval back
+*"is no longer offered the 'leave it off' option."* It is offered again, because the conflict that
+choosing it can create is now one you can settle.
+
 ### 2026-08-23 — a capped test on your real data now needs your approval FIRST
 
 **Corrects:** the `v0.10.1` entry of 2026-07-05, which reads *"it can now safely test it two new
@@ -38,6 +51,32 @@ route that was always intended to come first.
 **Why the correction rather than an edit.** The original sentence was true when it was published,
 and this file is the record of what your system told you. Rewriting it would remove the evidence
 that the behaviour changed.
+
+---
+
+## 2026-12-30 — when you have given two opposite answers about a capability, you can now settle it, and a project where nothing needs you can say so (v0.27.0)
+
+**Public-facing change:** This release is about your own answers: letting you settle them, and not raising an alarm over something you have already decided.
+
+- **Two opposite answers can now be settled.** If you asked for a switched-off capability back and later decided to leave it off, or the other way round, your system noticed both and left you stuck. The command it printed to settle it could not run, and one part of its report said the matter was settled while another said it was not. You are now shown both of your answers, with their dates and your own words, and a complete command for each. You choose which one stands.
+- **It never chooses for you.** Your system shows you which answer came later. It does not assume the later one is what you meant. If you answer again afterwards, the question reopens.
+- **You can still change your mind after asking for something back.** Asking for a capability back used to take away the choice to leave it off. That choice stays available, and taking it asks you to confirm once.
+- **Recording an answer no longer claims more than it did.** If an opposite answer is on file, or your system cannot confirm which answer stands, it now says so instead of telling you the matter is settled.
+- **Your system can say that nothing needs you.** A project could read red forever over things you had already dealt with: a capability you chose to leave off, a file whose risk you accepted, or a test file with nothing found that runs it. Those no longer hold it red, and it names every one of them each time it says nothing needs you. Anything still waiting on you, and anything it cannot read, holds it red as before.
+- **A stricter check before calling a test file unused.** Your system now also looks for scripts, scheduled jobs, session hooks and programs in your project that could run it.
+- **Three warnings at the start of every session are gone.** Three permission rules were written in a form that is never matched. They protected nothing, and the three rules that do the protecting are unchanged.
+- **A claim about your update source now matches the protection.** Your assistant's file-editing tools are blocked from changing where your updates come from. That does not cover a command run in a shell, and the guide now says so and tells you to decline one.
+
+**Still open, said rather than implied closed:**
+
+- **This release does not switch anything on.** The supervised test run needed to earn an approval back is still not available. If you ask for a capability back, your answer is recorded and the capability stays off.
+- **The note inside an existing project's update-source file keeps its old wording,** because an update never rewrites that file. The guide beside it is updated.
+- **Your system can only look for what runs a test file inside your project.** Something outside the project that runs one is not visible to it, so it reports what it found and does not promise that nothing could.
+- **Your update may report "partly applied".** Your system never overwrites records or files that are yours, and it reports the update as partly applied when it leaves one alone. It names each one.
+
+This is a safety fix (`v0.27.0`, minor-additive, operator-explicit as always). Foundation documents are byte-identical to `v0.26.0`. Enforcement ceiling unchanged: build-time checks plus your own approval, never a runtime sandbox. A backup is taken before anything is written, and your data, rules, credentials, logs and approvals are not touched.
+
+`Source-Meta-Commit:` `pending` (private build repo; merge `pending`) · public repo commit `pending`
 
 ---
 

@@ -420,6 +420,9 @@ class ATestSomethingRunsIsNotUnusedTests(unittest.TestCase):
         self.assertEqual(self._state(files={
             "start-session.sh": "#!/bin/bash\n# runs pytest? no\nclaude --model x\n",
             "agents/cron/cron_config.md": "| nightly | bash scripts/nightly.sh |\n",
+            "agents/conftest.py": "import pytest\n",
+            "agents/inbox/test_other.py": "import unittest\nunittest.main()\n",
+            "agents/notes.py": '"""Checked by a pytest suite; see the unittest docs."""\n',
             "scripts/nightly.sh": "python3 agents/upkeep/runner.py\n",
             ".venv/bin/activate.sh": "pytest\n",
             ".wizard/backups/old/nightly.sh": "pytest\n",
@@ -437,7 +440,12 @@ class ATestSomethingRunsIsNotUnusedTests(unittest.TestCase):
                 (".claude/settings.json", '{"hooks": {"x": "pytest -q"}}'),
                 ("agents/cron/cron_config.md", "| nightly | python3 -m pytest agents |\n"),
                 ("agents/jobs.py", "import subprocess\nsubprocess.run(['pytest', '-q'])\n"),
-                ("agents/jobs.py", "import os\nos.system('python3 -m unittest discover')\n")):
+                ("agents/jobs.py", "import os\nos.system('python3 -m unittest discover')\n"),
+                ("agents/jobs.py", "import pytest\npytest.main(['agents'])\n"),
+                ("agents/jobs.py", "import pytest as p\np.main()\n"),
+                ("agents/jobs.py", "from pytest import main\nmain()\n"),
+                ("agents/jobs.py", "import unittest\nunittest.main(module=None)\n"),
+                ("agents/jobs.py", "from unittest import TestLoader\nTestLoader()\n")):
             with self.subTest(relpath=relpath, text=text):
                 self.assertEqual(self._state(files={relpath: text}),
                                  ews.WriterState.BLOCKING_LIVE_ENABLE)
