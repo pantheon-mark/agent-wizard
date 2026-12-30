@@ -54,6 +54,31 @@ that the behaviour changed.
 
 ---
 
+## 2026-12-30 — your system moves to the current Claude models, and your agents move with it (v0.28.0)
+
+**Public-facing change:** This release is about which Claude models your system runs on.
+
+- **Current models.** Your sessions and your hardest work use Opus 5.6, everyday work uses Sonnet 5.6, and quick jobs use Haiku 5.5. The version before this one still shipped older models.
+- **Your agents now move too.** Each agent has its own start-up script that names a model. Until now an update could change the model your sessions start on, but it left every agent on the model it had the day your project was created, whatever version you updated to. From this version on, an update moves each agent to the current model for the kind of work it does.
+- **This works whatever your agents are called.** Updates recognised agent files by a fixed list of names. If your agents had other names, their scripts and instructions were skipped by every update, and the update still reported that it had been applied. Updates now use the list of agents recorded in your own project, and this one brings any skipped files up to date.
+- **An agent you have removed stays removed.** If you had deleted an agent's files, an update could refuse to run at all and offer you no way past it. It now leaves the agent out, says which files are missing, and carries on.
+- **If you changed a model yourself, you are asked first.** The update stops, names the file, and changes nothing until you confirm by adding `--ack`. Your version is backed up before it is replaced.
+- **A check now stands behind this.** A new version can no longer be published until its models have been confirmed as current within the last week.
+
+**Before you update:** keep Claude Code itself up to date by running `claude update`. Older versions do not know these models. Some run Opus 5.6 with a much smaller working memory than it really has.
+
+**Still open, said rather than implied closed:**
+
+- **A scheduled job you have already set up keeps its old model.** The update corrects the scheduled command shown in `agents/cron/cron_config.md` and saves it for you to look at. It cannot change the job on your computer. Ask your assistant to update the job if you have one.
+- **Your update may report "partly applied".** Your system never overwrites records or files that are yours, and it reports the update as partly applied when it leaves one alone. It names each one.
+- **An agent you added yourself after setup is not covered.** Updates know the agents recorded when your project was created. Change the model in the script of any agent you added later.
+
+This is a reliability fix (`v0.28.0`, minor-additive, operator-explicit as always). Foundation documents are byte-identical to `v0.27.0`. Enforcement ceiling unchanged: build-time checks plus your own approval, never a runtime sandbox. A backup is taken before anything is written, and your data, rules, credentials, logs and approvals are not touched.
+
+`Source-Meta-Commit:` `PENDING` (private build repo) · public repo commit `PENDING`
+
+---
+
 ## 2026-12-30 — the files an update leaves for you to look at are now safe to act on (update tool only; no new version)
 
 **Public-facing change:** When an update keeps your version of a file, it saves the new version in a review folder. Two things about that folder were wrong.

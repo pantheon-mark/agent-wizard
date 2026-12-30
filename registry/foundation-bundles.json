@@ -474,6 +474,19 @@
       "safety_class": "safety_fix",
       "source_commit": "b342aa34c161b97f4488eed7b17c027fcecd38a6",
       "status": "prerelease"
+    },
+    {
+      "bundle_manifest_sha256": "sha256:9d09af7741ac1a17fa69ebed26b28ae42c9be5fc08c89d2ec7fcc97e0f7d5e5a",
+      "bundle_tree_sha256": "sha256:1659fab7934fb194b945c5c84ba13506881ef40603d5e2ac6829fb1979cf9c94",
+      "changelog": "Your system moves to the current Claude models: Opus 5.6 for the hardest work, Sonnet 5.6 for everyday work and Haiku 5.5 for quick jobs. Your agents move too. Until now an update could move the model your sessions start on, but each agent stayed on the model it was given the day your project was created, whatever version you updated to. That is fixed, for the agents in your own project, whatever they are called. If you changed a model by hand in one of these scripts, the update stops and asks before replacing it, and keeps a backup of yours. Nothing is switched on by this update. Your data, rules, credentials, logs and approvals are left as they are.",
+      "foundation_bundle_version": "v0.28.0",
+      "manifest": "foundation-bundles/v0.28.0/manifest.yaml",
+      "path": "foundation-bundles/v0.28.0/",
+      "recommendation_reason": "Your sessions and agents are running on older Claude models, and earlier updates could not move your agents. This update moves all of them to the current models.",
+      "release_date": "2026-12-30",
+      "safety_class": "reliability_fix",
+      "source_commit": "PENDING",
+      "status": "prerelease"
     }
   ],
   "registry_schema_version": "v2",

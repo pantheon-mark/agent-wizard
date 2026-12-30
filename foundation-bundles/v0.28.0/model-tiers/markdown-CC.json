@@ -1,0 +1,11 @@
+{
+  "contract_id": "model-tiers",
+  "contract_version": "model-tiers-v2",
+  "system_shape": "markdown-CC",
+  "maintained_note": "FROZEN once this version is published. Tier->model map for the systems this version builds or upgrades. Contract v2: an upgrade to this version also re-resolves every agent's model from its recorded tier, where v1 replayed the model recorded when the project was created. The ids carry no \"[1m]\" ending: current models use the 1M-token context window under their plain name. A release gate compares this map with a dated record of the current models before the version can be published.",
+  "model_tiers": {
+    "high": "claude-opus-5-6",
+    "standard": "claude-sonnet-5-6",
+    "fast": "claude-haiku-5-5"
+  }
+}
