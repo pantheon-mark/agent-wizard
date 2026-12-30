@@ -485,7 +485,7 @@
       "recommendation_reason": "Your sessions and agents are running on older Claude models, and earlier updates could not move your agents. This update moves all of them to the current models.",
       "release_date": "2026-12-30",
       "safety_class": "reliability_fix",
-      "source_commit": "PENDING",
+      "source_commit": "a5d0f72df3174c65199127d51b77773ccdc3a7b9",
       "status": "prerelease"
     }
   ],
