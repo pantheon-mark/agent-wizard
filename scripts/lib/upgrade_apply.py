@@ -40,6 +40,7 @@ deps; the build-side render-contract validator (which imports PyYAML) is NOT on
 this path — post-validation re-hashes the staged bytes instead.
 """
 
+import difflib
 import json
 import os
 import re
@@ -1172,7 +1173,6 @@ def _replay_conformance_check(
 def _unified_diff(ours: str, theirs: str, relpath: str) -> str:
     """A simple unified diff of ours vs theirs. Uses difflib (stdlib). Never emits
     git conflict markers — this is a side-by-side review aid, not a merge result."""
-    import difflib
     diff = difflib.unified_diff(
         ours.splitlines(keepends=True),
         theirs.splitlines(keepends=True),
@@ -1182,16 +1182,58 @@ def _unified_diff(ours: str, theirs: str, relpath: str) -> str:
     return "".join(diff)
 
 
-_OVERLAY_NOTE = (
-    "# The upgrade did NOT change your file\n"
-    "#\n"
-    "# Your current version of this document was kept exactly as-is. A newer\n"
-    "# version is shown below for reference. If you want any of the new wording,\n"
-    "# copy it from the new version into your file by hand. Nothing here is applied\n"
-    "# automatically. The matching `.diff` file shows what changed line by line.\n"
-    "#\n"
-    "# ---- new version below this line ----\n"
+#: The advice about a review folder, in one file beside the copies it is about. It used to be
+#: written INTO the saved new version, so taking that version put the advice in the operator's own
+#: document -- and the result still did not match the hash the upgrade had recorded for it.
+REVIEW_GUIDE_NAME = "READ_ME_FIRST.md"
+
+_REVIEW_GUIDE_INTRO = (
+    "# Files this update left for you to look at\n"
+    "\n"
+    "Your own version of each file below was kept exactly as it was. Nothing in this folder has\n"
+    "been applied, and nothing here will be unless you ask for it. Leaving them all alone is fine.\n"
+    "\n"
+    "For each file there are three copies: `.new` is the new version and nothing else, `.ours` is\n"
+    "yours as it was when you updated, and `.diff` shows the differences line by line.\n"
+    "\n"
 )
+
+
+def _what_taking_it_whole_would_cost(ours: str, theirs: str) -> str:
+    """One sentence per file, counted from the two versions rather than assumed.
+
+    The same advice cannot serve every file: one new version only adds lines, and another resets
+    settings its owner had filled in. Blank lines are not counted, since nobody wrote anything in
+    them.
+    """
+    mine, new = ours.splitlines(), theirs.splitlines()
+    lost = gained = 0
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(
+            None, mine, new, autojunk=False).get_opcodes():
+        if tag != "equal":
+            lost += sum(1 for line in mine[i1:i2] if line.strip())
+            gained += sum(1 for line in new[j1:j2] if line.strip())
+    if lost:
+        lines = "1 line" if lost == 1 else f"{lost} lines"
+        return (f"the new version would remove or change {lines} of yours, which may include "
+                "settings you filled in. Do not replace your file with it. Copy across only what "
+                "you want, or ask your assistant to go through it with you.")
+    if gained:
+        return ("the new version only adds to yours. Nothing you have would be removed, so you can "
+                "take all of it or any part.")
+    return "only blank lines differ, so there is nothing here you need."
+
+
+def _write_review_guide(review_dir: Path, files: Sequence[tuple]) -> str:
+    """Write the folder's guide for ``files`` (``(relpath, ours, theirs)``). Returns its relpath."""
+    path = review_dir / REVIEW_GUIDE_NAME
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        _REVIEW_GUIDE_INTRO
+        + "".join(f"- `{rel}`: {_what_taking_it_whole_would_cost(ours, theirs)}\n"
+                  for rel, ours, theirs in files),
+        encoding="utf-8")
+    return str(path.relative_to(review_dir.parents[2]))
 
 
 def _write_review_sidecar(
@@ -1199,12 +1241,10 @@ def _write_review_sidecar(
     relpath: str,
     ours: str,
     theirs: str,
-    *,
-    overlay_note: bool,
 ) -> List[str]:
     """Write the review sidecar files for one file. Returns the relpaths written
     (relative to the operator project). Writes:
-      <relpath>.new   — theirs (optionally preceded by a plain-language overlay note)
+      <relpath>.new   — theirs, byte for byte and nothing else (see REVIEW_GUIDE_NAME)
       <relpath>.ours  — the operator's current version (for side-by-side)
       <relpath>.diff  — unified diff ours -> theirs
     Never writes git conflict markers into anything."""
@@ -1213,8 +1253,7 @@ def _write_review_sidecar(
     new_path = base.with_name(base.name + ".new")
     ours_path = base.with_name(base.name + ".ours")
     diff_path = base.with_name(base.name + ".diff")
-    new_body = (_OVERLAY_NOTE + theirs) if overlay_note else theirs
-    new_path.write_text(new_body, encoding="utf-8")
+    new_path.write_text(theirs, encoding="utf-8")
     ours_path.write_text(ours, encoding="utf-8")
     diff_path.write_text(_unified_diff(ours, theirs, relpath), encoding="utf-8")
     proj_root = review_dir.parents[2]  # <proj>/.wizard/upgrade-review/<id> -> <proj>
@@ -1462,7 +1501,7 @@ def apply_upgrade(
 
     # Plan the staged writes: relpath -> bytes-to-write-into-live.
     staged_writes: Dict[str, str] = {}
-    review_writes: List[tuple] = []  # (relpath, ours, theirs, overlay_note)
+    review_writes: List[tuple] = []  # (relpath, ours, theirs)
     frozen_blocks: List[str] = []
 
     for rel, meta in sorted(foundation_entries.items()):
@@ -1538,10 +1577,10 @@ def apply_upgrade(
                     else:
                         note = ("you edited this file; your version was kept and the new "
                                 "version was saved for review")
-                    review_writes.append((rel, live, theirs, True))
+                    review_writes.append((rel, live, theirs))
                     decisions.append(FileDecision(rel, strategy, FILE_REVIEW, drifted, note=note))
         elif strategy == MERGE_STRATEGY_OPERATOR_REVIEW:
-            review_writes.append((rel, live, theirs, False))
+            review_writes.append((rel, live, theirs))
             decisions.append(FileDecision(rel, strategy, FILE_REVIEW, drifted,
                                           note="this file is operator-reviewed; the new version was saved for review and your version kept"))
         elif strategy == MERGE_STRATEGY_WARN_ON_DRIFT:
@@ -1708,11 +1747,11 @@ def apply_upgrade(
             else:
                 # Copy-kind files have no section-merge semantics; route drifted three_way
                 # to the review sidecar (no text structure to auto-merge).
-                review_writes.append((rel, live, theirs_copy, True))
+                review_writes.append((rel, live, theirs_copy))
                 decisions.append(FileDecision(rel, strategy, FILE_REVIEW, drifted,
                                               note="you edited this file; your version was kept and the new version was saved for review"))
         elif strategy == MERGE_STRATEGY_OPERATOR_REVIEW:
-            review_writes.append((rel, live, theirs_copy, False))
+            review_writes.append((rel, live, theirs_copy))
             decisions.append(FileDecision(rel, strategy, FILE_REVIEW, drifted,
                                           note="this file is operator-reviewed; the new version was saved for review and your version kept"))
         elif strategy == MERGE_STRATEGY_WARN_ON_DRIFT:
@@ -1894,10 +1933,10 @@ def apply_upgrade(
                     else:
                         note = ("you edited this file; your version was kept and the new "
                                 "version was saved for review")
-                    review_writes.append((rel, live_ol, theirs_ol, True))
+                    review_writes.append((rel, live_ol, theirs_ol))
                     decisions.append(FileDecision(rel, strategy, FILE_REVIEW, drifted_ol, note=note))
         elif strategy == MERGE_STRATEGY_OPERATOR_REVIEW:
-            review_writes.append((rel, live_ol, theirs_ol, False))
+            review_writes.append((rel, live_ol, theirs_ol))
             decisions.append(FileDecision(rel, strategy, FILE_REVIEW, drifted_ol,
                                           note="this file is operator-reviewed; the new version was saved for review and your version kept"))
         elif strategy == MERGE_STRATEGY_WARN_ON_DRIFT:
@@ -2005,7 +2044,7 @@ def apply_upgrade(
                 # Operator/system annotated it: never clobber. Save the refreshed version to
                 # the review sidecar and leave the live file exactly as-is. Lineage NOT
                 # advanced (the live copy does not descend from the refreshed render).
-                review_writes.append((rel, live_cp, theirs_cp, True))
+                review_writes.append((rel, live_cp, theirs_cp))
                 decisions.append(FileDecision(
                     rel, MERGE_STRATEGY_CONTROL_PLANE_REFRESH, FILE_REVIEW, True,
                     note=("you edited this guidance file; your version was kept and the "
@@ -2107,10 +2146,11 @@ def apply_upgrade(
             # the live relpaths to os.replace into place during commit.
             staging_review_dir = staging / UPGRADE_REVIEW_DIR_REL / upgrade_id
             review_rel_paths: List[str] = []
-            for rel, ours, theirs, overlay in review_writes:
+            for rel, ours, theirs in review_writes:
                 review_rel_paths.extend(
-                    _write_review_sidecar(staging_review_dir, rel, ours, theirs, overlay_note=overlay)
-                )
+                    _write_review_sidecar(staging_review_dir, rel, ours, theirs))
+            if review_writes:
+                review_rel_paths.append(_write_review_guide(staging_review_dir, review_writes))
 
             # All staged + validated. Commit: per-file atomic os.replace of content,
             # then the mode reconcile, THEN sidecars + manifest + history -- so the
@@ -2224,8 +2264,9 @@ def render_apply_result(result: UpgradeApplyResult) -> str:
             lines.append(f"  - {rel}  (see {rel}.new and {rel}.diff)")
         lines.append("")
         lines.append(
-            "Nothing in the review folder is applied automatically. Open each .diff "
-            "to see what changed, then copy anything you want into your own file by hand."
+            f"Nothing in the review folder is applied automatically. Open {REVIEW_GUIDE_NAME} "
+            "there first: for each file it says whether taking the new version would remove "
+            "anything of yours. Then copy across only what you want, by hand."
         )
     if not result.files_written and not result.files_in_review:
         lines.append("No files needed changing for this version.")

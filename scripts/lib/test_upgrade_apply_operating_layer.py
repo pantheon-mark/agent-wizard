@@ -629,7 +629,7 @@ class EditedOperatingMarkdownMergesNotBlocks(unittest.TestCase):
                 self.assertNotIn("<<<<<<<", live,
                                  f"{relpath}: git marker in live file")
 
-                # Review sidecar exists and carries theirs + overlay note.
+                # Review sidecar exists and carries theirs.
                 upgrade_id = f"{self.BASE}-to-{self.TARGET}"
                 review_dir = proj / ".wizard" / "upgrade-review" / upgrade_id
                 new_sidecar = review_dir / (relpath + ".new")

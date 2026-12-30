@@ -54,6 +54,19 @@ that the behaviour changed.
 
 ---
 
+## 2026-12-30 — the files an update leaves for you to look at are now safe to act on (update tool only; no new version)
+
+**Public-facing change:** When an update keeps your version of a file, it saves the new version in a review folder. Two things about that folder were wrong.
+
+- **The saved new version now contains only the new version.** Some of those files opened with an eight-line note inside the file itself. If you copied the file into place, the note went with it, and your system still saw the file as not matching.
+- **The advice now sits beside the files, and is specific to each one.** The folder has a `READ_ME_FIRST.md` that says, for every file, whether taking the whole new version would remove or change anything of yours, and how many lines. This matters most for files holding settings you filled in: the new version of those can carry blanks where your settings are.
+
+This arrives with the update tool itself, so you get it the next time you update; there is nothing separate to install. Folders left by earlier updates are not changed. If you have one, do not replace your file with a saved version whole: look at the `.diff` beside it, or ask your assistant to go through it with you.
+
+`Source-Meta-Commit:` `pending` (private build repo) · public repo commit `pending`
+
+---
+
 ## 2026-12-30 — when you have given two opposite answers about a capability, you can now settle it, and a project where nothing needs you can say so (v0.27.0)
 
 **Public-facing change:** This release is about your own answers: letting you settle them, and not raising an alarm over something you have already decided.

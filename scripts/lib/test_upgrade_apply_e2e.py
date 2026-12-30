@@ -264,10 +264,12 @@ class UpgradeApplyE2E(unittest.TestCase):
         review_dir = proj / ".wizard" / "upgrade-review" / f"{SOURCE_VERSION}-to-{TARGET_VERSION}"
         new_sidecar = review_dir / "vision.md.new"
         self.assertTrue(new_sidecar.exists())
-        # the offered new version carries the additive section + the plain-language overlay note.
+        # the offered new version carries the additive section, and the advice is beside it.
         new_body = new_sidecar.read_text()
         self.assertIn("## Vision Recap", new_body)
-        self.assertIn("did NOT change your file", new_body)
+        self.assertNotIn("did NOT change your file", new_body)
+        guide = (review_dir / "READ_ME_FIRST.md").read_text()
+        self.assertIn("- `vision.md`", guide)
         self.assertNotIn("<<<<<<<", new_body)
 
         # A routed file keeps its prior lineage so it stays ineligible (keeps routing)
@@ -290,6 +292,9 @@ class UpgradeApplyE2E(unittest.TestCase):
         )
         self.assertEqual(nm["managed_files"]["vision.md"]["base_hash"],
                          "sha256:" + sha256_bytes(target_vision.encode("utf-8")))
+        # And that is exactly what was saved for them: taking it whole matches the record.
+        self.assertEqual(nm["managed_files"]["vision.md"]["base_hash"],
+                         "sha256:" + sha256_bytes(new_sidecar.read_bytes()))
 
     def test_next_upgrade_replay_gate_would_pass_after_apply(self):
         """REGRESSION (Finding A A-CORE, stuck-chain). After applying v0.5.0, the
