@@ -472,7 +472,7 @@
       "recommendation_reason": "If your system shows a decision it will not let you settle, or reads red although nothing needs you, this update is what fixes it. It also stops the three permission warnings at the start of every session.",
       "release_date": "2026-12-30",
       "safety_class": "safety_fix",
-      "source_commit": "PENDING",
+      "source_commit": "b342aa34c161b97f4488eed7b17c027fcecd38a6",
       "status": "prerelease"
     }
   ],
