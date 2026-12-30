@@ -498,11 +498,6 @@ def settled_capability_decisions(project_root: str) -> Dict[str, Dict[str, Any]]
 #: surface that records an operator's consent.
 #:
 #: What is NOT here, and why each one is excluded rather than merely absent:
-#:   * a standing re-approval request -- offering the opposite decision to an operator who has
-#:     already asked to earn the capability back is the OTHER HALF of how two opposed records
-#:     came to bind at once. One surface reported the capability off while another cleared its
-#:     marker on the strength of the request, and the offer that produced the first record was
-#:     still being presented to a capability that had made the second.
 #:   * an unresolved conflict -- the offer would settle one direction without resolving the
 #:     conflict the operator was actually asked to settle, and the conflict would vanish
 #:     without them settling it.
@@ -512,6 +507,12 @@ def settled_capability_decisions(project_root: str) -> Dict[str, Dict[str, Any]]
 #: What IS here and might look surprising: a decision that STOPPED BINDING -- the operator
 #: genuinely owes a decision again there, so hiding the offer would hide work rather than prevent
 #: a conflict. Verified reachable through the reader on a real path, not assumed.
+#:
+#: AND A STANDING RE-APPROVAL REQUEST, added 2026-12-30 by the maintainer's decision. It was
+#: excluded because taking the offer leaves two opposed records binding at once, which had no way
+#: out. It has one now, so excluding it only meant that asking for a capability back removed the
+#: operator's ability to change their mind. Taking the offer still produces a CONFLICT the operator
+#: confirms; it is never ordered for them.
 #:
 #: ★ AND ONE MEMBER IS STRUCTURALLY UNREACHABLE THROUGH THE READER THIS FILTER CALLS, WHICH IS
 #: RECORDED RATHER THAN LEFT TO LOOK LIKE COVERAGE. ``not_established`` cannot be returned by
@@ -834,6 +835,7 @@ def _populate_offer_eligible_states() -> None:
         _odl.DECISION_NONE,
         _odl.DECISION_NOT_ESTABLISHED,
         _odl.DECISION_REDECISION_REQUIRED,
+        _odl.DECISION_REAPPROVAL_REQUESTED,
     })
 
 

@@ -29,8 +29,9 @@ The four properties that keep this from being a hole
    file today and quietly change what it does tomorrow -- the same hash-binding
    discipline the migration quarantine already uses.
 3. **Visible.** An accepted entry is still OPEN and still reported by
-   ``capability_health --overall``; ``normal_status_allowed`` stays False. It stops
-   blocking; it does not stop existing. Not blocking never means invisible.
+   ``capability_health --overall``, and is named beside any all-clear in
+   ``settled_exceptions``. It stops blocking; it does not stop existing. Not
+   blocking never means invisible.
 4. **Audited.** The record is a committable JSON artifact under ``security/``,
    carrying who confirmed what, when, and against which violations.
 

@@ -430,15 +430,15 @@ class ConsumerWiringTests(unittest.TestCase):
         status = ch.overall_status(str(self.p.root))
         self.assertFalse(status["open_external_write_bypass"]["blocking"])
 
-    def test_health_still_reports_a_non_live_entry_and_withholds_the_all_clear(self):
-        """Not blocking != invisible. `normal_status_allowed` stays False while
-        ANY open entry exists in any non-resolved state, so the operator is
-        still told about it -- it simply no longer bricks acceptance."""
+    def test_health_still_reports_a_non_live_entry_beside_the_all_clear(self):
+        """Not blocking != invisible. It no longer withholds the all-clear, and the
+        all-clear has to name it, so the operator is still told about it."""
         from external_write import capability_health as ch
         self._non_live_entry()
         status = ch.overall_status(str(self.p.root))
-        self.assertFalse(status["normal_status_allowed"],
-                         "an open non-live entry must still withhold the all-clear")
+        self.assertTrue(status["normal_status_allowed"], status)
+        self.assertIn("agents/inbox/test_inbox_bulk.py",
+                      status["settled_exceptions"]["statement"])
         self.assertIn("agents/inbox/test_inbox_bulk.py",
                       status["open_external_write_bypass"]["writer_relpaths"])
         states = status["open_external_write_bypass"]["writer_states"]

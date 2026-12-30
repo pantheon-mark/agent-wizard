@@ -1481,14 +1481,16 @@ class TheWriterWhoseOnlyExitNoSurfaceNamedTests(unittest.TestCase, _Observing):
         self.assertEqual(store.active_acknowledgements(str(self.project.root)),
                          {})
 
-    def test_the_all_clear_is_withheld_even_after_the_decision_is_recorded(self):
+    def test_the_all_clear_NAMES_an_accepted_risk(self):
         """Not blocking must never mean invisible: an accepted risk stops holding
-        live-enable back and still withholds "everything is running normally"."""
+        live-enable back, and any all-clear has to name it."""
         self.run_command(self.project,
                          _render(_action("record_accepted_risk"), self.subject,
                                  with_confirmation=True))
         status = health.overall_status(str(self.project.root))
-        self.assertFalse(status["normal_status_allowed"], status)
+        self.assertTrue(status["normal_status_allowed"], status)
+        self.assertEqual(status["settled_exceptions"]["accepted_risk"], [self.subject])
+        self.assertIn(self.subject, status["settled_exceptions"]["statement"])
         self.assertIn(self.subject,
                       status["open_external_write_bypass"]["writer_relpaths"])
         self.assertNotIn(

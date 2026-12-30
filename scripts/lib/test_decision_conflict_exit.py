@@ -143,10 +143,12 @@ class ThePrintedCommandRuns(Base):
         self.assertEqual([d["capability_id"] for d in
                           status["capability_decision"]["decided_off"]], [CAP])
 
-    def test_settling_OFF_does_not_claim_the_project_is_running_normally(self):
-        """Deliberate and unchanged: a capability that is off is not running normally."""
+    def test_settling_OFF_leaves_nothing_waiting_and_says_what_is_off(self):
         self.settle(odl.EVENT_KEEP_DISABLED)
-        self.assertFalse(self.health()["normal_status_allowed"])
+        status = self.health()
+        self.assertTrue(status["normal_status_allowed"], status)
+        self.assertEqual(status["settled_exceptions"]["switched_off_by_choice"], [CAP])
+        self.assertIn(CAP, status["settled_exceptions"]["statement"])
 
     def test_choosing_BACK_records_the_request_and_switches_nothing_on(self):
         self.settle(odl.EVENT_BEGIN_REAPPROVAL)
@@ -244,6 +246,64 @@ class ItRefusesRatherThanGuesses(Base):
         status = self.health()
         self.assertTrue(status["capability_decision"]["read_error"])
         self.assertEqual(status["capability_decision"]["decided_off"], [])
+
+
+class AskingForItBackDoesNotTakeAwayTheOtherChoice(Base):
+    """An operator who asked for a capability back was never again shown "leave it off", and the
+    supervised run that getting it back needs does not exist yet -- stuck in both directions."""
+
+    def test_leave_it_off_is_still_offered_and_is_not_called_a_waiting_question(self):
+        self.ask_back()
+        status = self.health()
+        decision = status["capability_decision"]
+        self.assertEqual(decision["pending"], [], "they have answered; nothing is being asked")
+        action = decision["actions"][CAP]
+        self.assertIn(WORDS_BACK, action)
+        self.assertIn("not available yet", action)
+        self.assertEqual(status["paused_capability_exit"]["actions"][CAP], action)
+        [command] = [l for l in action.splitlines() if l.startswith("python3 ")]
+        done = self.sh(self.fill(command, WORDS_OFF))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.view().status, odl.DECISION_CONFLICT,
+                         "two opposite answers are confirmed once, never ordered by the machine")
+
+    def test_the_project_still_does_not_read_as_normal(self):
+        self.ask_back()
+        self.assertFalse(self.health()["normal_status_allowed"])
+
+
+class NothingNeedsYouIsSaidOnlyWhenItIsTrue(Base):
+
+    def test_an_undecided_switched_off_capability_still_withholds_normal(self):
+        status = self.health()
+        self.assertFalse(status["normal_status_allowed"])
+        self.assertEqual(status["settled_exceptions"]["statement"], "")
+
+    def test_an_unsettled_conflict_still_withholds_normal(self):
+        self.make_conflict()
+        self.assertFalse(self.health()["normal_status_allowed"])
+
+    def test_a_SECOND_capability_nobody_decided_about_still_withholds_normal(self):
+        self.leave_off()
+        self.assertTrue(self.health()["normal_status_allowed"], "fixture premise")
+        _fx._write(self.root, "agents/capabilities/other_capability.py",
+                   _fx.CLEAN_SRC.replace("demo", "other"))
+        _fx._write(self.root, _fx.DESCRIPTOR_REL, json.dumps(
+            _fx._descriptor() + [dict(_fx._descriptor()[0], id="other", name="Other")]))
+        for suffix in (".pause", ".json"):
+            _fx._write(self.root, f"{_fx.PAUSED_DIR_REL}/other{suffix}",
+                       json.dumps({"canonical_id": "other", "mechanism_id": "other",
+                                   "paused_op_kinds": ["other.write"]}))
+        status = self.health()
+        self.assertEqual(status["paused_capabilities"], [CAP, "other"], "fixture premise")
+        self.assertFalse(status["normal_status_allowed"])
+        self.assertEqual(status["settled_exceptions"]["statement"], "",
+                         "'Nothing needs you' must not be said while something does")
+
+    def test_a_defect_in_a_decided_off_capability_still_withholds_normal(self):
+        self.leave_off()
+        (self.root / _fx.CAP_RELPATH).write_text("import a_module_that_is_not_there\n")
+        self.assertFalse(self.health()["normal_status_allowed"])
 
 
 class RecordingAnAnswerSaysWhetherItSettledAnything(Base):

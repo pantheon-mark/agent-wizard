@@ -100,6 +100,7 @@ __all__ = [
     "LOG_REL",
     "RESOLUTIONS_REL",
     "conflict_exit_text",
+    "changed_mind_text",
     "unsettled_conflict_text",
     "SCHEMA",
     "EVENT_KEEP_DISABLED",
@@ -478,6 +479,26 @@ def conflict_exit_text(view: "OperatorDecisionView") -> str:
         view.resolution_commands.get(EVENT_BEGIN_REAPPROVAL, "")))
 
 
+def changed_mind_text(view: "OperatorDecisionView", keep_disabled_command: str) -> str:
+    """What the operator is shown while their request to earn an approval back is on file.
+
+    They have ANSWERED, so this is not a question: it says where the request stands, and how to
+    take the other answer if they have changed their mind.
+    """
+    record = view.evidence.get("source_record")
+    record = record if isinstance(record, dict) else {}
+    when = record.get("requested_at") or "an unrecorded date"
+    words = record.get("operator_confirmation") or "(your words were not recorded)"
+    return "\n".join((
+        f"You asked on {when} to start earning {view.capability_id}'s approval back -- "
+        f'"{words}". The supervised test run that needs is not available yet, so it stays '
+        "switched off and there is nothing more for you to do about that request now.",
+        "If you have changed your mind and want it left off for good, run this from your "
+        "project's top folder with your own words in place of the blank. You will be asked to "
+        "confirm once more, because your two answers are opposite:",
+        keep_disabled_command))
+
+
 def _events_for(events: List[Any], capability_id: str) -> List[Dict[str, Any]]:
     return [e for e in events
             if isinstance(e, dict) and e.get("capability_id") == capability_id]
@@ -617,7 +638,9 @@ def _reduce_for_capability(events: List[Any], capability_id: str, envelope_statu
         status=status, capability_id=capability_id, envelope_status=envelope_status,
         retrial_cycle_id=cycle, effective_event_id=head_id, capability_head_event_id=head_id,
         log_head_event_id=log_head,
-        reason="", evidence={"kind": direction})
+        reason="", evidence={"kind": direction, "source_record": {
+            "requested_at": latest.get("at"),
+            "operator_confirmation": latest.get("operator_confirmation")}})
 
 
 def reduce_for(project_root: str, capability_id: str, *,
@@ -771,7 +794,8 @@ def _legacy_projection(project_root: str, capability_id: str) -> OperatorDecisio
             status=DECISION_REAPPROVAL_REQUESTED, capability_id=capability_id,
             envelope_status=STATUS_ABSENT, source=SOURCE_LEGACY,
             evidence={"kind": EVENT_BEGIN_REAPPROVAL,
-                      "source_sha256": _kd.snapshot_digest(ra_record)})
+                      "source_sha256": _kd.snapshot_digest(ra_record),
+                      "source_record": ra_record})
     return OperatorDecisionView(
         status=DECISION_NONE, capability_id=capability_id,
         envelope_status=STATUS_ABSENT, source=SOURCE_LEGACY,

@@ -1247,8 +1247,8 @@ def check_capabilities(project_root: Any) -> List[Dict[str, Any]]:
     or a stale acceptance reads ``"red"`` regardless of the decision, so a decision can never
     mask a defect. It is NOT green (it does not run, and it stays in ``paused_capabilities``)
     and it is NOT counted in ``overall_status``'s ``red_capabilities`` (nothing is waiting on
-    anyone) -- but it still withholds ``normal_status_allowed``, because a capability that is
-    off is not running. See ``HEALTH_OPERATOR_DISABLED``.
+    anyone). It no longer withholds ``normal_status_allowed`` either; it is NAMED beside the
+    all-clear instead (``settled_exceptions``). See ``HEALTH_OPERATOR_DISABLED``.
 
     And EXCEPT for a
     descriptor-only capability_id (no source file) that is an identity TWIN of some OTHER,
@@ -1604,24 +1604,52 @@ def self_heal_and_check(project_root: Any) -> SelfHealOutcome:
     return SelfHealOutcome(records=check_capabilities(root), reconcile=outcome)
 
 
+def _settled_exceptions(*, switched_off: List[str], writer_states: Dict[str, str],
+                        nothing_needed: bool) -> Dict[str, Any]:
+    """Name what is off or accepted, so an all-clear is never silent about it.
+
+    ``statement`` says "Nothing needs you" and is therefore rendered ONLY when that is true.
+    """
+    by_state = {
+        state: sorted(path for path, value in writer_states.items() if value == state)
+        for state in (_ext_write_state.WriterState.ACKNOWLEDGED_RISK,
+                      _ext_write_state.WriterState.NON_LIVE)}
+    accepted = by_state[_ext_write_state.WriterState.ACKNOWLEDGED_RISK]
+    unused = by_state[_ext_write_state.WriterState.NON_LIVE]
+    parts = []
+    if switched_off:
+        parts.append(f"Switched off by your choice: {', '.join(switched_off)}.")
+    if accepted:
+        parts.append(f"Risk you have accepted: {', '.join(accepted)}.")
+    if unused:
+        parts.append("Flagged but not used by anything that runs, so no action needed: "
+                     f"{', '.join(unused)}.")
+    return {
+        "switched_off_by_choice": switched_off,
+        "accepted_risk": accepted,
+        "no_action_needed": unused,
+        "statement": " ".join(["Nothing needs you."] + parts) if nothing_needed and parts else "",
+    }
+
+
 def overall_status(project_root: Any = ".") -> Dict[str, Any]:
     """A typed, below-the-LLM honest-status object for session-start.
 
-    ``normal_status_allowed`` is True ONLY when every capability is green AND no capability
-    is PAUSED AND no run envelope is non-finalized AND (Cut 1.5 / v0.19.0, Task A) there is no
-    OPEN bespoke-writer external-write bypass anywhere in this project AND no trial
-    is interrupted AND nothing is outstanding under ``suppressed_invocations``. The
-    agent may not report "everything is running normally" unless this is True
-    (relay-verbatim convention).
+    ``normal_status_allowed`` is True ONLY when no capability is red AND every PAUSED
+    capability is one the operator has terminally decided to leave off AND no run envelope is
+    non-finalized AND there is no BLOCKING bespoke-writer external-write bypass anywhere in
+    this project AND no trial is interrupted AND nothing is outstanding under
+    ``suppressed_invocations``. The agent may not report "everything is running normally"
+    unless this is True (relay-verbatim convention).
 
-    The paused conjunct is named explicitly because it stopped being implied. It used to
-    follow from "every capability is green"; a capability the operator has terminally decided
-    to leave switched off is now neither green nor counted in ``red_capabilities``, and
-    without this conjunct that produced a green all-clear over a capability that is off. WHAT
-    IS OUTSTANDING and WHAT IS RUNNING are two different questions and this object answers
-    them separately: see ``capability_decision`` for the first and this flag for the second.
+    WHAT IT NO LONGER WITHHOLDS OVER, since 2026-12-30: a capability the operator decided to
+    leave off, a flagged file whose risk they accepted, and a flagged test file nothing uses.
+    Those need nobody, and withholding over them made a project permanently red. They are not
+    silent: ``settled_exceptions`` lists them, and its ``statement`` must be relayed with the
+    all-clear. The paused conjunct stays explicit because a capability decided off is neither
+    green nor in ``red_capabilities``, so an UNDECIDED one must be caught here by name.
 
-    The open-bespoke-writer block is PROJECT-WIDE and attribution-free: any open
+    The bespoke-writer block is PROJECT-WIDE and attribution-free: any BLOCKING
     bespoke-writer migration entry (a hand-rolled write path that bypasses the
     sanctioned, gated write surface, keyed on a relpath-derived mechanism_id and
     thus invisible to the per-capability ``pending_migration`` view above)
@@ -1736,10 +1764,10 @@ def overall_status(project_root: Any = ".") -> Dict[str, Any]:
 
     # (Cut 1.6 / Task 2) Two DIFFERENT questions, deliberately answered separately:
     #   * `blocking` -- does anything hold back live-enable? Keys on the BLOCKING SUBSET.
-    #   * `normal_status_allowed` -- may an agent tell the operator everything is normal? Keys on
-    #     ANY open entry, blocking or not.
+    #   * what is OPEN -- every entry, blocking or not, listed on `writer_relpaths`.
     # Visibility is NOT gated on blocking: a non-live test module or an acknowledged unrepairable
-    # writer stops bricking acceptance but is still named here and still withholds the all-clear.
+    # writer stops bricking acceptance and, since 2026-12-30, stops withholding the all-clear, but
+    # it is still listed here and still NAMED beside the all-clear (`settled_exceptions`).
     # Not blocking must never mean invisible.
     bypass_writer_relpaths: List[str] = []
     bypass_blocking_relpaths: List[str] = []
@@ -1824,7 +1852,6 @@ def overall_status(project_root: Any = ".") -> Dict[str, Any]:
     except _ext_write_state.ExternalWriteStateReadError:
         bypass_read_error = True
     bypass_blocking = bypass_read_error or bool(bypass_blocking_relpaths)
-    any_open_bypass = bypass_read_error or bool(bypass_writer_relpaths)
 
     # ---------------------------------------------------------------------
     # AN INTERRUPTED TRIAL, DISCOVERED FROM DURABLE STATE ALONE
@@ -1926,7 +1953,7 @@ def overall_status(project_root: Any = ".") -> Dict[str, Any]:
     # already covered: a bespoke writer's pause marker is keyed on a relpath-derived
     # mechanism_id, so it is invisible to the per-capability `paused` view above, and
     # once the auto-reap closes its queue entry (the writer's file changed and now
-    # passes the scan) `any_open_bypass` goes quiet -- while the marker, and
+    # passes the scan) the bypass block goes quiet -- while the marker, and
     # therefore the guard, is still in force. That is a green status over a wrapper
     # that is still being stopped.
     #
@@ -2092,6 +2119,13 @@ def overall_status(project_root: Any = ".") -> Dict[str, Any]:
         for _cap_id, _offer in sorted(
                 capability_keep_disabled.pending_capability_decisions(
                     str(project_root)).items()):
+            _view = _decisions.views.get(_cap_id)
+            if (_view is not None and _view.status
+                    == operator_decision_log.DECISION_REAPPROVAL_REQUESTED):
+                # They have answered, so this is not PENDING -- but the other answer stays open.
+                decision_actions[_cap_id] = operator_decision_log.changed_mind_text(
+                    _view, _offer["command"])
+                continue
             decision_pending.append(_cap_id)
             decision_actions[_cap_id] = _offer["command"]
         # An unresolved conflict is a decision the operator OWES, so it belongs on the fields they
@@ -2219,14 +2253,32 @@ def overall_status(project_root: Any = ".") -> Dict[str, Any]:
     # Answering the second question with the first one's answer is what produced a green
     # all-clear over a switched-off capability.
     #
-    # Keyed on `paused` rather than on `operator_disabled_capabilities` deliberately: it states
-    # the invariant the orientation prose states, and it cannot be broken again by some future
-    # health value also dropping out of `red`.
-    normal_ok = ((not red) and (not paused) and (not orphaned) and (not any_open_bypass)
-                 and (not trial_outstanding) and (not suppression_outstanding))
+    # ★ CHANGED 2026-12-30 BY THE MAINTAINER'S DECISION, and the invariant above moved rather than
+    # went away. Withholding this over things the operator had already settled made a real project
+    # permanently red with nothing for anybody to do -- a standing alarm teaches people to stop
+    # reading it. Two conjuncts are narrowed, each onto a decision that ALREADY exists:
+    #   * paused -> paused and NOT terminally decided off by the operator;
+    #   * any open flagged file -> any BLOCKING one, by the same classifier acceptance uses. What
+    #     drops out is a test file nothing uses, and a file whose risk the operator accepted for
+    #     its exact current bytes; an edit voids that and it blocks again.
+    # "Never report all-clear over a switched-off capability" is kept by NAMING it instead:
+    # `settled_exceptions.statement` is non-empty whenever either exception is in play, and the
+    # orientation prose requires it to be relayed. Still keyed on `paused`, so a future health
+    # value dropping out of `red` cannot slip through: it has to be a decision, by name.
+    undecided_paused = [c for c in paused if c not in _settled_ids]
+    normal_ok = ((not red) and (not undecided_paused) and (not orphaned)
+                 and (not bypass_blocking) and (not trial_outstanding)
+                 and (not suppression_outstanding))
+    settled_exceptions = _settled_exceptions(
+        switched_off=[c for c in paused if c in _settled_ids],
+        writer_states=bypass_writer_states, nothing_needed=normal_ok)
     return {
         "overall": "green" if normal_ok else "red",
         "normal_status_allowed": normal_ok,
+        # WHAT IS OFF OR ACCEPTED BY THE OPERATOR'S OWN DECISION. The lists are always populated;
+        # `statement` is the sentence to relay WITH the all-clear, and is empty unless both the
+        # all-clear holds and there is something to name.
+        "settled_exceptions": settled_exceptions,
         # WHETHER THE REPAIR PASS BEFORE THIS READ ACTUALLY RAN. REPORTED, NEVER GATING --
         # deliberately absent from `normal_ok` above, the same posture the composite health
         # verdict has in the completion gate. A skipped pass means another process was

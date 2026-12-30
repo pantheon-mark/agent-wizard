@@ -189,7 +189,7 @@ class WriterAcknowledgementTests(unittest.TestCase):
 
     # ------------------------------------------------------- VISIBLE, not gone
 
-    def test_an_acknowledged_writer_is_still_open_and_still_withholds_the_all_clear(self):
+    def test_an_acknowledged_writer_is_still_open_and_is_named_beside_the_all_clear(self):
         from external_write import capability_health as ch
         ack.acknowledge_writer(self._root(), WRITER, operator_confirmation=CONFIRMATION)
 
@@ -197,8 +197,16 @@ class WriterAcknowledgementTests(unittest.TestCase):
                          "acknowledged is not resolved -- the entry stays open")
         status = ch.overall_status(self._root())
         self.assertFalse(status["open_external_write_bypass"]["blocking"])
-        self.assertFalse(status["normal_status_allowed"],
-                         "an acknowledged risk must still withhold the all-clear")
+        self.assertTrue(status["normal_status_allowed"], status)
+        self.assertIn(WRITER, status["settled_exceptions"]["statement"])
+
+        self.p.write_file(WRITER, _UNREPAIRABLE_SRC + "\n# changed\n")
+        edited = ch.overall_status(self._root())
+        self.assertFalse(edited["normal_status_allowed"],
+                         "an edit voids the acceptance, so the all-clear goes with it")
+        self.assertEqual(edited["settled_exceptions"]["statement"], "")
+        ack.acknowledge_writer(self._root(), WRITER, operator_confirmation=CONFIRMATION)
+        status = ch.overall_status(self._root())
         self.assertEqual(
             status["open_external_write_bypass"]["writer_states"][WRITER],
             ews.WriterState.ACKNOWLEDGED_RISK)

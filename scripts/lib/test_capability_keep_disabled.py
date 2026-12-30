@@ -892,18 +892,24 @@ class TheAllClearIsNeverGivenOverASwitchedOffCapability(unittest.TestCase):
 
     The real-data run could not have caught this: on that estate four open bespoke-writer
     entries hold ``normal_status_allowed`` False for an unrelated reason, so the True case was
-    never exercised there. A fixture reaches it in one line."""
+    never exercised there. A fixture reaches it in one line.
 
-    def test_a_settled_decision_does_not_buy_an_all_clear(self):
+    ★ 2026-12-30, by the maintainer's decision: a DECIDED-off capability no longer withholds the
+    all-clear, because doing so left a real project permanently red with nothing for anyone to do.
+    What the invariant protects is that it is never SILENT, so it must be named beside the
+    all-clear. An UNDECIDED one still withholds it."""
+
+    def test_a_settled_decision_does_not_buy_a_SILENT_all_clear(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = _project(tmp)
             _settle(root)
             status = capability_health.overall_status(str(root))
             self.assertIn(CAP_ID, status["paused_capabilities"])
             self.assertIn(CAP_ID, status["operator_disabled_capabilities"])
-            self.assertFalse(status["normal_status_allowed"],
-                             "a capability that is off is not running normally")
-            self.assertEqual(status["overall"], "red")
+            self.assertTrue(status["normal_status_allowed"], status)
+            self.assertEqual(status["settled_exceptions"]["switched_off_by_choice"], [CAP_ID])
+            self.assertIn(CAP_ID, status["settled_exceptions"]["statement"],
+                          "an all-clear that does not name what is off is the regression")
 
     def test_a_settled_capability_stays_off_when_its_pause_marker_is_GONE(self):
         """★ The verdict must rest on the OPERATOR'S DECISION, never on a marker file.
@@ -1144,8 +1150,11 @@ if __name__ == "__main__":  # pragma: no cover
 
 
 class TheKeepDisabledOfferIsNotPresentedAgainstAStandingOppositeDecision(unittest.TestCase):
-    """The offer to settle a capability OFF must not be handed to an operator who has already
-    asked to earn it back, and must not be a way to sidestep an unresolved conflict.
+    """The offer to settle a capability OFF must not be a way to sidestep an unresolved conflict.
+
+    ★ 2026-12-30, by the maintainer's decision: it IS now offered to an operator who asked to earn
+    the capability back. Withholding it removed their ability to change their mind; the conflict
+    that taking it creates can be settled now, which it could not when this was written.
 
     THIS IS THE OTHER HALF OF HOW BOTH RECORDS CAME TO BIND AT ONCE. One surface reported a
     capability switched off while another cleared its marker on the strength of a re-approval
@@ -1189,11 +1198,12 @@ class TheKeepDisabledOfferIsNotPresentedAgainstAStandingOppositeDecision(unittes
             str(self.root), self._one_raw_offer())
         self.assertEqual(set(kept), {"alpha"})
 
-    def test_the_offer_is_SUPPRESSED_for_a_capability_asking_to_re_approve(self):
+    def test_the_offer_SURVIVES_for_a_capability_asking_to_re_approve(self):
         self._reducer_says(self.odl.DECISION_REAPPROVAL_REQUESTED)
-        kept = self.kd.filter_offers_against_standing_decisions(
-            str(self.root), self._one_raw_offer())
-        self.assertEqual(kept, {})
+        raw = self._one_raw_offer()
+        self.assertTrue(raw, "fixture premise")
+        kept = self.kd.filter_offers_against_standing_decisions(str(self.root), raw)
+        self.assertEqual(set(kept), set(raw))
 
     def test_the_offer_is_SUPPRESSED_while_a_conflict_stands(self):
         """Otherwise the offer is a way to settle one direction without resolving the conflict
@@ -1237,7 +1247,8 @@ class TheKeepDisabledOfferIsNotPresentedAgainstAStandingOppositeDecision(unittes
         """A denylist would make every state invented later eligible by default."""
         eligible = self.kd.OFFER_ELIGIBLE_DECISION_STATES
         self.assertIsInstance(eligible, frozenset)
-        self.assertNotIn(self.odl.DECISION_REAPPROVAL_REQUESTED, eligible)
+        self.assertIn(self.odl.DECISION_REAPPROVAL_REQUESTED, eligible)
+        self.assertNotIn(self.odl.DECISION_KEEP_DISABLED, eligible)
         self.assertNotIn(self.odl.DECISION_CONFLICT, eligible)
         self.assertNotIn(self.odl.DECISION_UNREADABLE, eligible)
 
@@ -1355,9 +1366,9 @@ class TheOfferBUILDERActuallyAPPLIESTheFilter(unittest.TestCase):
         self.assertEqual(set(offers), {"alpha"})
         self.assertTrue(offers["alpha"]["command"], "the offer must carry its paste-ready command")
 
-    def test_the_REAL_producer_SUPPRESSES_the_offer_against_a_standing_reapproval(self):
+    def test_the_REAL_producer_KEEPS_the_offer_against_a_standing_reapproval(self):
         self._reader_says(self.odl.DECISION_REAPPROVAL_REQUESTED)
-        self.assertEqual(self.kd.pending_capability_decisions(str(self.root)), {})
+        self.assertEqual(len(self.kd.pending_capability_decisions(str(self.root))), 1)
 
     def test_the_REAL_producer_SUPPRESSES_the_offer_while_a_conflict_stands(self):
         self._reader_says(self.odl.DECISION_CONFLICT)

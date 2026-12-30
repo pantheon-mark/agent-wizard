@@ -468,7 +468,7 @@ class BlockingSubsetTests(_ls_fixtures._CheckCompletionFixtureMixin, unittest.Te
                 f"a non-live test module must not block completion: {result.operator_message}")
             self.assertNotIn("open_external_write_bypass", result.failed_conjuncts)
 
-    def test_non_live_test_module_is_still_reported_and_withholds_the_all_clear(self):
+    def test_non_live_test_module_is_still_reported_beside_the_all_clear(self):
         """Not blocking must never mean invisible. The operator is still told."""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -478,8 +478,8 @@ class BlockingSubsetTests(_ls_fixtures._CheckCompletionFixtureMixin, unittest.Te
                 _bespoke_entry(writer_relpath=self._NON_LIVE_RELPATH)])
 
             overall = capability_health.overall_status(str(root))
-            self.assertFalse(overall["normal_status_allowed"],
-                             "an open non-live entry must still withhold the all-clear")
+            self.assertTrue(overall["normal_status_allowed"], overall)
+            self.assertIn(self._NON_LIVE_RELPATH, overall["settled_exceptions"]["statement"])
             self.assertFalse(overall["open_external_write_bypass"]["blocking"])
             self.assertIn(self._NON_LIVE_RELPATH,
                           overall["open_external_write_bypass"]["writer_relpaths"])

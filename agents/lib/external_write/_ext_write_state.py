@@ -577,8 +577,8 @@ def blocking_bespoke_writer_migrations(project_root: str) -> List[Dict[str, Any]
 def bespoke_writer_state_report(project_root: str) -> Dict[str, List[Dict[str, Any]]]:
     """Every open bespoke-writer entry bucketed by ``WriterState`` -- the
     visibility surface. Nothing becomes invisible merely because it stopped
-    blocking: a NON_LIVE or ACKNOWLEDGED_RISK entry is still reported, and
-    ``normal_status_allowed`` stays False while any bucket is non-empty."""
+    blocking: a NON_LIVE or ACKNOWLEDGED_RISK entry is still reported here, and is
+    named beside any all-clear (``capability_health``'s ``settled_exceptions``)."""
     acknowledged = _active_acknowledgement_relpaths(project_root)
     report: Dict[str, List[Dict[str, Any]]] = {
         WriterState.BLOCKING_LIVE_ENABLE: [],
