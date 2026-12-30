@@ -19,6 +19,19 @@ edited**. Where a later change made one of them untrue, the correction is record
 date it was made and the wording it corrects, so a reader who finds the old sentence can see that
 it has been overtaken rather than discovering it the hard way.
 
+### 2026-12-30 — the usual update command replaces a start-up script you edited, and does not ask first
+
+**Corrects:** the `v0.28.0` entry, which says that if you changed a model yourself *"you are asked first"* and
+that the update *"changes nothing until you confirm by adding `--ack`."*
+
+**What is true.** That is how `wizard upgrade --apply` behaves. The command your assistant normally uses,
+`wizard self-upgrade --apply`, does not stop. It replaces the start-up scripts you have edited, after saving
+your versions in `.wizard/backups/`, and lists every file it replaced. It has always worked this way; the
+`v0.28.0` entry described it wrongly.
+
+**What to do.** If you have changed one of these scripts for any reason other than its model, ask your
+assistant to show you the preview before updating. The preview names each file you have edited.
+
 ### 2026-12-30 — a project whose switched-off capabilities are all your own decision no longer reads red forever
 
 **Corrects:** the `v0.25.0` and `v0.26.0` entries, which both say a project whose every capability is
@@ -75,7 +88,7 @@ that the behaviour changed.
 
 This is a reliability fix (`v0.28.0`, minor-additive, operator-explicit as always). Foundation documents are byte-identical to `v0.27.0`. Enforcement ceiling unchanged: build-time checks plus your own approval, never a runtime sandbox. A backup is taken before anything is written, and your data, rules, credentials, logs and approvals are not touched.
 
-`Source-Meta-Commit:` `PENDING` (private build repo) · public repo commit `PENDING`
+`Source-Meta-Commit:` `e8e445e` (private build repo; cut `a5d0f72`) · public repo commit `be29028`
 
 ---
 
