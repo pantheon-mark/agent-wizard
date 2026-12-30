@@ -199,7 +199,9 @@ class SettlingOneConflictHidesNothingElse(Base):
         self.assertEqual(status["capability_decision"]["decided_off"], [])
         self.assertEqual(status["capability_decision"]["pending"], [CAP],
                          "a decision owed again must come with a way to make it")
-        done = self.sh(self.fill(status["capability_decision"]["actions"][CAP]))
+        leave_off = [l for l in status["capability_decision"]["actions"][CAP].splitlines()
+                     if kd.KEEP_DISABLED_ENTRYPOINT_REL in l][0]
+        done = self.sh(self.fill(leave_off))
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.view().status, odl.DECISION_KEEP_DISABLED)
 
@@ -306,6 +308,127 @@ class NothingNeedsYouIsSaidOnlyWhenItIsTrue(Base):
         self.assertFalse(self.health()["normal_status_allowed"])
 
 
+class ADamagedSettlementNeverRevivesTheRejectedAnswer(Base):
+    """A settlement is evidence of what an operator said. One that cannot be read as such must
+    refuse, never be skipped past to whatever answer still happens to bind."""
+
+    def _lapse_the_chosen_answer(self):
+        self.settle(odl.EVENT_BEGIN_REAPPROVAL)
+        source = self.root / _fx.CAP_RELPATH
+        source.write_text(source.read_text() + "\n# edited\n")
+        self.assertEqual(self.view().status, odl.DECISION_REDECISION_REQUIRED, "fixture premise")
+
+    def test_every_missing_or_mistyped_field_refuses(self):
+        self._lapse_the_chosen_answer()
+        path = self.root / odl.RESOLUTIONS_REL
+        good = json.loads(path.read_text())
+        damaged = [{"capability_id": CAP}, "not a record"]
+        for key in good[0]:
+            damaged.append({k: v for k, v in good[0].items() if k != key})
+            damaged.append(dict(good[0], **{key: 7}))
+        damaged.append(dict(good[0], chosen_kind="whichever"))
+        damaged.append(dict(good[0], keep_disabled_sha256="0" * 64))
+        self.assertGreater(len(damaged), 20, "fixture premise")
+        for bad in damaged:
+            with self.subTest(bad=str(bad)[:80]):
+                path.write_text(json.dumps(good + [bad]))
+                self.assertEqual(self.view().status, odl.DECISION_UNREADABLE)
+
+
+class AnAnswerIsAnEventNotItsWording(Base):
+
+    def test_the_SAME_words_in_the_SAME_second_are_still_a_new_answer(self):
+        frozen = lambda: "2026-12-30T00:00:00Z"  # noqa: E731
+        self.addCleanup(setattr, kd, "_now_iso_z", kd._now_iso_z)
+        kd._now_iso_z = frozen
+        root = str(self.root)
+
+        def ask():
+            ra.begin_reapproval(root, CAP, decision_ref=self._ref(),
+                                operator_confirmation=WORDS_BACK)
+
+        def off():
+            kd.keep_capability_disabled(root, CAP, decision_ref=self._ref(),
+                                        operator_confirmation=WORDS_OFF)
+
+        for again, chosen in ((ask, odl.EVENT_KEEP_DISABLED), (off, odl.EVENT_BEGIN_REAPPROVAL)):
+            with self.subTest(chosen=chosen):
+                ask()
+                off()
+                view = self.view()
+                odl.resolve_conflict(
+                    root, CAP, chosen_kind=chosen, operator_confirmation=WORDS_SETTLE,
+                    keep_disabled_sha256=view.evidence["keep_disabled_sha256"],
+                    reapproval_sha256=view.evidence["reapproval_sha256"])
+                self.assertNotEqual(self.view().status, odl.DECISION_CONFLICT, "fixture premise")
+                again()
+                self.assertEqual(self.view().status, odl.DECISION_CONFLICT)
+
+
+class OneReportNeverSaysBothThings(Base):
+
+    def test_an_answer_recorded_WHILE_health_runs_cannot_yield_nothing_needs_you(self):
+        self.leave_off()
+        real = capability_health.check_capabilities_with_self_heal
+        real_heal = capability_health.self_heal_and_check
+        done = []
+
+        def after(result):
+            if not done:
+                done.append(1)
+                ra.begin_reapproval(str(self.root), CAP, decision_ref=self._ref(),
+                                    operator_confirmation=WORDS_BACK)
+            return result
+
+        self.addCleanup(setattr, capability_health, "check_capabilities_with_self_heal", real)
+        self.addCleanup(setattr, capability_health, "self_heal_and_check", real_heal)
+        capability_health.check_capabilities_with_self_heal = lambda root: after(real(root))
+        capability_health.self_heal_and_check = lambda root: after(real_heal(root))
+        status = capability_health.overall_status(str(self.root))
+        self.assertTrue(done, "the interleaving never happened, so this proved nothing")
+        self.assertEqual(status["capability_decision"]["pending"], [CAP], "fixture premise")
+        self.assertFalse(status["normal_status_allowed"])
+        self.assertEqual(status["settled_exceptions"]["statement"], "")
+
+    def test_an_unreadable_decision_record_withholds_normal(self):
+        self.settle(odl.EVENT_KEEP_DISABLED)
+        self.assertTrue(self.health()["normal_status_allowed"], "fixture premise")
+        (self.root / odl.RESOLUTIONS_REL).write_text("{not json")
+        self.assertFalse(self.health()["normal_status_allowed"])
+
+    def test_a_decided_off_capability_is_named_even_with_no_pause_marker(self):
+        self.leave_off()
+        for marker in (self.root / _fx.PAUSED_DIR_REL).glob("demo*"):
+            marker.unlink()
+        real = capability_health._attempt_self_heal
+        self.addCleanup(setattr, capability_health, "_attempt_self_heal", real)
+        capability_health._attempt_self_heal = lambda *a, **k: None
+        status = capability_health.overall_status(str(self.root))
+        self.assertEqual(status["operator_disabled_capabilities"], [CAP], "fixture premise")
+        self.assertEqual(status["settled_exceptions"]["switched_off_by_choice"], [CAP])
+        if status["paused_capabilities"] == []:
+            self.assertFalse(status["normal_status_allowed"],
+                             "it is decided off and nothing on disk is holding it off")
+
+
+class ADecisionOwedAgainSaysWhy(Base):
+
+    def test_a_lapsed_answer_explains_itself_and_offers_both_directions(self):
+        self.settle(odl.EVENT_BEGIN_REAPPROVAL)
+        source = self.root / _fx.CAP_RELPATH
+        source.write_text(source.read_text() + "\n# edited\n")
+        action = self.health()["capability_decision"]["actions"][CAP]
+        self.assertIn("no longer applies", action)
+        commands = [l for l in action.splitlines() if l.startswith("python3 ")]
+        self.assertEqual(len(commands), 2)
+        self.assertIn(kd.KEEP_DISABLED_ENTRYPOINT_REL, commands[0])
+        self.assertIn(ra.REAPPROVAL_ENTRYPOINT_REL, commands[1])
+        for command in commands:
+            done = self.sh(command)
+            self.assertIn("still the blank", done.stdout + done.stderr)
+            self.assertNotIn("Traceback", done.stderr)
+
+
 class RecordingAnAnswerSaysWhetherItSettledAnything(Base):
 
     def test_an_unopposed_decision_still_says_it_is_settled(self):
@@ -316,6 +439,15 @@ class RecordingAnAnswerSaysWhetherItSettledAnything(Base):
         said = self.leave_off()
         self.assertNotIn("This is settled", said)
         self.assertIn(odl.RESOLVE_ENTRYPOINT_REL, said)
+
+    def test_an_answer_whose_effect_cannot_be_confirmed_does_not_claim_to_be_settled(self):
+        path = self.root / odl.RESOLUTIONS_REL
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{not json")
+        for said in (self.leave_off(), self.ask_back()):
+            self.assertNotIn("This is settled", said)
+            self.assertNotIn("nothing further for you to do", said)
+            self.assertIn("could not be confirmed", said)
 
     def test_a_request_after_keep_disabled_does_not_claim_nothing_is_left_to_do(self):
         self.leave_off()

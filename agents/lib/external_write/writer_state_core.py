@@ -84,6 +84,8 @@ from __future__ import annotations
 
 import ast
 import json
+import os
+import re
 from pathlib import Path
 from typing import Any, Dict, List, NamedTuple
 
@@ -348,14 +350,57 @@ def _has_test_structure(source_text: str) -> bool:
     return False
 
 
+#: Something that RUNS TESTS, or names a test file to run. Whatever matches could run any test
+#: module in the project, so it disqualifies all of them: which tests a runner collects is its own
+#: configuration, and guessing at that is how an exemption becomes a false claim.
+_RUNS_TESTS = re.compile(
+    r"\bpytest\b|\bnose(?:2|tests)\b|\btox\b|-m\W+(?:string\W+)*unittest\b"
+    r"|\b(?:test_\w+|\w+_test)\.py\b")
+
+#: The same question inside Python, where ordinary text is full of file names.
+_RUNNER_WORDS = frozenset({"pytest", "unittest", "nose2", "tox"})
+_RUNNER_COMMAND = re.compile(
+    r"^\s*(?:pytest|tox|nose2)\b|-m\s+(?:unittest|pytest)\b"
+    r"|\bpython3?\s+\S*(?:test_\w+|\w+_test)\.py\b")
+
+#: Files that START things: shell scripts, scheduler jobs, make targets, session hooks.
+_LAUNCHER_SUFFIXES = (".sh", ".bash", ".zsh", ".command", ".plist", ".mk")
+_LAUNCHER_NAMES = frozenset({"Makefile", "makefile", "crontab", "Procfile"})
+_HOOK_SETTINGS_RELPATHS = (".claude/settings.json", ".claude/settings.local.json")
+
+
+def _launcher_files(root: Path) -> List[Path]:
+    """Every launcher in the project's own tree. ``.wizard`` is excluded: it holds backups of
+    earlier states, and a backup starts nothing. Raises ``OSError`` if the tree cannot be walked."""
+    def refuse(exc: OSError) -> None:
+        raise exc
+
+    found = [root / rel for rel in _HOOK_SETTINGS_RELPATHS if (root / rel).is_file()]
+    for directory, names, files in os.walk(str(root), onerror=refuse):
+        names[:] = [n for n in names if n not in NON_PROJECT_DIRS and n != ".wizard"]
+        found.extend(Path(directory) / f for f in files
+                     if f.endswith(_LAUNCHER_SUFFIXES) or f in _LAUNCHER_NAMES)
+    return found
+
+
+def _without_comment_lines(text: str) -> str:
+    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+
+
 def _referenced_by_live_surface(root: Path, writer_relpath: str) -> bool:
     """Signal 3 of 3 for non_live (inverted): is this writer named by anything
     the running system actually invokes? True DISQUALIFIES non_live.
 
-    Checks the declared invocation surfaces (cron config / roster) and any
-    non-test Python module in the project that names this writer's relpath or
-    module stem. Any read failure returns True (fail-closed: unverifiable means
-    we must not grant the non-blocking classification)."""
+    Checks the declared invocation surfaces (cron config / roster), every
+    launcher in the project (shell scripts, scheduler jobs, make targets,
+    session hooks), and any non-test Python module, for this writer's relpath
+    or module stem -- or for anything that runs tests at all. Any read failure
+    returns True (fail-closed: unverifiable means we must not grant the
+    non-blocking classification).
+
+    BOUND: what a project runs from OUTSIDE its own tree (a person's crontab,
+    another project) is not visible here, so the operator-facing sentence says
+    what was FOUND, never that nothing could run it."""
     stem = Path(writer_relpath).stem
 
     # Declared invocation surfaces are prose/tables, not code -- a textual
@@ -368,8 +413,17 @@ def _referenced_by_live_surface(root: Path, writer_relpath: str) -> bool:
             text = p.read_text(encoding="utf-8")
         except OSError:
             return True
-        if writer_relpath in text or stem in text:
+        if writer_relpath in text or stem in text or _RUNS_TESTS.search(text):
             return True
+
+    # Launchers. A whole-line comment starts nothing, so it is not counted.
+    try:
+        for p in _launcher_files(root):
+            text = _without_comment_lines(p.read_text(encoding="utf-8"))
+            if writer_relpath in text or stem in text or _RUNS_TESTS.search(text):
+                return True
+    except (OSError, UnicodeDecodeError):
+        return True
 
     # Python modules are parsed, never grepped. A COMMENT mentioning the module
     # is NOT an invocation (real estate case: agents/inbox/runner.py carries
@@ -405,7 +459,8 @@ def _referenced_by_live_surface(root: Path, writer_relpath: str) -> bool:
         # Without this, one unparseable file ANYWHERE would disqualify every
         # non_live classification -- the same "one bad file bricks everything"
         # fault this machinery exists to fix.
-        if writer_relpath not in text and stem not in text:
+        if (writer_relpath not in text and stem not in text
+                and not _RUNS_TESTS.search(text)):
             continue
         try:
             tree = ast.parse(text)
@@ -421,6 +476,11 @@ def _referenced_by_live_surface(root: Path, writer_relpath: str) -> bool:
                     return True
             elif isinstance(node, ast.Constant) and isinstance(node.value, str):
                 if writer_relpath in node.value or node.value.strip() == stem:
+                    return True
+                # A test runner, as a command or as one word of an argument list.
+                # Prose is not a command: a docstring that mentions a test does not run it.
+                if node.value.strip() in _RUNNER_WORDS or (
+                        "\n" not in node.value and _RUNNER_COMMAND.search(node.value)):
                     return True
     return False
 

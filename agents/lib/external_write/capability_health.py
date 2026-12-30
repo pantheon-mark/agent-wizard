@@ -1622,7 +1622,7 @@ def _settled_exceptions(*, switched_off: List[str], writer_states: Dict[str, str
     if accepted:
         parts.append(f"Risk you have accepted: {', '.join(accepted)}.")
     if unused:
-        parts.append("Flagged but not used by anything that runs, so no action needed: "
+        parts.append("Flagged test files, with nothing found in this project that runs them: "
                      f"{', '.join(unused)}.")
     return {
         "switched_off_by_choice": switched_off,
@@ -2109,6 +2109,7 @@ def overall_status(project_root: Any = ".") -> Dict[str, Any]:
     decision_actions: Dict[str, str] = {}
     decided_off: List[Dict[str, Any]] = []
     decision_read_error = False
+    decided_off_now: Set[str] = set()
     try:
         # ONE evaluation answers "decided off" and "still owed", through the same reader
         # `_settled_keep_disabled_ids` uses. `decided_off` used to read the keep-disabled store
@@ -2128,6 +2129,11 @@ def overall_status(project_root: Any = ".") -> Dict[str, Any]:
                 continue
             decision_pending.append(_cap_id)
             decision_actions[_cap_id] = _offer["command"]
+            if (_view is not None and _view.status
+                    == operator_decision_log.DECISION_REDECISION_REQUIRED):
+                # They answered once already, so a bare command would look like a new question.
+                decision_actions[_cap_id] = operator_decision_log.decision_owed_again_text(
+                    _view, _offer["decision_ref"], _offer["command"])
         # An unresolved conflict is a decision the operator OWES, so it belongs on the fields they
         # are told to act on. The offers above exclude it on purpose: offering one direction would
         # let the conflict disappear without being settled.
@@ -2136,6 +2142,7 @@ def overall_status(project_root: Any = ".") -> Dict[str, Any]:
                 decision_pending.append(_cap_id)
                 decision_actions[_cap_id] = operator_decision_log.conflict_exit_text(_view)
         decision_pending.sort()
+        decided_off_now = set(_decisions.decided_off_ids)
         _settled_records = capability_keep_disabled.settled_capability_decisions(
             str(project_root))
         for _cap_id in sorted(_decisions.decided_off_ids):
@@ -2151,6 +2158,7 @@ def overall_status(project_root: Any = ".") -> Dict[str, Any]:
     except capability_keep_disabled.CapabilityKeepDisabledError:
         decision_read_error = True
         decision_pending, decision_actions, decided_off = [], {}, []
+        decided_off_now = set()
 
     # ---------------------------------------------------------------------
     # THE WAY OUT OF A PAUSE, PER CAPABILITY — the half the write gate cannot say
@@ -2265,12 +2273,20 @@ def overall_status(project_root: Any = ".") -> Dict[str, Any]:
     # `settled_exceptions.statement` is non-empty whenever either exception is in play, and the
     # orientation prose requires it to be relayed. Still keyed on `paused`, so a future health
     # value dropping out of `red` cannot slip through: it has to be a decision, by name.
-    undecided_paused = [c for c in paused if c not in _settled_ids]
-    normal_ok = ((not red) and (not undecided_paused) and (not orphaned)
+    #
+    # AND NOTHING MAY BE OWED OR UNREADABLE. The capability records were computed BEFORE the
+    # decision block, so an answer recorded in between left this keyed on the older picture: one
+    # object said a decision was pending and "Nothing needs you". A capability counts as decided
+    # only if BOTH reads say so, it must actually be held off by its pause record, and anything
+    # pending or unreadable withholds. This marks no individual capability red.
+    decided_and_off = [c for c in operator_disabled if c in decided_off_now and c in paused]
+    unsettled = [c for c in set(paused) | set(operator_disabled) if c not in decided_and_off]
+    normal_ok = ((not red) and (not unsettled) and (not decision_pending)
+                 and (not decision_read_error) and (not orphaned)
                  and (not bypass_blocking) and (not trial_outstanding)
                  and (not suppression_outstanding))
     settled_exceptions = _settled_exceptions(
-        switched_off=[c for c in paused if c in _settled_ids],
+        switched_off=sorted(set(operator_disabled) & decided_off_now),
         writer_states=bypass_writer_states, nothing_needed=normal_ok)
     return {
         "overall": "green" if normal_ok else "red",

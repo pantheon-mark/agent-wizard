@@ -739,6 +739,59 @@ class TheRetrialEventIsTheSHAPETheRealRecordCarries(Base):
 # "NOT ASKED" AND "ASKED AND UNANSWERABLE" MUST NOT BOTH BE None
 # ---------------------------------------------------------------------------
 
+class AnIMPORTEDDecisionKeepsWhatItWasBoundTo(Base):
+    """An import wraps the original record, and the reducer looked for the binding beside the
+    wrapper. It found none, read that as "nothing to check", and the decision could never lapse
+    however far the code or the queue moved under it."""
+
+    EVENT = {"mechanism_id": CAP, "kind": None, "requested_at": "2026-08-01T00:00:00Z"}
+
+    def _records(self):
+        return ({"retrial_event": dict(self.EVENT), "operator_confirmation": "off"},
+                {"authorization_snapshot_sha256": "a" * 64, "operator_confirmation": "back"})
+
+    def _import(self, kind):
+        off, back = self._records()
+        self.establish([odl.legacy_decision_event(
+            capability_id=CAP, kind=kind, source_sha256="c" * 64,
+            source_record=off if kind == odl.EVENT_KEEP_DISABLED else back)])
+
+    def _resolve(self, kind):
+        off, back = self._records()
+        self.establish([
+            odl.legacy_conflict_event(
+                capability_id=CAP, keep_disabled_record=off, keep_disabled_sha256="d" * 64,
+                reapproval_record=back, reapproval_sha256="e" * 64),
+            odl.conflict_resolution_event(
+                capability_id=CAP, chosen_kind=kind, retrial_cycle_id="cyc-1",
+                keep_disabled_sha256="d" * 64, reapproval_sha256="e" * 64,
+                operator_confirmation="mine")])
+
+    def _status(self, digest="a" * 64, event=None):
+        return odl.reduce_for(self.root, CAP, current_snapshot_sha256=digest,
+                              current_retrial_event=event or dict(self.EVENT)).status
+
+    def test_an_unmoved_binding_still_binds_and_a_moved_one_lapses(self):
+        moved = dict(self.EVENT, requested_at="2026-09-09T00:00:00Z")
+        for record in (self._import, self._resolve):
+            for kind, status, change in (
+                    (odl.EVENT_KEEP_DISABLED, odl.DECISION_KEEP_DISABLED, {"event": moved}),
+                    (odl.EVENT_BEGIN_REAPPROVAL, odl.DECISION_REAPPROVAL_REQUESTED,
+                     {"digest": "b" * 64})):
+                with self.subTest(record=record.__name__, kind=kind):
+                    if self.log_path().exists():
+                        self.log_path().unlink()
+                    record(kind)
+                    self.assertEqual(self._status(), status)
+                    self.assertEqual(self._status(**change), odl.DECISION_REDECISION_REQUIRED)
+
+    def test_an_import_with_NO_recorded_binding_does_not_bind_when_one_is_asked_for(self):
+        self.establish([odl.legacy_decision_event(
+            capability_id=CAP, kind=odl.EVENT_BEGIN_REAPPROVAL,
+            source_record={"operator_confirmation": "back"}, source_sha256="c" * 64)])
+        self.assertEqual(self._status(), odl.DECISION_REDECISION_REQUIRED)
+
+
 class AnUNESTABLISHABLEBindingDoesNotBind(Base):
     """The conservative direction, taken from what the legacy readers already do.
 

@@ -133,7 +133,8 @@ __all__ = [
     "SNAPSHOT_SCHEMA",
     "USAGE",
     "authorization_snapshot",
-    "conflict_left_on_file",
+    "effect_of_recording",
+    "new_decision_id",
     "keep_capability_disabled",
     "keep_disabled_command",
     "parse_keep_disabled_args",
@@ -713,6 +714,7 @@ def keep_capability_disabled(project_root: str, capability_id: str, *,
 
     record = {
         "schema": DECISION_SCHEMA,
+        "decision_id": new_decision_id("okd"),
         "capability_id": canonical_id,
         "retrial_event": snapshot["retrial_event"],
         "authorization_snapshot": snapshot,
@@ -749,15 +751,25 @@ def _health_command() -> str:
 # recording what they decided.
 # ---------------------------------------------------------------------------
 
-def conflict_left_on_file(project_root: str, capability_id: str) -> Optional[str]:
-    """The way out to print when an earlier OPPOSITE answer is still on file, else ``None``.
+def effect_of_recording(project_root: str, capability_id: str, *,
+                        keep_disabled: bool) -> Optional[str]:
+    """What to print when the answer just recorded is not confirmed to be the one that stands.
 
-    Then the answer just recorded settled NOTHING, and saying "This is settled" is how a real
-    operator came to believe a retirement had taken. Shared by both recording commands, so the
-    two cannot disagree about when to say so.
+    An earlier OPPOSITE answer may still be on file, and then this one settled NOTHING; saying
+    "This is settled" there is how a real operator came to believe a retirement had taken. Shared
+    by both recording commands, so the two cannot disagree about when to say so.
     """
     from external_write import operator_decision_log as _odl
-    return _odl.unsettled_conflict_text(project_root, capability_id)
+    return _odl.effect_of_recording_text(
+        project_root, capability_id,
+        _odl.DECISION_KEEP_DISABLED if keep_disabled else _odl.DECISION_REAPPROVAL_REQUESTED)
+
+
+def new_decision_id(prefix: str) -> str:
+    """One per answer given. The time is second-resolution and the words can repeat, so without
+    this a second identical answer had the first one's digest -- and a settlement of the first
+    went on covering it."""
+    return f"{prefix}-{_now_iso_z()}-{os.urandom(6).hex()}"
 
 
 def parse_keep_disabled_args(argv: Any):
@@ -810,9 +822,9 @@ if __name__ == "__main__":  # pragma: no cover
         print(str(_exc), file=_sys.stderr)
         _sys.exit(EXIT_REFUSED)
 
-    _conflict = conflict_left_on_file(".", _record["capability_id"])
-    if _conflict:
-        print(f"RECORDED, BUT NOT SETTLED YET. Nothing was switched on.\n\n{_conflict}")
+    _open = effect_of_recording(".", _record["capability_id"], keep_disabled=True)
+    if _open:
+        print(f"RECORDED, BUT NOT SETTLED YET. Nothing was switched on.\n\n{_open}")
         _sys.exit(EXIT_RECORDED)
 
     print(f"RECORDED: {_record['capability_id']} stays switched off, because you said so. "

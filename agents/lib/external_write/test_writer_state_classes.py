@@ -400,6 +400,49 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class ATestSomethingRunsIsNotUnusedTests(unittest.TestCase):
+    """"Nothing uses it" was decided from two documents and the project's Python. A scheduled shell
+    script running a test file, directly or through a test runner, was invisible -- and that verdict
+    now lets a project say nothing needs the operator."""
+
+    WRITER = "agents/inbox/test_inbox_bulk.py"
+
+    def _state(self, **files):
+        project = _Project()
+        self.addCleanup(project._tmp.cleanup)
+        project.write_file(self.WRITER, _TEST_MODULE_SRC)
+        for relpath, text in files.get("files", {}).items():
+            project.write_file(relpath, text)
+        return ews._core.structural_classification(
+            str(project.root), _entry(self.WRITER, ["sealed_kernel_import"])).state
+
+    def test_POSITIVE_CONTROL_with_ordinary_launchers_it_is_non_live(self):
+        self.assertEqual(self._state(files={
+            "start-session.sh": "#!/bin/bash\n# runs pytest? no\nclaude --model x\n",
+            "agents/cron/cron_config.md": "| nightly | bash scripts/nightly.sh |\n",
+            "scripts/nightly.sh": "python3 agents/upkeep/runner.py\n",
+            ".venv/bin/activate.sh": "pytest\n",
+            ".wizard/backups/old/nightly.sh": "pytest\n",
+        }), ews.WriterState.NON_LIVE)
+
+    def test_anything_that_could_run_it_keeps_it_blocking(self):
+        for relpath, text in (
+                ("scripts/nightly.sh", f"python3 -m pytest {self.WRITER}\n"),
+                ("scripts/nightly.sh", "cd agents/inbox && python3 test_inbox_bulk.py\n"),
+                ("scripts/nightly.sh", "python3 -m unittest discover agents\n"),
+                ("scripts/nightly.sh", "python3 tools/test_driver.py\n"),
+                ("run.command", "pytest -q\n"),
+                ("jobs/nightly.plist", "<string>-m</string><string>pytest</string>\n"),
+                ("Makefile", "check:\n\tpytest\n"),
+                (".claude/settings.json", '{"hooks": {"x": "pytest -q"}}'),
+                ("agents/cron/cron_config.md", "| nightly | python3 -m pytest agents |\n"),
+                ("agents/jobs.py", "import subprocess\nsubprocess.run(['pytest', '-q'])\n"),
+                ("agents/jobs.py", "import os\nos.system('python3 -m unittest discover')\n")):
+            with self.subTest(relpath=relpath, text=text):
+                self.assertEqual(self._state(files={relpath: text}),
+                                 ews.WriterState.BLOCKING_LIVE_ENABLE)
+
+
 class ConsumerWiringTests(unittest.TestCase):
     """Task 2 / Cut 1.6 -- the three safety consumers block on the BLOCKING
     SUBSET, while still REPORTING every open entry.

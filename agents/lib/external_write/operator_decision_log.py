@@ -101,7 +101,8 @@ __all__ = [
     "RESOLUTIONS_REL",
     "conflict_exit_text",
     "changed_mind_text",
-    "unsettled_conflict_text",
+    "effect_of_recording_text",
+    "decision_owed_again_text",
     "SCHEMA",
     "EVENT_KEEP_DISABLED",
     "EVENT_BEGIN_REAPPROVAL",
@@ -522,6 +523,31 @@ def _direction_of(event: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+def _binding_source(mine: List[Dict[str, Any]], direction: str) -> Dict[str, Any]:
+    """The object that says what the latest decision was BOUND to.
+
+    A live decision carries it. An imported one carries the original record, which does; and a
+    settled conflict points at the conflict event, which carries both. Looking only at the latest
+    event found nothing for the last two, and "nothing to compare" was read as "still binds" --
+    so an imported request survived any change to the code it was made against. ``{}`` when it
+    cannot be found, which compares unequal to every real value and therefore lapses.
+    """
+    latest = mine[-1]
+    if latest.get("kind") in _DIRECTIONS:
+        return latest
+    if latest.get("kind") == EVENT_LEGACY_DECISION_IMPORTED:
+        source = latest.get("source_record")
+        return source if isinstance(source, dict) else {}
+    for event in reversed(mine[:-1]):
+        if event.get("kind") == EVENT_LEGACY_CONFLICT_DETECTED and all(
+                event.get(key) == latest.get(key)
+                for key in ("keep_disabled_sha256", "reapproval_sha256")):
+            source = event.get("keep_disabled_record" if direction == EVENT_KEEP_DISABLED
+                               else "reapproval_record")
+            return source if isinstance(source, dict) else {}
+    return {}
+
+
 def _reduce_for_capability(events: List[Any], capability_id: str, envelope_status: str,
                            envelope_reason: str, *,
                            current_snapshot_sha256: Optional[str],
@@ -591,8 +617,9 @@ def _reduce_for_capability(events: List[Any], capability_id: str, envelope_statu
                     f"{latest.get('kind')!r}, which this reducer cannot interpret"))
 
     # --- VALIDATE THE RESULT, and only the result ---------------------------------------------
+    binding = _binding_source(mine, direction)
     if direction == EVENT_BEGIN_REAPPROVAL:
-        bound = _digest_field(latest, "authorization_snapshot_sha256")
+        bound = _digest_field(binding, "authorization_snapshot_sha256")
         if current_snapshot_sha256 is UNAVAILABLE:
             return OperatorDecisionView(
                 status=DECISION_REDECISION_REQUIRED, capability_id=capability_id,
@@ -602,8 +629,7 @@ def _reduce_for_capability(events: List[Any], capability_id: str, envelope_statu
                 reason=("the authorization this request was bound to cannot be established at "
                         "all now, so whether the request still binds cannot be shown and the "
                         "operator decides again"))
-        if current_snapshot_sha256 is not None and bound is not None \
-                and current_snapshot_sha256 != bound:
+        if current_snapshot_sha256 is not None and current_snapshot_sha256 != bound:
             return OperatorDecisionView(
                 status=DECISION_REDECISION_REQUIRED, capability_id=capability_id,
                 envelope_status=envelope_status, retrial_cycle_id=cycle,
@@ -612,7 +638,7 @@ def _reduce_for_capability(events: List[Any], capability_id: str, envelope_statu
                 reason=("the authorization this request was bound to has changed, so the request "
                         "no longer binds and the operator decides again"))
     else:
-        bound_event = latest.get("retrial_event")
+        bound_event = binding.get("retrial_event")
         if current_retrial_event is UNAVAILABLE:
             return OperatorDecisionView(
                 status=DECISION_REDECISION_REQUIRED, capability_id=capability_id,
@@ -622,8 +648,7 @@ def _reduce_for_capability(events: List[Any], capability_id: str, envelope_statu
                 reason=("the re-trial entry this decision was bound to cannot be established at "
                         "all now, so whether the decision still binds cannot be shown and the "
                         "operator decides again"))
-        if current_retrial_event is not None and bound_event is not None \
-                and current_retrial_event != bound_event:
+        if current_retrial_event is not None and current_retrial_event != bound_event:
             return OperatorDecisionView(
                 status=DECISION_REDECISION_REQUIRED, capability_id=capability_id,
                 envelope_status=envelope_status, retrial_cycle_id=cycle,
@@ -665,12 +690,38 @@ def reduce_for(project_root: str, capability_id: str, *,
 
 
 def _read_settlements(project_root: str) -> List[Dict[str, Any]]:
-    """Every settlement on file. An absent store is ``[]``; an unreadable one RAISES."""
+    """Every settlement on file. An absent store is ``[]``; an unreadable one RAISES.
+
+    SO DOES ONE HOLDING A RECORD THAT IS NOT A SETTLEMENT. Skipping a damaged record is not
+    neutral: the settlement it damaged stops applying, and the answer the operator REJECTED may
+    still bind, so the reader would report that one with no error at all.
+    """
     from external_write import capability_keep_disabled as _kd
-    return [r for r in _kd._read_json_list(
-                Path(project_root) / RESOLUTIONS_REL,
-                f"the record of settled decision conflicts ({RESOLUTIONS_REL})")
-            if isinstance(r, dict)]
+    what = f"the record of settled decision conflicts ({RESOLUTIONS_REL})"
+    records = _kd._read_json_list(Path(project_root) / RESOLUTIONS_REL, what)
+    for record in records:
+        if not _is_settlement(record):
+            raise _kd.CapabilityKeepDisabledError(
+                f"{what} holds an entry that is damaged or incomplete. Nothing was changed. Ask "
+                "your assistant to look at that file with you.")
+    return records
+
+
+def _is_settlement(record: Any) -> bool:
+    """Is this a complete settlement, whose digests really are those of the answers it carries?"""
+    from external_write import capability_keep_disabled as _kd
+    if not isinstance(record, dict) or record.get("schema") != RESOLUTION_SCHEMA:
+        return False
+    if any(_digest_field(record, key) is None for key in (
+            "resolution_id", "capability_id", "operator_confirmation", "resolved_at")):
+        return False
+    if record.get("chosen_kind") not in _DIRECTIONS:
+        return False
+    return all(
+        isinstance(record.get(source), dict)
+        and record.get(digest) == _kd.snapshot_digest(record[source])
+        for source, digest in (("keep_disabled_record", "keep_disabled_sha256"),
+                               ("reapproval_record", "reapproval_sha256")))
 
 
 def _latest_settlement(project_root: str, capability_id: str) -> Optional[Dict[str, Any]]:
@@ -679,10 +730,39 @@ def _latest_settlement(project_root: str, capability_id: str) -> Optional[Dict[s
     return mine[-1] if mine else None
 
 
-def unsettled_conflict_text(project_root: str, capability_id: str) -> Optional[str]:
-    """The exit to print when recording an answer has left two opposed ones, else ``None``."""
+def effect_of_recording_text(project_root: str, capability_id: str,
+                             expected_status: str) -> Optional[str]:
+    """What to print after recording an answer when it did NOT take effect as given, else ``None``.
+
+    ``None`` only on positive confirmation. "No conflict was found" is not that: a store that
+    cannot be read finds no conflict either.
+    """
     view = decision_for(project_root, capability_id)
-    return conflict_exit_text(view) if view.status == DECISION_CONFLICT else None
+    if view.status == expected_status:
+        return None
+    if view.status == DECISION_CONFLICT:
+        return conflict_exit_text(view)
+    return (f"Your answer about {capability_id} is on file, but whether it is the one that stands "
+            f"could not be confirmed. {view.reason or 'Its status reads ' + view.status}\n"
+            "It stays switched off. Ask your assistant to look at this with you.")
+
+
+def decision_owed_again_text(view: "OperatorDecisionView", decision_ref: str,
+                             keep_disabled_command: str) -> str:
+    """Why a decision the operator already made is being asked for again, with both ways to answer.
+
+    Both commands carry the SAME ``decision_ref``: it names the situation they are deciding about,
+    and each command refuses if that has moved.
+    """
+    from external_write import capability_reapproval as _ra
+    return "\n".join((
+        f"You decided about {view.capability_id} before, and it needs deciding again: "
+        f"{view.reason}. It stays switched off until you do. Run ONE of these from your project's "
+        "top folder, with your own words in place of the blank at the end.",
+        "To leave it switched off:",
+        keep_disabled_command,
+        "To start earning its approval back (this does not switch it on):",
+        _ra.reapproval_command(view.capability_id, decision_ref=decision_ref)))
 
 
 def _legacy_projection(project_root: str, capability_id: str) -> OperatorDecisionView:

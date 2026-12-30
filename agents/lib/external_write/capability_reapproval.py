@@ -266,6 +266,7 @@ def begin_reapproval(project_root: str, capability_id: str, *,
 
     record = {
         "schema": REQUEST_SCHEMA,
+        "decision_id": _keep_disabled.new_decision_id("orq"),
         "capability_id": canonical_id,
         "retrial_event": snapshot["retrial_event"],
         "authorization_snapshot": snapshot,
@@ -355,9 +356,10 @@ if __name__ == "__main__":  # pragma: no cover
 
     # An earlier keep-it-off answer can still be on file, and then this request is one half of a
     # conflict rather than an answer with "nothing further for you to do about it".
-    _conflict = _keep_disabled.conflict_left_on_file(".", _record["capability_id"])
-    if _conflict:
-        print(f"RECORDED, BUT NOT SETTLED YET. Nothing was switched on.\n\n{_conflict}")
+    _open = _keep_disabled.effect_of_recording(
+        ".", _record["capability_id"], keep_disabled=False)
+    if _open:
+        print(f"RECORDED, BUT NOT SETTLED YET. Nothing was switched on.\n\n{_open}")
         _sys.exit(EXIT_RECORDED)
 
     # ★ THIS SENTENCE WAS CORRECTED 2026-08-21 and the reason belongs with it. It used to end
