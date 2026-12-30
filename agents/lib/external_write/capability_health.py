@@ -1604,6 +1604,26 @@ def self_heal_and_check(project_root: Any) -> SelfHealOutcome:
     return SelfHealOutcome(records=check_capabilities(root), reconcile=outcome)
 
 
+def _unsettled_capabilities(paused: List[str], operator_disabled: List[str],
+                            decided_off_now: Set[str]) -> List[str]:
+    """Paused or decided-off capabilities that are not BOTH: decided off by the operator, on both
+    reads of that decision, and actually held off by a pause record."""
+    settled = set(paused) & set(operator_disabled) & decided_off_now
+    return sorted((set(paused) | set(operator_disabled)) - settled)
+
+
+def _nothing_needs_the_operator(*, red: Any, unsettled: Any, decision_pending: Any,
+                                decision_read_error: Any, orphaned: Any, bypass_blocking: Any,
+                                trial_outstanding: Any, suppression_outstanding: Any) -> bool:
+    """THE all-clear. Any one of these withholds it.
+
+    Several overlap on ordinary data -- an undecided paused capability is also red -- so dropping
+    one changes no whole-report result. It is its own function so each can be tested alone.
+    """
+    return not any((red, unsettled, decision_pending, decision_read_error, orphaned,
+                    bypass_blocking, trial_outstanding, suppression_outstanding))
+
+
 def _settled_exceptions(*, switched_off: List[str], writer_states: Dict[str, str],
                         nothing_needed: bool) -> Dict[str, Any]:
     """Name what is off or accepted, so an all-clear is never silent about it.
@@ -2279,12 +2299,11 @@ def overall_status(project_root: Any = ".") -> Dict[str, Any]:
     # object said a decision was pending and "Nothing needs you". A capability counts as decided
     # only if BOTH reads say so, it must actually be held off by its pause record, and anything
     # pending or unreadable withholds. This marks no individual capability red.
-    decided_and_off = [c for c in operator_disabled if c in decided_off_now and c in paused]
-    unsettled = [c for c in set(paused) | set(operator_disabled) if c not in decided_and_off]
-    normal_ok = ((not red) and (not unsettled) and (not decision_pending)
-                 and (not decision_read_error) and (not orphaned)
-                 and (not bypass_blocking) and (not trial_outstanding)
-                 and (not suppression_outstanding))
+    normal_ok = _nothing_needs_the_operator(
+        red=red, unsettled=_unsettled_capabilities(paused, operator_disabled, decided_off_now),
+        decision_pending=decision_pending, decision_read_error=decision_read_error,
+        orphaned=orphaned, bypass_blocking=bypass_blocking,
+        trial_outstanding=trial_outstanding, suppression_outstanding=suppression_outstanding)
     settled_exceptions = _settled_exceptions(
         switched_off=sorted(set(operator_disabled) & decided_off_now),
         writer_states=bypass_writer_states, nothing_needed=normal_ok)

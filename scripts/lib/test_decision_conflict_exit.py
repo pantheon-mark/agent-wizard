@@ -367,6 +367,18 @@ class AnAnswerIsAnEventNotItsWording(Base):
 
 class OneReportNeverSaysBothThings(Base):
 
+    def _what_the_rule_was_given(self):
+        """The conditions overlap, so the result alone cannot show that each one is passed."""
+        real, seen = capability_health._nothing_needs_the_operator, {}
+        self.addCleanup(setattr, capability_health, "_nothing_needs_the_operator", real)
+
+        def spy(**conditions):
+            seen.update(conditions)
+            return real(**conditions)
+
+        capability_health._nothing_needs_the_operator = spy
+        return seen
+
     def test_an_answer_recorded_WHILE_health_runs_cannot_yield_nothing_needs_you(self):
         self.leave_off()
         real = capability_health.check_capabilities_with_self_heal
@@ -384,7 +396,9 @@ class OneReportNeverSaysBothThings(Base):
         self.addCleanup(setattr, capability_health, "self_heal_and_check", real_heal)
         capability_health.check_capabilities_with_self_heal = lambda root: after(real(root))
         capability_health.self_heal_and_check = lambda root: after(real_heal(root))
+        seen = self._what_the_rule_was_given()
         status = capability_health.overall_status(str(self.root))
+        self.assertEqual((seen["decision_pending"], seen["unsettled"]), ([CAP], [CAP]))
         self.assertTrue(done, "the interleaving never happened, so this proved nothing")
         self.assertEqual(status["capability_decision"]["pending"], [CAP], "fixture premise")
         self.assertFalse(status["normal_status_allowed"])
@@ -395,20 +409,56 @@ class OneReportNeverSaysBothThings(Base):
         self.assertTrue(self.health()["normal_status_allowed"], "fixture premise")
         (self.root / odl.RESOLUTIONS_REL).write_text("{not json")
         self.assertFalse(self.health()["normal_status_allowed"])
+        seen = self._what_the_rule_was_given()
+        capability_health.overall_status(str(self.root))
+        self.assertTrue(seen["decision_read_error"])
 
-    def test_a_decided_off_capability_is_named_even_with_no_pause_marker(self):
+    def test_a_decided_off_capability_with_no_pause_record_is_named_and_withholds_normal(self):
+        """The repair pass that restores the record can fail to run, e.g. while a lock is held."""
         self.leave_off()
         for marker in (self.root / _fx.PAUSED_DIR_REL).glob("demo*"):
             marker.unlink()
-        real = capability_health._attempt_self_heal
-        self.addCleanup(setattr, capability_health, "_attempt_self_heal", real)
-        capability_health._attempt_self_heal = lambda *a, **k: None
+
+        def busy(*_a, **_k):
+            raise RuntimeError("lock held")
+
+        self.addCleanup(setattr, capability_health, "reconcile_project",
+                        capability_health.reconcile_project)
+        capability_health.reconcile_project = busy
         status = capability_health.overall_status(str(self.root))
+        self.assertEqual(status["paused_capabilities"], [], "fixture premise")
         self.assertEqual(status["operator_disabled_capabilities"], [CAP], "fixture premise")
         self.assertEqual(status["settled_exceptions"]["switched_off_by_choice"], [CAP])
-        if status["paused_capabilities"] == []:
-            self.assertFalse(status["normal_status_allowed"],
-                             "it is decided off and nothing on disk is holding it off")
+        self.assertFalse(status["normal_status_allowed"],
+                         "decided off, and nothing on disk is holding it off")
+
+
+class EachConditionWithholdsTheAllClearByItself(unittest.TestCase):
+    """The conditions overlap on real data, so a whole-report test cannot tell when one is gone."""
+
+    CONDITIONS = ("red", "unsettled", "decision_pending", "decision_read_error", "orphaned",
+                  "bypass_blocking", "trial_outstanding", "suppression_outstanding")
+
+    def test_the_rule_names_exactly_these_conditions(self):
+        import inspect
+        self.assertEqual(
+            tuple(inspect.signature(capability_health._nothing_needs_the_operator).parameters),
+            self.CONDITIONS)
+
+    def test_none_of_them_allows_it_and_any_one_withholds_it(self):
+        clear = dict.fromkeys(self.CONDITIONS)
+        self.assertTrue(capability_health._nothing_needs_the_operator(**clear))
+        for name in self.CONDITIONS:
+            with self.subTest(name):
+                self.assertFalse(capability_health._nothing_needs_the_operator(
+                    **dict(clear, **{name: ["x"]})))
+
+    def test_settled_means_decided_on_both_reads_and_held_off(self):
+        unsettled = capability_health._unsettled_capabilities
+        self.assertEqual(unsettled(["a"], ["a"], {"a"}), [])
+        self.assertEqual(unsettled(["a"], [], {"a"}), ["a"], "red or undecided at the first read")
+        self.assertEqual(unsettled(["a"], ["a"], set()), ["a"], "no longer decided at the second")
+        self.assertEqual(unsettled([], ["a"], {"a"}), ["a"], "nothing on disk holds it off")
 
 
 class ADecisionOwedAgainSaysWhy(Base):
