@@ -52,6 +52,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from bundle_templates import (  # type: ignore
+    PER_AGENT_FILES,
+    contract_for_project,
     read_bundle_template,
     derive_scaffold_render_inputs,
     resolve_bundle_scoped_closure,
@@ -108,6 +110,7 @@ FILE_ADOPTED = "adopted"              # live file replaced with theirs
 FILE_MERGED = "merged"               # live replaced with a clean section-aware 3-way merge
 FILE_UNCHANGED = "unchanged"          # theirs == base; nothing to do
 FILE_REVIEW = "routed_to_review"      # theirs written to sidecar; live left = ours
+FILE_LEFT_OUT = "left_out"            # an agent file the operator removed; stays removed
 
 # Operator-manifest per-file field: the bundle version whose render the LIVE file
 # descends from (set to target on clean adopt/merge; left unchanged on a route). The
@@ -178,6 +181,7 @@ class UpgradeApplyResult:
     files_written: List[str] = field(default_factory=list)
     files_in_review: List[str] = field(default_factory=list)
     files_merged: List[str] = field(default_factory=list)
+    files_left_out: List[str] = field(default_factory=list)
     # The classified merge surface sourced from the TARGET contract. Carries the
     # new/collision/dropped/needs-capsule files the foundation-doc loop alone never saw.
     # The copy-write path for `new` files is a follow-on task.
@@ -284,8 +288,9 @@ def _render_operating_layer(
         (foundation_doc_inputs + operating.resolved_scaffold_inputs). Then the bundle's
         deterministic target-hook injection post-pass is replayed over the rendered tree —
         exactly the emitter's step-5 transform.
-      - agent-layer render files: the capsule's `operating.by_relpath[rel]` map is fully
-        self-contained (already resolved at emit), so it is used verbatim.
+      - agent-layer render files: the capsule's `operating.by_relpath[rel]` map, used as
+        recorded, except that a bundle whose tier file opts in has each agent's MODEL
+        re-resolved from its recorded tier (`refresh_agent_models`).
 
     Fail-closed: a placeholder key that resolves nowhere raises UpgradeApplyError (the
     capsule/bundle are out of sync; never emit a raw `{{...}}`). The capsule-only
@@ -317,6 +322,15 @@ def _render_operating_layer(
             }
 
     system_shape = str(capsule.get("system_shape", "")) if isinstance(capsule, dict) else ""
+    # Keyed on the VERSION being rendered, like everything else here: a bundle released
+    # before the opt-in still reproduces the recorded model strings.
+    from agent_emitter import refresh_agent_models  # type: ignore
+    from bundle_templates import _closure_path  # type: ignore
+    from model_tiers import agent_models_follow_tiers, load_model_tiers  # type: ignore
+    _tiers_dir = _closure_path(asset_closure, "model_tiers_dir")
+    if by_relpath and agent_models_follow_tiers(system_shape, registry_dir=_tiers_dir):
+        by_relpath = refresh_agent_models(
+            by_relpath, load_model_tiers(system_shape, registry_dir=_tiers_dir))
     # Re-derived base map for the scaffold/root render files (NOT agent files), assembled
     # from the TARGET bundle's deterministic derivations + the capsule's persisted inputs.
     scaffold_base = derive_scaffold_render_inputs(
@@ -794,7 +808,7 @@ def compute_target_change_set(
         # system never answered) -> degrade to empty (the plan + drift report still show).
         return []
 
-    target_contract = _load_target_contract(target_bundle_dir)
+    target_contract = contract_for_project(_load_target_contract(target_bundle_dir), capsule)
 
     # 2. Compute the surface (new/modified/unchanged per artifact) from the TARGET
     #    contract — the same read-only classification the apply path uses.
@@ -920,6 +934,7 @@ def _operating_render_relpaths(
     build_repo_root: Path,
     manifest: Dict[str, Any],
     foundation_entries: Dict[str, Dict[str, Any]],
+    capsule: Optional[Dict[str, Any]] = None,
 ) -> List[str]:
     """The managed operating-layer `render_kind:render` relpaths to verify at the
     CURRENT bundle (NOT the classic foundation docs, which the foundation leg covers).
@@ -961,6 +976,7 @@ def _operating_render_relpaths(
             f"{CONTRACT_BASENAME} for {current_version} exists but could not be opened "
             f"({exc}). Refusing rather than treating it as a bundle with no operating layer."
         ) from exc
+    contract = contract_for_project(contract, capsule or {})
     managed = _manifest_managed_relpaths(manifest)
     out: List[str] = []
     for entry in contract.get("artifacts", []):
@@ -1119,7 +1135,7 @@ def _replay_conformance_check(
     # render files reproduces their recorded base_hash (symmetric to step 4c).
     if capsule is not None and manifest is not None:
         ol_rels = _operating_render_relpaths(
-            current_version, build_repo_root, manifest, foundation_entries
+            current_version, build_repo_root, manifest, foundation_entries, capsule
         )
         if ol_rels:
             files_block = manifest.get("managed_files") or manifest.get("files") or {}
@@ -1470,7 +1486,7 @@ def apply_upgrade(
     # pre-operating-layer bundle (e.g. estate on v0.4.0) actually sees them instead of
     # silently delivering nothing. This classifies the surface; the write path
     # for new/copy/operating-layer files.
-    target_contract = _load_target_contract(target_bundle_dir)
+    target_contract = contract_for_project(_load_target_contract(target_bundle_dir), capsule)
 
     # --- 3b(i). Engine-directory boundary (MF-4) ------------------------------
     # A data bundle may modify ONLY operator-estate files (foundation docs +
@@ -1874,6 +1890,18 @@ def apply_upgrade(
 
         # Read the live file.
         live_ol = _read_live(operator_project_dir, rel)
+        if live_ol is None and (
+                _contract_entries_map.get(rel, {}).get("template_path") in PER_AGENT_FILES):
+            # An operator may retire one of their own agents. Its files stay gone, and the
+            # recorded baseline still advances: the replay check compares it with a render of
+            # the version the project is on, so leaving it behind would refuse the NEXT upgrade.
+            new_ol_manifest_entries[rel] = dict(
+                files_block_ol.get(rel, {}),
+                base_hash="sha256:" + sha256_bytes(theirs_ol.encode("utf-8")),
+                base_content_hash=_content_hash(theirs_ol))
+            decisions.append(FileDecision(rel, strategy, FILE_LEFT_OUT, False,
+                                          note="this agent's file is no longer in the project"))
+            continue
         if live_ol is None:
             raise UpgradeApplyError(
                 f"managed operating-layer file {rel!r} is missing on disk; cannot "
@@ -2199,6 +2227,7 @@ def apply_upgrade(
     files_written = sorted(staged_writes)
     files_in_review = sorted(d.relpath for d in decisions if d.disposition == FILE_REVIEW)
     files_merged = sorted(d.relpath for d in decisions if d.disposition == FILE_MERGED)
+    files_left_out = sorted(d.relpath for d in decisions if d.disposition == FILE_LEFT_OUT)
     # A `needs_capsule_upgrade` surface entry is a target file the upgrade COULD NOT
     # deliver (a render-kind operating-layer file whose replay needs an operating block
     # this system's v1 capsule does not carry). It is surfaced, not written. Reporting
@@ -2224,6 +2253,7 @@ def apply_upgrade(
         files_written=files_written,
         files_in_review=files_in_review,
         files_merged=files_merged,
+        files_left_out=files_left_out,
         surface=surface,
     )
 
@@ -2268,6 +2298,13 @@ def render_apply_result(result: UpgradeApplyResult) -> str:
             "there first: for each file it says whether taking the new version would remove "
             "anything of yours. Then copy across only what you want, by hand."
         )
+    if result.files_left_out:
+        lines.append("")
+        lines.append("Left out, because these agent files are no longer in your project. If you did "
+                     "not remove them on purpose, ask your assistant to restore them from an "
+                     "earlier save:")
+        for rel in result.files_left_out:
+            lines.append(f"  - {rel}")
     if not result.files_written and not result.files_in_review:
         lines.append("No files needed changing for this version.")
     return "\n".join(lines) + "\n"

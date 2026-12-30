@@ -24,7 +24,7 @@ Stdlib-only, pip-install-free.
 import json
 from functools import lru_cache
 from pathlib import Path
-from typing import Dict, NamedTuple, Optional, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 
 class BundleTemplateError(Exception):
@@ -146,6 +146,70 @@ def _template_map(version: str, build_repo_root: Path) -> Dict[str, str]:
     return dict(_contract_template_paths(version, str(build_repo_root)))
 
 
+PER_AGENT_FILES = {
+    "templates/scripts/agent_invocation_template.sh": "agents/scripts/{agent}.sh",
+    "templates/agents/agent_prompt_template.md": "agents/prompts/{agent}_prompt.md",
+}
+"""Each template rendered once PER AGENT, with the project path it is rendered to."""
+
+
+def _per_agent_template(relpath: str) -> Optional[str]:
+    """The per-agent template `relpath` would be rendered from, or None."""
+    for template, pattern in PER_AGENT_FILES.items():
+        head, tail = pattern.split("{agent}")
+        name = relpath[len(head):len(relpath) - len(tail)]
+        if name and "/" not in name and relpath == pattern.format(agent=name):
+            return template
+    return None
+
+
+def artifact_note_for(notes: Dict[str, Any], relpath: str) -> Any:
+    """A release's note on `relpath`. A note on per-agent files is keyed by their pattern,
+    because a release cannot know what each project's agents are called."""
+    template = _per_agent_template(relpath)
+    return notes.get(relpath) or (notes.get(PER_AGENT_FILES[template]) if template else None)
+
+
+def artifacts_for_project(
+    artifacts: List[Dict[str, Any]], capsule: Dict[str, Any]
+) -> List[Dict[str, Any]]:
+    """Contract entries with the per-agent ones rewritten for THIS project's own agents.
+
+    A bundle's contract was generated from one project, so its per-agent entries name that
+    project's agents. The setup record names this one's. A project with no specialist agents
+    gets no per-agent entries; a record too old to say (no per-file block) changes nothing."""
+    recorded = ((capsule or {}).get("operating") or {}).get("by_relpath")
+    if not recorded:
+        return list(artifacts)
+    agents = sorted({str(v["AGENT_NAME"]) for v in recorded.values()
+                     if isinstance(v, dict) and "AGENT_MODEL" in v and v.get("AGENT_NAME")})
+    out, seen = [], set()
+    for entry in artifacts:
+        template = entry.get("template_path")
+        if template not in PER_AGENT_FILES:
+            out.append(entry)
+        elif template not in seen:
+            seen.add(template)
+            out += [dict(entry, relpath=PER_AGENT_FILES[template].format(agent=a)) for a in agents]
+    return out
+
+
+def contract_for_project(
+    contract: Optional[Dict[str, Any]], capsule: Dict[str, Any]
+) -> Optional[Dict[str, Any]]:
+    """The contract an UPGRADE uses for this project (see `artifacts_for_project`).
+
+    Without the rewrite, a project whose agents have other names had their files skipped by
+    every upgrade, and the reported result was still `applied`.
+
+    OPT-IN by the contract's `agent_entries` field, because the replay check runs against
+    the version a project is ON. Under a contract without the field those files were never
+    kept current, so holding them to that version would refuse the upgrade."""
+    if not contract or contract.get("agent_entries") != "recorded_agents":
+        return contract
+    return dict(contract, artifacts=artifacts_for_project(contract.get("artifacts", []), capsule))
+
+
 def bundle_template_path(version: str, relpath: str, build_repo_root: Path) -> Path:
     """Resolve an operator-project `relpath` to its frozen bundle template path.
 
@@ -153,6 +217,9 @@ def bundle_template_path(version: str, relpath: str, build_repo_root: Path) -> P
     contract, or the declared template_path does not resolve to a file inside the
     bundle (no traversal, no live-tree fallback)."""
     tmap = _template_map(version, build_repo_root)
+    per_agent = _per_agent_template(relpath)
+    if relpath not in tmap and per_agent in tmap.values():
+        tmap[relpath] = per_agent  # an agent the contract does not name (see PER_AGENT_FILES)
     if relpath not in tmap:
         raise BundleTemplateError(
             f"no managed-artifacts contract entry for {relpath!r} in bundle {version!r}; "

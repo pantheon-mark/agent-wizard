@@ -16,6 +16,7 @@ the operator never picks a model).
 """
 
 import json
+import re
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -793,6 +794,7 @@ def _orchestrator_invocation(plan: EmissionPlan, agent_id: str, cadence: str) ->
     invocation script. The Orchestrator reads the work queue and routes to the specialist;
     directly scheduling a specialist is the declared advanced exception, not the default."""
     model = plan.model_tiers[plan.orchestrator["model_tier_high"]]
+    # `refresh_agent_models` finds this command by its opening words; change both together.
     return (f'claude --model {model} --print "Act as the Orchestrator (agents/prompts/'
             f'orchestrator_prompt.md). Scheduled trigger: agent={agent_id} cadence={cadence}. '
             f'Read the work queue + agents/cron/cron_config.md and run or enqueue the due '
@@ -909,6 +911,37 @@ def build_agent_resolved_inputs(plan: EmissionPlan) -> Dict[str, object]:
         by_relpath[f"agents/prompts/{a.id}_prompt.md"] = _agent_prompt_resolved_inputs(plan, a)
         by_relpath[f"agents/scripts/{a.id}.sh"] = _agent_script_resolved_inputs(plan, a)
     return {"by_relpath": by_relpath}
+
+
+_ORCHESTRATOR_COMMAND_RE = re.compile(
+    r'(?<=claude --model )\S+(?= --print "Act as the Orchestrator \(agents/prompts/)')
+
+
+def refresh_agent_models(
+    by_relpath: Dict[str, Dict[str, str]], tiers: Dict[str, str]
+) -> Dict[str, Dict[str, str]]:
+    """Recorded agent-layer inputs with every model re-resolved from `tiers`.
+
+    The setup record holds each agent's resolved model STRING beside the tier NAME it came
+    from (in that agent's prompt inputs). An upgrade must follow the name; replaying the
+    string keeps an agent on its creation-day model for good. Returns a new map.
+
+    An entry with no recorded tier keeps the model it has: reading a tier out of a model's
+    name would be a guess, and refusing would leave the operator no repair."""
+    def tier_model(prompt_rel: str, key: str) -> Optional[str]:
+        return tiers.get(by_relpath.get(prompt_rel, {}).get(key, ""))
+
+    out = {rel: dict(inputs) for rel, inputs in by_relpath.items()}
+    for inputs in out.values():
+        if "AGENT_MODEL" in inputs:
+            model = tier_model(f"agents/prompts/{inputs.get('AGENT_NAME')}_prompt.md", "MODEL_TIER")
+            inputs["AGENT_MODEL"] = model or inputs["AGENT_MODEL"]
+        if "CRON_ENTRIES" in inputs:
+            model = tier_model("agents/prompts/orchestrator_prompt.md", "MODEL_TIER_HIGH")
+            if model:
+                inputs["CRON_ENTRIES"] = _ORCHESTRATOR_COMMAND_RE.sub(
+                    lambda _m: model, inputs["CRON_ENTRIES"])
+    return out
 
 
 def emit_agent_layer(plan: EmissionPlan, staging_dir: Path, build_repo_root: Path) -> List[Path]:

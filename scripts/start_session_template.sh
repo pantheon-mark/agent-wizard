@@ -35,11 +35,10 @@ trap _report_status_line EXIT
 # ── end status-line convention ──────────────────────────────────────────────
 
 # Model — resolved by the wizard from the tier mapping at setup time.
-# The high tier carries a trailing [1m] suffix to select the 1-million-token context
-# window in Claude Code. That variant is not available on every account/plan, so we name
-# a graceful fallback: the same model id with [1m] stripped (the standard 200K window).
-# --fallback-model engages it if the 1M variant is unavailable. For a non-1M model id the
-# fallback equals the model (no degradation). ${MODEL%\[1m\]} removes a trailing literal "[1m]".
+# Current Claude models use the 1-million-token context window under their plain name.
+# Older ones needed a trailing "[1m]" to select it, which not every account could use. If the
+# model below ever carries that ending, the fallback is the same model without it; otherwise
+# the two are equal. ${MODEL%\[1m\]} removes a trailing literal "[1m]".
 MODEL="{{MODEL_HIGH}}"
 FALLBACK_MODEL="${MODEL%\[1m\]}"
 
@@ -246,8 +245,8 @@ echo ""
 # --effort xhigh: this system's sessions reason at the high tier (the wizard resolved
 # MODEL_HIGH above). Extended-thinking budgets are not a CLI flag; --effort is the
 # supported knob for session reasoning effort (low|medium|high|xhigh|max).
-# --fallback-model: degrade to the standard-context model if the 1M-context [1m] variant
-# is unavailable on this account/plan, so launch never hard-fails over the context window.
+# --fallback-model: only differs from the model when the model carries a "[1m]" ending (see
+# the top of this file), so launch never hard-fails over the context window.
 # The trailing positional argument is the kickoff prompt (the session's first message),
 # so the session orients + surfaces the next step instead of waiting at a blank prompt.
 claude --model "$MODEL" --fallback-model "$FALLBACK_MODEL" --effort xhigh "$KICKOFF"

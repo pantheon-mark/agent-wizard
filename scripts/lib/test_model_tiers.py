@@ -37,9 +37,9 @@ class LoaderTests(unittest.TestCase):
         self.assertEqual(set(load_model_tiers(SHAPE).keys()), {"high", "standard", "fast"})
 
     def test_high_tier_selects_1m_context_variant(self):
-        """F-05: the high tier must select the 1M-context model variant. On the Claude Code
-        CLI the 1M window is chosen by the [1m] model-id suffix (the only scriptable selector;
-        bare claude-opus-4-8 defaults to the 200K window). standard/fast stay non-1M
+        """F-05, for the FROZEN shared file only: it names a model that selected its 1M window
+        through the [1m] suffix. Current models need no suffix, so a bundle's own copy carries
+        none. standard/fast stay non-1M
         (F-05 scope = high only: Sonnet 1M costs subscription credits; Haiku has no 1M variant)."""
         mt = load_model_tiers(SHAPE)
         self.assertTrue(mt["high"].endswith("[1m]"),

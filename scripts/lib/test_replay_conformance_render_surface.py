@@ -60,7 +60,7 @@ class _Spy:
         ua._render_operating_layer = (
             lambda v, rels, *, capsule, capsule_inputs, project_name, build_repo_root,
             asset_closure=None: {r: OPER[r] for r in rels if r in OPER})
-        ua._operating_render_relpaths = lambda v, r, m, f: list(OPER)
+        ua._operating_render_relpaths = lambda *a: list(OPER)
         return self
 
     def __exit__(self, *exc):
@@ -148,7 +148,7 @@ class NotComparedIsNotCovered(unittest.TestCase):
         try:
             with _Spy():
                 ua._operating_render_relpaths = (
-                    lambda v, r, m, f: list(OPER) + ["never_rendered.md"])
+                    lambda *a: list(OPER) + ["never_rendered.md"])
                 got = ua._replay_conformance_check(
                     "v0.25.0", {}, Path("/nonexistent-build-root"), _entries(),
                     capsule={}, manifest=_manifest(), project_name="p")

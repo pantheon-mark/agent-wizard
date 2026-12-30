@@ -93,7 +93,7 @@ from upgrade_apply import (  # type: ignore
     _inject_hooks_for_copy_file,
     _manifest_managed_relpaths,
 )
-from bundle_templates import read_bundle_template, BundleTemplateError  # type: ignore
+from bundle_templates import artifacts_for_project, read_bundle_template, BundleTemplateError  # type: ignore
 
 MANIFEST_REL = ".wizard/manifest.json"
 
@@ -161,16 +161,21 @@ def _full_hash(text: str) -> str:
     return "sha256:" + sha256_bytes(text.encode("utf-8"))
 
 
-def _operating_render_relpaths_for(source_version: str, build_repo_root: Path) -> List[str]:
-    """The operating-layer `render_kind:render` relpaths the `source_version` bundle
-    carries (delivery == wizard). Empty if the bundle has no contract (foundation-only)."""
+def _operating_render_relpaths_for(
+    source_version: str, build_repo_root: Path, capsule: Dict[str, Any]
+) -> List[str]:
+    """The operating-layer `render_kind:render` relpaths `source_version` wrote for the
+    project `capsule` describes. Empty if the bundle has no contract (foundation-only).
+
+    Always the project's own agents, whether or not the bundle opts in for upgrades: this
+    reconstructs what CREATING the project wrote, and creation used the real roster."""
     contract_path = (_bundle_dir(source_version, build_repo_root)
                      / CONTRACT_BASENAME)
     if not contract_path.is_file():
         return []
     contract = json.loads(contract_path.read_text(encoding="utf-8"))
     rels: List[str] = []
-    for entry in contract.get("artifacts", []):
+    for entry in artifacts_for_project(contract.get("artifacts", []), capsule):
         if entry.get("delivery") == "wizard" and entry.get("render_kind") == RENDER_KIND_RENDER:
             rel = entry.get("relpath")
             if rel:
@@ -367,7 +372,7 @@ def migrate_pre_v2_system(
         raise UpgradeApplyError("manifest has no managed_files block; cannot reconcile.")
     managed = _manifest_managed_relpaths(manifest)
 
-    ol_rels = _operating_render_relpaths_for(source_version, build_repo_root)
+    ol_rels = _operating_render_relpaths_for(source_version, build_repo_root, capsule)
     if not ol_rels:
         raise UpgradeApplyError(
             f"source version {source_version!r} declares no operating-layer render files; "

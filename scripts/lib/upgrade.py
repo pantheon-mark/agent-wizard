@@ -1529,7 +1529,12 @@ def compute_upgrade_plan(
         _contract_path = resolve_bundle_dir(registry_path, registry, target_entry) / "system-artifacts.json"
         if _contract_path.is_file():
             try:
-                _c = json.loads(_contract_path.read_text(encoding="utf-8"))
+                from bundle_templates import contract_for_project  # type: ignore  # sibling
+                _capsule_path = Path(operator_project_dir) / ".wizard" / "replay-capsule.json"
+                _capsule = (json.loads(_capsule_path.read_text(encoding="utf-8"))
+                            if _capsule_path.is_file() else {})
+                _c = contract_for_project(
+                    json.loads(_contract_path.read_text(encoding="utf-8")), _capsule)
                 target_contract = {
                     e["relpath"]: e for e in _c.get("artifacts", [])
                     if e.get("delivery") == "wizard" and e.get("relpath")
@@ -1808,6 +1813,8 @@ def compute_upgrade_analysis(
     display fields populated. Files the target does NOT change never appear (they are
     not in the change set).
     """
+    from bundle_templates import artifact_note_for  # type: ignore  # sibling under lib/
+
     artifact_notes: Dict[str, Dict[str, Any]] = {}
     if isinstance(migration_manifest, dict):
         raw_notes = migration_manifest.get("artifact_notes")
@@ -1828,7 +1835,7 @@ def compute_upgrade_analysis(
         drift_status = str(getattr(entry, "drift_status", DRIFT_NONE) or DRIFT_NONE)
 
         # benefit -- from migration-manifest artifact_notes, or a neutral default.
-        note = artifact_notes.get(relpath)
+        note = artifact_note_for(artifact_notes, relpath)
         if isinstance(note, dict) and note.get("benefit"):
             benefit = str(note["benefit"])
         else:
