@@ -206,8 +206,6 @@ class ResolutionDenySetTest(unittest.TestCase):
         deny = settings["permissions"]["deny"]
         self.assertIn(f"Edit({UPDATE_RESOLUTION_REL})", deny,
                       "settings.json must deny Edit of the approved-resolution file")
-        self.assertIn(f"Write({UPDATE_RESOLUTION_REL})", deny,
-                      "settings.json must deny Write of the approved-resolution file")
 
 
 if __name__ == "__main__":

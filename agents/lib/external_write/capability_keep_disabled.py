@@ -133,6 +133,7 @@ __all__ = [
     "SNAPSHOT_SCHEMA",
     "USAGE",
     "authorization_snapshot",
+    "conflict_left_on_file",
     "keep_capability_disabled",
     "keep_disabled_command",
     "parse_keep_disabled_args",
@@ -564,7 +565,9 @@ def pending_capability_decisions(project_root: str) -> Dict[str, Dict[str, Any]]
     Enumerated from the QUEUE, never from the capability list: an entry is what is actually
     holding a decision open."""
     root = Path(project_root).resolve()
-    settled = settled_capability_decisions(str(root))
+    # Read for its REFUSAL: an unreadable store must raise here rather than let the filter below
+    # quietly drop the offer. Which settled decisions suppress an offer is the filter's question.
+    settled_capability_decisions(str(root))
     offers: Dict[str, Dict[str, Any]] = {}
     for entry in _read_json_list(root / MIGRATION_QUEUE_REL,
                                  "the list of things queued for repair "
@@ -576,7 +579,7 @@ def pending_capability_decisions(project_root: str) -> Dict[str, Dict[str, Any]]
             continue
         if not is_retrial_family_entry(entry, mechanism_id):
             continue
-        if mechanism_id in settled or mechanism_id in offers:
+        if mechanism_id in offers:
             continue
         try:
             snapshot = authorization_snapshot(str(root), mechanism_id)
@@ -745,6 +748,17 @@ def _health_command() -> str:
 # recording what they decided.
 # ---------------------------------------------------------------------------
 
+def conflict_left_on_file(project_root: str, capability_id: str) -> Optional[str]:
+    """The way out to print when an earlier OPPOSITE answer is still on file, else ``None``.
+
+    Then the answer just recorded settled NOTHING, and saying "This is settled" is how a real
+    operator came to believe a retirement had taken. Shared by both recording commands, so the
+    two cannot disagree about when to say so.
+    """
+    from external_write import operator_decision_log as _odl
+    return _odl.unsettled_conflict_text(project_root, capability_id)
+
+
 def parse_keep_disabled_args(argv: Any):
     """Strict, fail-closed parse of this command's argv.
 
@@ -794,6 +808,11 @@ if __name__ == "__main__":  # pragma: no cover
     except CapabilityKeepDisabledError as _exc:
         print(str(_exc), file=_sys.stderr)
         _sys.exit(EXIT_REFUSED)
+
+    _conflict = conflict_left_on_file(".", _record["capability_id"])
+    if _conflict:
+        print(f"RECORDED, BUT NOT SETTLED YET. Nothing was switched on.\n\n{_conflict}")
+        _sys.exit(EXIT_RECORDED)
 
     print(f"RECORDED: {_record['capability_id']} stays switched off, because you said so. "
           "This is settled -- nothing is waiting on you for it any more. It is still listed "

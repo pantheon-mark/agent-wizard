@@ -70,13 +70,23 @@ Stdlib only.
 
 import json
 import os
+import shlex
 import sys
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 
-from external_write import durable_write
+# sys.path bootstrap (mirrors ``capability_keep_disabled.py`` / ``capability_reapproval.py``): the
+# operator runs this file directly from the project root, which puts THIS directory on
+# ``sys.path`` rather than its parent. Without it the printed command could not import its own
+# package, and nothing noticed, because the tests imported the module instead of running it.
+if __package__ in (None, ""):  # pragma: no cover - only true when run as a script
+    _pkg_parent = str(Path(__file__).resolve().parent.parent)
+    if _pkg_parent not in sys.path:
+        sys.path.insert(0, _pkg_parent)
+
+from external_write import durable_write  # noqa: E402
 
 try:
     import fcntl as _fcntl
@@ -88,6 +98,9 @@ __all__ = [
     "OperatorDecisionLogError",
     "OperatorDecisionView",
     "LOG_REL",
+    "RESOLUTIONS_REL",
+    "conflict_exit_text",
+    "unsettled_conflict_text",
     "SCHEMA",
     "EVENT_KEEP_DISABLED",
     "EVENT_BEGIN_REAPPROVAL",
@@ -128,6 +141,14 @@ __all__ = [
 LOG_REL = "security/capability_consent_decisions.json"
 _LOCK_REL = "security/.capability_consent_decisions.lock"
 SCHEMA = "capability-operator-decision-log/v1"
+
+#: Settlements of a conflict between the two older stores, for a project with no log -- which is
+#: every installed one. SEPARATE FROM THE LOG ON PURPOSE: both decision commands still write only
+#: the older stores, and those stop being read the moment the log exists, so creating the log as a
+#: side effect of settling one conflict would make every LATER decision invisible. A settlement
+#: binds to the exact pair of records it settled, so any newer answer un-binds it.
+RESOLUTIONS_REL = "security/capability_decision_conflict_resolutions.json"
+RESOLUTION_SCHEMA = "capability-decision-conflict-resolution-v1"
 
 EVENT_KEEP_DISABLED = "keep_disabled"
 EVENT_BEGIN_REAPPROVAL = "begin_reapproval"
@@ -193,6 +214,7 @@ FLAG_KEEP_DISABLED_DIGEST = "--keep-disabled-digest"
 FLAG_REAPPROVAL_DIGEST = "--reapproval-digest"
 FLAG_CONFIRMATION = "--operator-confirmation"
 CONFIRMATION_PLACEHOLDER = "<what you said, word for word>"
+CHOICE_PLACEHOLDER = f"<{EVENT_KEEP_DISABLED}|{EVENT_BEGIN_REAPPROVAL}>"
 
 EXIT_RECORDED = 0
 EXIT_REFUSED = 1
@@ -200,7 +222,7 @@ EXIT_BAD_ARGS = 2
 
 USAGE = (
     f"Usage: python3 {RESOLVE_ENTRYPOINT_REL} {FLAG_CAPABILITY} <the capability's name> "
-    f"{FLAG_CHOOSE} <{EVENT_KEEP_DISABLED}|{EVENT_BEGIN_REAPPROVAL}> "
+    f"{FLAG_CHOOSE} {CHOICE_PLACEHOLDER} "
     f"{FLAG_KEEP_DISABLED_DIGEST} <the digest the command showed you> "
     f"{FLAG_REAPPROVAL_DIGEST} <the digest the command showed you> "
     f"{FLAG_CONFIRMATION} '{CONFIRMATION_PLACEHOLDER}'\n\n"
@@ -230,7 +252,7 @@ class OperatorDecisionView:
     __slots__ = (
         "status", "capability_id", "retrial_cycle_id", "effective_event_id",
         "capability_head_event_id", "log_head_event_id", "envelope_status", "reason",
-        "resolution_command", "evidence", "source", "source_unreadable",
+        "resolution_command", "resolution_commands", "evidence", "source", "source_unreadable",
     )
 
     def __init__(self, *, status: str, capability_id: str, envelope_status: str,
@@ -240,6 +262,7 @@ class OperatorDecisionView:
                  log_head_event_id: Optional[str] = None,
                  reason: str = "",
                  resolution_command: Optional[str] = None,
+                 resolution_commands: Optional[Dict[str, str]] = None,
                  evidence: Optional[Dict[str, Any]] = None,
                  source: str = SOURCE_LOG,
                  source_unreadable: bool = False) -> None:
@@ -252,6 +275,8 @@ class OperatorDecisionView:
         self.log_head_event_id = log_head_event_id
         self.reason = reason
         self.resolution_command = resolution_command
+        #: One complete command PER DIRECTION, so the operator picks a line rather than editing one.
+        self.resolution_commands = dict(resolution_commands or {})
         self.evidence = dict(evidence or {})
         #: Which store answered. ``legacy`` means this log is not established here and the
         #: answer was PROJECTED read-only from the two pre-existing stores. Recorded on the view
@@ -402,19 +427,55 @@ def _digest_field(event: Dict[str, Any], key: str) -> Optional[str]:
 
 
 def _render_resolution_command(capability_id: str, keep_disabled_sha256: str,
-                               reapproval_sha256: str) -> str:
+                               reapproval_sha256: str, *,
+                               choice: str = CHOICE_PLACEHOLDER) -> str:
     """The operator's way out of a ``CONFLICT``, bound to BOTH source digests.
 
     Both digests are in the rendered line so the operator cannot resolve a conflict other than the
     one they were shown: the append re-checks them against the conflict event on disk and refuses a
     mismatch. A state whose exit is described but not rendered is not an exit, so this returns a
     complete paste-ready line or the caller has no business reporting ``CONFLICT``.
+
+    EVERY interpolated value is quoted. An unquoted ``<a|b>`` is a redirect and a pipe to a shell,
+    so the line failed before Python started.
     """
-    return (f"python3 {RESOLVE_ENTRYPOINT_REL} {FLAG_CAPABILITY} {capability_id} "
-            f"{FLAG_CHOOSE} <{EVENT_KEEP_DISABLED}|{EVENT_BEGIN_REAPPROVAL}> "
-            f"{FLAG_KEEP_DISABLED_DIGEST} {keep_disabled_sha256} "
-            f"{FLAG_REAPPROVAL_DIGEST} {reapproval_sha256} "
-            f"{FLAG_CONFIRMATION} '{CONFIRMATION_PLACEHOLDER}'")
+    parts = ("python3", RESOLVE_ENTRYPOINT_REL, FLAG_CAPABILITY, capability_id,
+             FLAG_CHOOSE, choice, FLAG_KEEP_DISABLED_DIGEST, keep_disabled_sha256,
+             FLAG_REAPPROVAL_DIGEST, reapproval_sha256, FLAG_CONFIRMATION, CONFIRMATION_PLACEHOLDER)
+    return " ".join(shlex.quote(part) for part in parts)
+
+
+def _render_resolution_commands(capability_id: str, keep_disabled_sha256: str,
+                                reapproval_sha256: str) -> Dict[str, str]:
+    return {direction: _render_resolution_command(
+                capability_id, keep_disabled_sha256, reapproval_sha256, choice=direction)
+            for direction in (EVENT_KEEP_DISABLED, EVENT_BEGIN_REAPPROVAL)}
+
+
+def conflict_exit_text(view: "OperatorDecisionView") -> str:
+    """What the operator is shown for a ``CONFLICT``: their two answers, then one line per choice.
+
+    It does not say which is newer or suggest one. The recorded times are SHOWN, because they help
+    a person remember, and never compared, because ordering them is the decision being asked for.
+    """
+    def answer(record: Any, when_key: str, meaning: str) -> str:
+        record = record if isinstance(record, dict) else {}
+        when = record.get(when_key) or "at a time that was not recorded"
+        words = record.get("operator_confirmation") or "(your words were not recorded)"
+        return f'- {when}: {meaning} -- "{words}"'
+
+    return "\n".join((
+        f"You have two opposite answers on file about {view.capability_id}, and nothing here will "
+        "guess which one you meant. It stays switched off until you say. Your answers were:",
+        answer(view.evidence.get("keep_disabled_record"), "decided_at", "leave it switched off"),
+        answer(view.evidence.get("reapproval_record"), "requested_at",
+               "start earning its approval back"),
+        "Run ONE of these from your project's top folder, with your own words in place of the "
+        "blank at the end.",
+        "To leave it switched off:",
+        view.resolution_commands.get(EVENT_KEEP_DISABLED, ""),
+        "To start earning its approval back (this does not switch it on):",
+        view.resolution_commands.get(EVENT_BEGIN_REAPPROVAL, "")))
 
 
 def _events_for(events: List[Any], capability_id: str) -> List[Dict[str, Any]]:
@@ -489,9 +550,13 @@ def _reduce_for_capability(events: List[Any], capability_id: str, envelope_statu
             envelope_status=envelope_status, retrial_cycle_id=cycle,
             effective_event_id=head_id, capability_head_event_id=head_id,
             log_head_event_id=log_head, resolution_command=rendered,
+            resolution_commands=(_render_resolution_commands(capability_id, kd, ra)
+                                 if rendered else None),
             reason=("two opposed legacy decisions were imported for this capability and their "
                     "order cannot be established, so the operator decides which one stands"),
-            evidence={"keep_disabled_sha256": kd, "reapproval_sha256": ra})
+            evidence={"keep_disabled_sha256": kd, "reapproval_sha256": ra,
+                      "keep_disabled_record": latest.get("keep_disabled_record"),
+                      "reapproval_record": latest.get("reapproval_record")})
 
     direction = _direction_of(latest)
     if direction is None:
@@ -576,6 +641,27 @@ def reduce_for(project_root: str, capability_id: str, *,
         current_retrial_event=current_retrial_event)
 
 
+def _read_settlements(project_root: str) -> List[Dict[str, Any]]:
+    """Every settlement on file. An absent store is ``[]``; an unreadable one RAISES."""
+    from external_write import capability_keep_disabled as _kd
+    return [r for r in _kd._read_json_list(
+                Path(project_root) / RESOLUTIONS_REL,
+                f"the record of settled decision conflicts ({RESOLUTIONS_REL})")
+            if isinstance(r, dict)]
+
+
+def _latest_settlement(project_root: str, capability_id: str) -> Optional[Dict[str, Any]]:
+    """The last one recorded for this capability. Whether it still BINDS is the caller's test."""
+    mine = [r for r in _read_settlements(project_root) if r.get("capability_id") == capability_id]
+    return mine[-1] if mine else None
+
+
+def unsettled_conflict_text(project_root: str, capability_id: str) -> Optional[str]:
+    """The exit to print when recording an answer has left two opposed ones, else ``None``."""
+    view = decision_for(project_root, capability_id)
+    return conflict_exit_text(view) if view.status == DECISION_CONFLICT else None
+
+
 def _legacy_projection(project_root: str, capability_id: str) -> OperatorDecisionView:
     """PROJECT the two pre-existing stores, READ-ONLY, while this log is not established.
 
@@ -618,6 +704,42 @@ def _legacy_projection(project_root: str, capability_id: str) -> OperatorDecisio
 
     kd_record = settled.get(capability_id)
     ra_record = requests.get(capability_id)
+    kd_digest = _kd.snapshot_digest(kd_record) if kd_record is not None else None
+    ra_digest = _kd.snapshot_digest(ra_record) if ra_record is not None else None
+
+    settlement = None
+    if kd_record is not None or ra_record is not None:
+        try:
+            settlement = _latest_settlement(project_root, capability_id)
+        except _kd.CapabilityKeepDisabledError as exc:
+            return OperatorDecisionView(
+                status=DECISION_UNREADABLE, capability_id=capability_id,
+                envelope_status=STATUS_ABSENT, source=SOURCE_LEGACY, source_unreadable=True,
+                reason=("this project's record of how conflicting decisions were settled exists "
+                        f"and cannot be read, so what the operator decided cannot be "
+                        f"established: {exc}"))
+    chosen = settlement.get("chosen_kind") if settlement else None
+
+    if (chosen in _DIRECTIONS and kd_digest is not None and ra_digest is not None
+            and settlement.get("keep_disabled_sha256") == kd_digest
+            and settlement.get("reapproval_sha256") == ra_digest):
+        # SETTLED, and only for this exact pair. Dropping the losing record is what the operator
+        # said to do; the arms below then answer as if it had never been in the way.
+        if chosen == EVENT_KEEP_DISABLED:
+            ra_record = None
+        else:
+            kd_record = None
+    elif ((chosen == EVENT_BEGIN_REAPPROVAL and ra_record is None and kd_digest is not None
+           and settlement.get("keep_disabled_sha256") == kd_digest)
+          or (chosen == EVENT_KEEP_DISABLED and kd_record is None and ra_digest is not None
+              and settlement.get("reapproval_sha256") == ra_digest)):
+        # THE CHOSEN ANSWER LAPSED AND ONLY THE REJECTED ONE STILL BINDS. Answering with the
+        # survivor would silently revive a decision the operator set aside.
+        return OperatorDecisionView(
+            status=DECISION_REDECISION_REQUIRED, capability_id=capability_id,
+            envelope_status=STATUS_ABSENT, source=SOURCE_LEGACY,
+            reason=("the answer you settled on no longer applies because something about this "
+                    "capability changed, so the operator decides again"))
 
     if kd_record is not None and ra_record is not None:
         # BOTH BIND. This is the state the two stores could reach and neither could see. It is
@@ -626,16 +748,17 @@ def _legacy_projection(project_root: str, capability_id: str) -> OperatorDecisio
         # from -- and the restrictive branch is terminal with no programmatic reversal, so
         # picking it from ambiguous evidence would be a machine making an irreversible decision
         # about the one thing the ambiguity is.
-        kd_digest = _kd.snapshot_digest(kd_record)
-        ra_digest = _kd.snapshot_digest(ra_record)
         return OperatorDecisionView(
             status=DECISION_CONFLICT, capability_id=capability_id,
             envelope_status=STATUS_ABSENT, source=SOURCE_LEGACY,
             resolution_command=_render_resolution_command(
                 capability_id, kd_digest, ra_digest),
+            resolution_commands=_render_resolution_commands(
+                capability_id, kd_digest, ra_digest),
             reason=("two opposed decisions are on file for this capability and neither can be "
                     "shown to have come first, so the operator decides which one stands"),
-            evidence={"keep_disabled_sha256": kd_digest, "reapproval_sha256": ra_digest})
+            evidence={"keep_disabled_sha256": kd_digest, "reapproval_sha256": ra_digest,
+                      "keep_disabled_record": kd_record, "reapproval_record": ra_record})
 
     if kd_record is not None:
         return OperatorDecisionView(
@@ -791,9 +914,11 @@ def project_decisions(project_root: str) -> ProjectDecisionsView:
             reason=f"a decision store exists and cannot be read: {exc}")
 
     candidates = sorted(set(settled) | set(requests))
+    views = {cid: _legacy_projection(project_root, cid) for cid in candidates}
+    broken = [v.reason for v in views.values() if v.source_unreadable]
     return ProjectDecisionsView(
-        views={cid: _legacy_projection(project_root, cid) for cid in candidates},
-        source=SOURCE_LEGACY, read_error=False, normal_status_allowed=True)
+        views=views, source=SOURCE_LEGACY, read_error=bool(broken), normal_status_allowed=True,
+        reason=broken[0] if broken else "")
 
 
 def _validated_transition(t: Any) -> Dict[str, Any]:
@@ -1266,6 +1391,11 @@ def parse_conflict_resolution_args(argv: Any):
                      FLAG_REAPPROVAL_DIGEST, FLAG_CONFIRMATION):
         if not (options[required] or "").strip():
             return None, f"missing required {required}.\n\n{USAGE}"
+    if (options[FLAG_CHOOSE] or "").strip() == CHOICE_PLACEHOLDER:
+        return None, (
+            f"the {FLAG_CHOOSE} is still the blank the command was printed with. Put "
+            f"{EVENT_KEEP_DISABLED} there to leave the capability switched off, or "
+            f"{EVENT_BEGIN_REAPPROVAL} to start earning its approval back.\n\n{USAGE}")
     if (options[FLAG_CONFIRMATION] or "").strip() == CONFIRMATION_PLACEHOLDER:
         return None, (
             f"the {FLAG_CONFIRMATION} is still the blank the command was printed with "
@@ -1287,21 +1417,62 @@ def resolve_conflict(project_root: str, capability_id: str, *, chosen_kind: str,
     them against the conflict on disk and refuses a mismatch.
     """
     _validate_confirmation(operator_confirmation)
-    view = reduce_for(project_root, capability_id)
+    # THE SAME READER THAT REPORTED THE CONFLICT. This read the log alone, so with no log on disk
+    # -- every installed project -- it could not see the conflict it was being asked to settle.
+    view = decision_for(project_root, capability_id)
+    if view.status == DECISION_UNREADABLE:
+        raise OperatorDecisionLogError(
+            f"nothing was recorded -- {view.reason}. Nothing was changed.")
     if view.status != DECISION_CONFLICT:
         raise OperatorDecisionLogError(
             "nothing was recorded -- this capability has no unresolved imported decision "
             f"conflict to settle (its decision reads {view.status!r}). Nothing was changed.")
+    transition = conflict_resolution_event(
+        capability_id=capability_id, chosen_kind=chosen_kind,
+        retrial_cycle_id=view.retrial_cycle_id or f"cyc-{_now_iso_z()}-{os.urandom(6).hex()}",
+        keep_disabled_sha256=keep_disabled_sha256,
+        reapproval_sha256=reapproval_sha256,
+        operator_confirmation=operator_confirmation)
+    if view.source == SOURCE_LEGACY:
+        return [_settle_projected_conflict(project_root, transition)]
     return append_events(
-        project_root,
-        transitions=[conflict_resolution_event(
-            capability_id=capability_id, chosen_kind=chosen_kind,
-            retrial_cycle_id=view.retrial_cycle_id or f"cyc-{_now_iso_z()}-"
-                             f"{os.urandom(6).hex()}",
-            keep_disabled_sha256=keep_disabled_sha256,
-            reapproval_sha256=reapproval_sha256,
-            operator_confirmation=operator_confirmation)],
+        project_root, transitions=[transition],
         expected_capability_head_event_id=view.capability_head_event_id)
+
+
+def _settle_projected_conflict(project_root: str, transition: Dict[str, Any]) -> str:
+    """Settle a conflict between the two older stores, where no log exists.
+
+    The same two checks the log's own append makes -- the shape, and that both digests name the
+    conflict that stands NOW -- by calling the same two functions. Re-read under the lock, so a
+    settlement cannot land against a picture that moved after it was printed. APPENDED, never
+    replaced: each record is something the operator said.
+    """
+    checked = _validated_transition(transition)
+    capability_id = checked["capability_id"]
+    with _exclusive(project_root):
+        view = decision_for(project_root, capability_id)
+        if view.status != DECISION_CONFLICT or view.source != SOURCE_LEGACY:
+            raise OperatorDecisionLogError(
+                "nothing was recorded -- this capability's decision changed while this was being "
+                f"settled (it now reads {view.status!r}). Nothing was changed.")
+        _refuse_bypassing_a_conflict(view, checked)
+        record = {
+            "schema": RESOLUTION_SCHEMA,
+            "resolution_id": f"odr-{_now_iso_z()}-{os.urandom(6).hex()}",
+            "capability_id": capability_id,
+            "chosen_kind": checked["chosen_kind"],
+            "keep_disabled_sha256": checked["keep_disabled_sha256"],
+            "reapproval_sha256": checked["reapproval_sha256"],
+            "keep_disabled_record": view.evidence["keep_disabled_record"],
+            "reapproval_record": view.evidence["reapproval_record"],
+            "operator_confirmation": checked["operator_confirmation"],
+            "resolved_at": _now_iso_z(),
+        }
+        _atomic_write(Path(project_root) / RESOLUTIONS_REL,
+                      json.dumps(_read_settlements(project_root) + [record],
+                                 indent=2, sort_keys=True, ensure_ascii=False) + "\n")
+        return record["resolution_id"]
 
 
 def main(argv: Optional[List[str]] = None, project_root: Optional[str] = None) -> int:

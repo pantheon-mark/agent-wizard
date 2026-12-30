@@ -198,7 +198,8 @@ class ScaffoldEmitterTests(unittest.TestCase):
         perms = s.get("permissions", {})
         deny = perms.get("deny", [])
         self.assertIn("Edit(.claude/**)", deny, "missing .claude Edit deny-rule")
-        self.assertIn("Write(.claude/**)", deny, "missing .claude Write deny-rule")
+        # Nothing about ``Write(path)`` here: this emits a RELEASED bundle, which is immutable and
+        # still carries that inert form. The live template's guard is in test_allowlist_gate.
         self.assertEqual(perms.get("disableBypassPermissionsMode"), "disable")
 
     def test_receipt_gate_script_emitted_executable(self):

@@ -12,11 +12,14 @@ hook, the engine, and the guided self-update step all agree on. It removes the
 two-URL / two-parser split where the notice hook hardcodes a registry URL and the
 engine guesses an install path independently.
 
-SAFETY (load-bearing): this file is READ-ONLY to the assistant. It is added to the
-emitted `.claude/settings.json` `permissions.deny` set (Edit / Write denied), the
-same anti-self-bypass pattern that protects `.claude/**`. Rationale: a
-prompt-injection attempt must never be able to repoint the system's update source at
-an attacker-controlled repository. The assistant reads this file; only the operator
+SAFETY (load-bearing): this file is READ-ONLY to the assistant's FILE-EDITING TOOLS. It is
+in the emitted `.claude/settings.json` `permissions.deny` set as `Edit(path)`, which covers
+every file-writing tool -- the same anti-self-bypass pattern that protects `.claude/**`.
+CEILING: a path rule does not bind a shell command, so a shell write depends on the
+operator's own approval. A checksum would not close that: anything able to write this file
+from a shell could write a checksum stored beside it. Rationale: a prompt-injection attempt
+should not be able to quietly repoint the system's update source at an
+attacker-controlled repository. The assistant reads this file; only the operator
 (by hand) or the guarded self-update step (which verifies the pinned origin before
 recording a new commit) ever changes it.
 
@@ -97,9 +100,10 @@ def render_update_source(
         "toolkit_install_convention": TOOLKIT_INSTALL_CONVENTION,
         "_note": (
             "This file is the single source of truth for where this system's updates "
-            "come from. It is read-only to the assistant (denied in .claude/settings.json) "
-            "so a prompt-injection attempt cannot repoint the update source. Only you (by "
-            "hand) or a verified self-update may change it."
+            "come from. The assistant's file-editing tools are blocked from changing it (see "
+            ".claude/settings.json), which guards against accidents and most tampering. That "
+            "block does not cover a shell command, so do not approve one that writes to this "
+            "file. Only you (by hand) or a verified self-update should change it."
         ),
     }
 

@@ -353,6 +353,13 @@ if __name__ == "__main__":  # pragma: no cover
         print(str(_exc), file=_sys.stderr)
         _sys.exit(EXIT_REFUSED)
 
+    # An earlier keep-it-off answer can still be on file, and then this request is one half of a
+    # conflict rather than an answer with "nothing further for you to do about it".
+    _conflict = _keep_disabled.conflict_left_on_file(".", _record["capability_id"])
+    if _conflict:
+        print(f"RECORDED, BUT NOT SETTLED YET. Nothing was switched on.\n\n{_conflict}")
+        _sys.exit(EXIT_RECORDED)
+
     # ★ THIS SENTENCE WAS CORRECTED 2026-08-21 and the reason belongs with it. It used to end
     # "What this allows is a supervised test run; after that succeeds you decide whether to
     # approve it." The mechanism that would have allowed the test run -- clearing the pause

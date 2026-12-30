@@ -98,12 +98,24 @@ class SettingsAllowlistTests(unittest.TestCase):
             f"no permissions.ask entry covers bulk-apply: {ask!r}",
         )
 
-    def test_existing_deny_rules_unchanged(self):
+    def test_the_protected_paths_are_denied_in_the_form_that_WORKS(self):
         deny = self.settings["permissions"]["deny"]
-        for rule in ("Edit(.claude/**)", "Write(.claude/**)",
-                     "Edit(.wizard/update-source.json)", "Write(.wizard/update-source.json)",
-                     "Edit(.wizard/update-resolution.json)", "Write(.wizard/update-resolution.json)"):
+        for rule in ("Edit(.claude/**)",
+                     "Edit(.wizard/update-source.json)",
+                     "Edit(.wizard/update-resolution.json)"):
             self.assertIn(rule, deny)
+
+    def test_no_permission_rule_uses_a_form_the_permission_checker_IGNORES(self):
+        """Path rules are matched only as ``Edit(path)`` (every file-writing tool) and
+        ``Read(path)``. ``Write(path)`` and its relatives are accepted, warned about at every
+        session start, and never matched -- so one that sits beside a working ``Edit`` twin
+        invites somebody to delete the twin as a duplicate. This test used to REQUIRE them."""
+        inert = ("Write(", "MultiEdit(", "NotebookEdit(", "Glob(")
+        permissions = self.settings["permissions"]
+        rules = [(kind, rule) for kind in ("allow", "ask", "deny")
+                 for rule in permissions.get(kind, [])]
+        self.assertTrue(rules, "no permission rules were read, so this checked nothing")
+        self.assertEqual([r for r in rules if r[1].startswith(inert)], [])
 
     def test_disable_bypass_permissions_mode_unchanged(self):
         self.assertEqual(

@@ -2083,14 +2083,29 @@ def overall_status(project_root: Any = ".") -> Dict[str, Any]:
     decided_off: List[Dict[str, Any]] = []
     decision_read_error = False
     try:
+        # ONE evaluation answers "decided off" and "still owed", through the same reader
+        # `_settled_keep_disabled_ids` uses. `decided_off` used to read the keep-disabled store
+        # directly, so with two opposed answers on file this object said both "settled" and "red".
+        _decisions = operator_decision_log.project_decisions(str(project_root))
+        if _decisions.read_error:
+            raise capability_keep_disabled.CapabilityKeepDisabledError(_decisions.reason)
         for _cap_id, _offer in sorted(
                 capability_keep_disabled.pending_capability_decisions(
                     str(project_root)).items()):
             decision_pending.append(_cap_id)
             decision_actions[_cap_id] = _offer["command"]
-        for _cap_id, _record in sorted(
-                capability_keep_disabled.settled_capability_decisions(
-                    str(project_root)).items()):
+        # An unresolved conflict is a decision the operator OWES, so it belongs on the fields they
+        # are told to act on. The offers above exclude it on purpose: offering one direction would
+        # let the conflict disappear without being settled.
+        for _cap_id, _view in sorted(_decisions.views.items()):
+            if _view.status == operator_decision_log.DECISION_CONFLICT:
+                decision_pending.append(_cap_id)
+                decision_actions[_cap_id] = operator_decision_log.conflict_exit_text(_view)
+        decision_pending.sort()
+        _settled_records = capability_keep_disabled.settled_capability_decisions(
+            str(project_root))
+        for _cap_id in sorted(_decisions.decided_off_ids):
+            _record = _settled_records.get(_cap_id, {})
             decided_off.append({
                 "capability_id": _cap_id,
                 "decided_at": _record.get("decided_at"),

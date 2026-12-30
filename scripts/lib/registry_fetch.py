@@ -6,7 +6,7 @@ LOCAL mirror and reported "up to date". This module is the single routine both c
 can never diverge again.
 
 It fetches the remote registry as DATA (JSON parse only; NEVER executed) from the read-only,
-origin-pinned `.wizard/update-source.json` (anti-injection: a prompt cannot repoint it). It
+origin-pinned `.wizard/update-source.json` (denied to the assistant's file-editing tools). It
 returns a typed `RegistryFetchResult`; callers choose disposition EXPLICITLY:
 
   * SessionStart notice  -> fail-OPEN  (silent; a notice must never nag/block)

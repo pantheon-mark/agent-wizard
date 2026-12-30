@@ -157,7 +157,6 @@ class UpdateSourceDenySetTests(unittest.TestCase):
         )
         deny = settings["permissions"]["deny"]
         self.assertIn(f"Edit({UPDATE_SOURCE_REL})", deny)
-        self.assertIn(f"Write({UPDATE_SOURCE_REL})", deny)
 
     def test_bundle_template_settings_deny_update_source(self):
         settings = self._settings(BUNDLE_DIR)

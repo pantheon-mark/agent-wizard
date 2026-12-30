@@ -444,8 +444,9 @@ def render_command_surface() -> str:
         "protect those edits during an upgrade. `.wizard/upgrade-policy.yaml` holds your",
         "upgrade preferences. `.wizard/upgrade-history.log` records upgrades over time.",
         "`.wizard/update-source.json` records where your updates come from (the trusted",
-        "repository and the last version confirmed good); it is protected so it cannot be",
-        "changed accidentally or by anything other than you or a verified update.",
+        "repository and the last version confirmed good). Your assistant's file-editing tools",
+        "are blocked from changing it. That block does not cover a shell command, so if you",
+        "are ever asked to approve one that writes to this file, say no.",
     ]
     return "\n".join(lines) + "\n"
 
