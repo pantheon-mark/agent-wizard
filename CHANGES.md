@@ -63,7 +63,7 @@ that the behaviour changed.
 
 This arrives with the update tool itself, so you get it the next time you update; there is nothing separate to install. Folders left by earlier updates are not changed. If you have one, do not replace your file with a saved version whole: look at the `.diff` beside it, or ask your assistant to go through it with you.
 
-`Source-Meta-Commit:` `pending` (private build repo) · public repo commit `pending`
+`Source-Meta-Commit:` `1973f51` (private build repo) · public repo commit `3d2f533`
 
 ---
 
